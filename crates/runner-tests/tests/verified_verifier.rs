@@ -1064,7 +1064,17 @@ fn declaration_batch_preserves_every_reference_path_position() {
     }
     let paths = vec!["r".to_string(), "./r".to_string(), "r".to_string()];
     let files = Vec::new();
+    assert(paths@[0]@ == "r"@ && paths@[1]@ == "./r"@ && paths@[2]@ == "r"@);
+    assert(policy::sources::first_declaration_error(files@, Seq::empty(), 0).is_none());
     let actual = source_declarations(&files, &Vec::new(), &paths);
+    proof {
+        if let Ok(valid) = &actual {
+            assert(valid@.len() == 3);
+            assert(valid@[0] == policy::sources::canonical_source_path(vstd::utf8::encode_utf8(paths@[0]@)));
+            assert(valid@[1] == policy::sources::canonical_source_path(vstd::utf8::encode_utf8(paths@[1]@)));
+            assert(valid@[2] == policy::sources::canonical_source_path(vstd::utf8::encode_utf8(paths@[2]@)));
+        }
+    }
     let expected = match actual {
         Ok(valid) => valid.len() == 3 && valid[0] && !valid[1] && valid[2],
         Err(_) => false,
@@ -1743,7 +1753,7 @@ fn dependency_content_requires_every_checksum_and_final_newline() {
     expect_verifier_true(sources.len() == 1);
     assert(sources[0].path@ == seq![97u8]);
     assert(sources[0].sha256@ == seq![102u8]);
-    proof { policy::sources::next_byte_at(input@, 0, 6, 10u8); }
+    proof { policy::sources::next_byte_at(input@, 0, 6, 10u8); assert(policy::sources::spaced_target_rules(input@)); }
     let matched = policy::sources::matches_dependency_content(&input, &output, &sources);
     reveal_with_fuel(policy::sources::dependency_escape, 3);
     reveal_with_fuel(policy::sources::dependency_encoding, 3);
@@ -1774,22 +1784,6 @@ fn dependency_content_requires_every_checksum_and_final_newline() {
         + policy::sources::phony_rules(sources@) =~= input@.take(17));
     expect_verifier_true(policy::sources::matches_cargo_dependency(&input, &targets, &sources));
 
-    // The 29 November compiler writes each target rule directly after the first.
-    let mut compact = policy::sources::copy_range(&input, 0, 7);
-    let second_target = policy::sources::copy_range(&input, 8, 13);
-    let rest = policy::sources::copy_range(&input, 14, input.len());
-    compact.extend_from_slice(&second_target);
-    compact.extend_from_slice(&rest);
-    proof {
-        policy::sources::next_byte_at(compact@, 0, 6, 10u8);
-        assert(policy::sources::dependency_header(output@, sources@, false) =~= compact@.take(15));
-        assert(policy::sources::cargo_target_rules(targets@, sources@, false)
-            + policy::sources::phony_rules(sources@) =~= compact@.take(15));
-        assert(compact@.skip(15) =~= input@.skip(17));
-    }
-    expect_verifier_true(policy::sources::matches_dependency_content(&compact, &output, &sources));
-    expect_verifier_true(policy::sources::matches_cargo_dependency(&compact, &targets, &sources));
-
     let reversed = vec![vec![111u8], vec![111u8, 46, 100]];
     let incomplete = vec![vec![111u8, 46, 100]];
     assert(reversed[0]@ =~= seq![111u8]);
@@ -1807,14 +1801,14 @@ fn dependency_content_requires_every_checksum_and_final_newline() {
     expect_verifier_true(!policy::sources::matches_cargo_dependency(&input, &incomplete, &sources));
 
     let missing = policy::sources::copy_range(&input, 0, 17);
-    proof { policy::sources::next_byte_at(missing@, 0, 6, 10u8); }
+    proof { policy::sources::next_byte_at(missing@, 0, 6, 10u8); assert(policy::sources::spaced_target_rules(missing@)); }
     let missing_checksum = policy::sources::matches_dependency_content(missing.as_slice(), &output, &sources);
     assert(missing@.skip(17) =~= Seq::<u8>::empty());
     expect_verifier_true(!missing_checksum);
     expect_verifier_true(!policy::sources::matches_cargo_dependency(&missing, &targets, &sources));
 
     let truncated = policy::sources::copy_range(&input, 0, 49);
-    proof { policy::sources::next_byte_at(truncated@, 0, 6, 10u8); }
+    proof { policy::sources::next_byte_at(truncated@, 0, 6, 10u8); assert(policy::sources::spaced_target_rules(truncated@)); }
     let no_final_lf = policy::sources::matches_dependency_content(truncated.as_slice(), &output, &sources);
     assert(truncated@.skip(17) =~= seq![35u8, 32u8, 99u8, 104u8, 101u8, 99u8, 107u8, 115u8, 117u8, 109u8, 58u8, 115u8, 104u8, 97u8, 50u8, 53u8, 54u8, 61u8, 102u8, 32u8, 102u8, 105u8, 108u8, 101u8, 95u8, 108u8, 101u8, 110u8, 58u8, 49u8, 32u8, 97u8]);
     proof { policy::sources::next_byte_at(truncated@.skip(17), 0, 32, 10u8); }
@@ -2608,4 +2602,40 @@ fn continuity_batch_preserves_acquisition_errors_and_stops_after_failure() {
             assert_eq!(calls[1], (false, vec!["new/0.rs".into()]));
         }
     }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn compiler_records_without_blank_lines_preserve_exact_source_bindings() {
+    use policy::sources::{SourceBinding, matches_cargo_dependency, matches_dependency_content};
+
+    let source = SourceBinding {
+        path: b"a".to_vec(),
+        sha256: b"f".to_vec(),
+        length: 1,
+    };
+    let sources = vec![source];
+    let targets = vec![b"o.d".to_vec(), b"o".to_vec()];
+    let checksum = b"# checksum:sha256=f file_len:1 a\n";
+    for (header, accepted) in [
+        (b"o.d: a\no: a\na:\n".as_slice(), true),
+        (b"o.d: a\n\no: a\n\na:\n".as_slice(), true),
+        (b"o.d: a\n\no: a\na:\n".as_slice(), false),
+        (b"o.d: a\no: a\n".as_slice(), false),
+        (b"o.d: a\no: a\na:\na:\n".as_slice(), false),
+        (b"o: a\no.d: a\na:\n".as_slice(), false),
+    ] {
+        let record = [header, checksum.as_slice()].concat();
+        assert_eq!(
+            matches_cargo_dependency(&record, &targets, &sources),
+            accepted
+        );
+        assert_eq!(
+            matches_dependency_content(&record, b"o", &sources),
+            accepted
+        );
+    }
+    let wrong = b"o.d: a\no: a\na:\n# checksum:sha256=e file_len:1 a\n";
+    assert!(!matches_cargo_dependency(wrong, &targets, &sources));
+    assert!(!matches_dependency_content(wrong, b"o", &sources));
 }
