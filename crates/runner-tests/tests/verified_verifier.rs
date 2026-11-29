@@ -1743,6 +1743,7 @@ fn dependency_content_requires_every_checksum_and_final_newline() {
     expect_verifier_true(sources.len() == 1);
     assert(sources[0].path@ == seq![97u8]);
     assert(sources[0].sha256@ == seq![102u8]);
+    proof { policy::sources::next_byte_at(input@, 0, 6, 10u8); }
     let matched = policy::sources::matches_dependency_content(&input, &output, &sources);
     reveal_with_fuel(policy::sources::dependency_escape, 3);
     reveal_with_fuel(policy::sources::dependency_encoding, 3);
@@ -1751,7 +1752,7 @@ fn dependency_content_requires_every_checksum_and_final_newline() {
     assert(sources@.drop_last() =~= Seq::<policy::sources::SourceBinding>::empty());
     assert(policy::sources::dependency_encoding(policy::sources::source_paths(sources@)) =~= seq![97u8]);
     assert(policy::sources::phony_rules(sources@) =~= seq![97u8, 58u8, 10u8]);
-    assert(policy::sources::dependency_header(output@, sources@) =~= input@.take(17));
+    assert(policy::sources::dependency_header(output@, sources@, true) =~= input@.take(17));
     assert(input@.subrange(0, 17) =~= input@.take(17));
     assert(policy::sources::checksum_line(&sources[0]) =~= seq![35u8, 32u8, 99u8, 104u8, 101u8, 99u8, 107u8, 115u8, 117u8, 109u8, 58u8, 115u8, 104u8, 97u8, 50u8, 53u8, 54u8, 61u8, 102u8, 32u8, 102u8, 105u8, 108u8, 101u8, 95u8, 108u8, 101u8, 110u8, 58u8, 49u8, 32u8, 97u8]);
     assert(input@.skip(17) =~= seq![35u8, 32u8, 99u8, 104u8, 101u8, 99u8, 107u8, 115u8, 117u8, 109u8, 58u8, 115u8, 104u8, 97u8, 50u8, 53u8, 54u8, 61u8, 102u8, 32u8, 102u8, 105u8, 108u8, 101u8, 95u8, 108u8, 101u8, 110u8, 58u8, 49u8, 32u8, 97u8, 10u8]);
@@ -1769,18 +1770,34 @@ fn dependency_content_requires_every_checksum_and_final_newline() {
     reveal_with_fuel(policy::sources::dependency_escape, 5);
     assert(targets[0]@ =~= seq![111u8, 46, 100]);
     assert(targets[1]@ =~= seq![111u8]);
-    assert(policy::sources::cargo_target_rules(targets@, sources@)
+    assert(policy::sources::cargo_target_rules(targets@, sources@, true)
         + policy::sources::phony_rules(sources@) =~= input@.take(17));
     expect_verifier_true(policy::sources::matches_cargo_dependency(&input, &targets, &sources));
+
+    // The 29 November compiler writes each target rule directly after the first.
+    let mut compact = policy::sources::copy_range(&input, 0, 7);
+    let second_target = policy::sources::copy_range(&input, 8, 13);
+    let rest = policy::sources::copy_range(&input, 14, input.len());
+    compact.extend_from_slice(&second_target);
+    compact.extend_from_slice(&rest);
+    proof {
+        policy::sources::next_byte_at(compact@, 0, 6, 10u8);
+        assert(policy::sources::dependency_header(output@, sources@, false) =~= compact@.take(15));
+        assert(policy::sources::cargo_target_rules(targets@, sources@, false)
+            + policy::sources::phony_rules(sources@) =~= compact@.take(15));
+        assert(compact@.skip(15) =~= input@.skip(17));
+    }
+    expect_verifier_true(policy::sources::matches_dependency_content(&compact, &output, &sources));
+    expect_verifier_true(policy::sources::matches_cargo_dependency(&compact, &targets, &sources));
 
     let reversed = vec![vec![111u8], vec![111u8, 46, 100]];
     let incomplete = vec![vec![111u8, 46, 100]];
     assert(reversed[0]@ =~= seq![111u8]);
     assert(reversed[1]@ =~= seq![111u8, 46, 100]);
     assert(incomplete[0]@ =~= seq![111u8, 46, 100]);
-    let ghost reversed_header = policy::sources::cargo_target_rules(reversed@, sources@)
+    let ghost reversed_header = policy::sources::cargo_target_rules(reversed@, sources@, true)
         + policy::sources::phony_rules(sources@);
-    let ghost incomplete_header = policy::sources::cargo_target_rules(incomplete@, sources@)
+    let ghost incomplete_header = policy::sources::cargo_target_rules(incomplete@, sources@, true)
         + policy::sources::phony_rules(sources@);
     assert(reversed_header[1] == 58 && input@[1] == 46);
     assert(incomplete_header[8] == 97 && input@[8] == 111);
@@ -1790,12 +1807,14 @@ fn dependency_content_requires_every_checksum_and_final_newline() {
     expect_verifier_true(!policy::sources::matches_cargo_dependency(&input, &incomplete, &sources));
 
     let missing = policy::sources::copy_range(&input, 0, 17);
+    proof { policy::sources::next_byte_at(missing@, 0, 6, 10u8); }
     let missing_checksum = policy::sources::matches_dependency_content(missing.as_slice(), &output, &sources);
     assert(missing@.skip(17) =~= Seq::<u8>::empty());
     expect_verifier_true(!missing_checksum);
     expect_verifier_true(!policy::sources::matches_cargo_dependency(&missing, &targets, &sources));
 
     let truncated = policy::sources::copy_range(&input, 0, 49);
+    proof { policy::sources::next_byte_at(truncated@, 0, 6, 10u8); }
     let no_final_lf = policy::sources::matches_dependency_content(truncated.as_slice(), &output, &sources);
     assert(truncated@.skip(17) =~= seq![35u8, 32u8, 99u8, 104u8, 101u8, 99u8, 107u8, 115u8, 117u8, 109u8, 58u8, 115u8, 104u8, 97u8, 50u8, 53u8, 54u8, 61u8, 102u8, 32u8, 102u8, 105u8, 108u8, 101u8, 95u8, 108u8, 101u8, 110u8, 58u8, 49u8, 32u8, 97u8]);
     proof { policy::sources::next_byte_at(truncated@.skip(17), 0, 32, 10u8); }

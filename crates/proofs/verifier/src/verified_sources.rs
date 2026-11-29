@@ -1780,14 +1780,38 @@ pub open spec fn phony_rules(sources: Seq<SourceBinding>) -> Seq<u8>
     else { phony_rules(sources.drop_last()) + dependency_escape(sources.last().path@) + seq![58u8, 10u8] }
 }
 
-pub open spec fn dependency_header(output: Seq<u8>, sources: Seq<SourceBinding>) -> Seq<u8> {
-    target_prefix(output) + dependency_encoding(source_paths(sources)) + seq![10u8, 10u8]
-        + output + seq![58u8, 32u8] + dependency_encoding(source_paths(sources)) + seq![10u8, 10u8]
+/// rustc either separates all target rules with a blank line, or writes them consecutively.
+pub open spec fn spaced_target_rules(input: Seq<u8>) -> bool {
+    let end = next_byte(input, 0, 10u8);
+    end + 1 < input.len() && input[end + 1] == 10u8
+}
+
+fn has_spaced_target_rules(input: &[u8]) -> (spaced: bool)
+    ensures spaced == spaced_target_rules(input@),
+{
+    let end = find_byte(input, 0, 10u8);
+    end < input.len() && end + 1 < input.len() && input[end + 1] == 10u8
+}
+
+pub open spec fn target_ending(spaced: bool) -> Seq<u8> {
+    if spaced { seq![10u8, 10u8] } else { seq![10u8] }
+}
+
+fn append_target_ending(header: &mut Vec<u8>, spaced: bool)
+    ensures header@ == old(header)@ + target_ending(spaced),
+{
+    if spaced { append_bytes(header, &[10u8, 10u8]); }
+    else { append_bytes(header, &[10u8]); }
+}
+
+pub open spec fn dependency_header(output: Seq<u8>, sources: Seq<SourceBinding>, spaced: bool) -> Seq<u8> {
+    target_prefix(output) + dependency_encoding(source_paths(sources)) + target_ending(spaced)
+        + output + seq![58u8, 32u8] + dependency_encoding(source_paths(sources)) + target_ending(spaced)
         + phony_rules(sources)
 }
 
-pub fn dependency_header_bytes(output: &[u8], sources: &Vec<SourceBinding>) -> (header: Vec<u8>)
-    ensures header@ == dependency_header(output@, sources@),
+pub fn dependency_header_bytes(output: &[u8], sources: &Vec<SourceBinding>, spaced: bool) -> (header: Vec<u8>)
+    ensures header@ == dependency_header(output@, sources@, spaced),
 {
     let mut list = Vec::new();
     let mut i = 0;
@@ -1810,11 +1834,11 @@ pub fn dependency_header_bytes(output: &[u8], sources: &Vec<SourceBinding>) -> (
     append_bytes(&mut header, output);
     append_bytes(&mut header, &[46u8, 100u8, 58u8, 32u8]);
     append_bytes(&mut header, list.as_slice());
-    append_bytes(&mut header, &[10u8, 10u8]);
+    append_target_ending(&mut header, spaced);
     append_bytes(&mut header, output);
     append_bytes(&mut header, &[58u8, 32u8]);
     append_bytes(&mut header, list.as_slice());
-    append_bytes(&mut header, &[10u8, 10u8]);
+    append_target_ending(&mut header, spaced);
     let ghost targets = header@;
     assert(phony_rules(sources@.take(0)) == Seq::<u8>::empty());
     i = 0;
@@ -1997,23 +2021,23 @@ pub fn proof_roots_have_registered_operations(
 pub open spec fn dependency_content_matches(
     input: Seq<u8>, output: Seq<u8>, sources: Seq<SourceBinding>,
 ) -> bool {
-    let header = dependency_header(output, sources);
+    let header = dependency_header(output, sources, spaced_target_rules(input));
     sources.len() > 0 && prefix_at(input, 0, header)
         && checksum_trailer(input.skip(header.len() as int), sources, 0, true)
 }
 
-pub open spec fn cargo_target_rules(targets: Seq<Vec<u8>>, sources: Seq<SourceBinding>) -> Seq<u8>
+pub open spec fn cargo_target_rules(targets: Seq<Vec<u8>>, sources: Seq<SourceBinding>, spaced: bool) -> Seq<u8>
     decreases targets.len(),
 {
     if targets.len() == 0 { Seq::empty() }
-    else { cargo_target_rules(targets.drop_last(), sources)
+    else { cargo_target_rules(targets.drop_last(), sources, spaced)
         + dependency_escape(targets.last()@) + seq![58u8, 32u8]
-        + dependency_encoding(source_paths(sources)) + seq![10u8, 10u8] }
+        + dependency_encoding(source_paths(sources)) + target_ending(spaced) }
 }
 
 /// Cargo 编译器记录可以有多个明确目标，源码和二进制输入仍逐项核对。
-pub fn cargo_header_bytes(targets: &Vec<Vec<u8>>, sources: &Vec<SourceBinding>) -> (header: Vec<u8>)
-    ensures header@ == cargo_target_rules(targets@, sources@) + phony_rules(sources@),
+pub fn cargo_header_bytes(targets: &Vec<Vec<u8>>, sources: &Vec<SourceBinding>, spaced: bool) -> (header: Vec<u8>)
+    ensures header@ == cargo_target_rules(targets@, sources@, spaced) + phony_rules(sources@),
 {
     let mut list = Vec::new();
     let mut i = 0;
@@ -2036,7 +2060,7 @@ pub fn cargo_header_bytes(targets: &Vec<Vec<u8>>, sources: &Vec<SourceBinding>) 
     i = 0;
     while i < targets.len()
         invariant 0 <= i <= targets.len(),
-            header@ == cargo_target_rules(targets@.take(i as int), sources@),
+            header@ == cargo_target_rules(targets@.take(i as int), sources@, spaced),
             list@ == dependency_encoding(source_paths(sources@)),
         decreases targets.len() - i,
     {
@@ -2044,7 +2068,7 @@ pub fn cargo_header_bytes(targets: &Vec<Vec<u8>>, sources: &Vec<SourceBinding>) 
         append_bytes(&mut header, target.as_slice());
         append_bytes(&mut header, &[58u8, 32u8]);
         append_bytes(&mut header, list.as_slice());
-        append_bytes(&mut header, &[10u8, 10u8]);
+        append_target_ending(&mut header, spaced);
         assert(targets@.take(i + 1).drop_last() =~= targets@.take(i as int));
         i += 1;
     }
@@ -2070,7 +2094,7 @@ pub fn cargo_header_bytes(targets: &Vec<Vec<u8>>, sources: &Vec<SourceBinding>) 
 pub open spec fn cargo_dependency_matches(
     input: Seq<u8>, targets: Seq<Vec<u8>>, sources: Seq<SourceBinding>,
 ) -> bool {
-    let header = cargo_target_rules(targets, sources) + phony_rules(sources);
+    let header = cargo_target_rules(targets, sources, spaced_target_rules(input)) + phony_rules(sources);
     targets.len() > 0 && sources.len() > 0 && prefix_at(input, 0, header)
         && checksum_trailer(input.skip(header.len() as int), sources, 0, true)
 }
@@ -2081,7 +2105,7 @@ pub fn matches_cargo_dependency(
     ensures matched <==> cargo_dependency_matches(input@, targets@, sources@),
 {
     if targets.len() == 0 || sources.len() == 0 { return false; }
-    let header = cargo_header_bytes(targets, sources);
+    let header = cargo_header_bytes(targets, sources, has_spaced_target_rules(input));
     if !matches_at(input, 0, header.as_slice()) { return false; }
     matches_checksum_suffix(input, header.len(), sources)
 }
@@ -2092,7 +2116,7 @@ pub fn matches_dependency_content(input: &[u8], output: &[u8], sources: &Vec<Sou
     ensures matched <==> dependency_content_matches(input@, output@, sources@),
 {
     if sources.len() == 0 { return false; }
-    let header = dependency_header_bytes(output, sources);
+    let header = dependency_header_bytes(output, sources, has_spaced_target_rules(input));
     if !matches_at(input, 0, header.as_slice()) { return false; }
     matches_checksum_suffix(input, header.len(), sources)
 }
