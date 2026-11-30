@@ -431,7 +431,26 @@
         "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
         "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
       ]
+    },
+    {
+      "id": "runner/linux-arm64-release",
+      "title": "原生 Linux ARM64 发行",
+      "requires": [],
+      "text": "每个版本在 Linux ARM64 编译并执行发行二进制的版本与帮助检查。发行资产 chrono-harness-linux-aarch64 的 SHA-256 载于同一版 SHA256SUMS。",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/250"
+      ]
     }
   ],
-  "deliveries": []
+  "deliveries": [
+    {
+      "requirement": "runner/linux-arm64-release",
+      "tag": "v0.1.30",
+      "change": "added",
+      "state": "planned",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/250"
+      ]
+    }
+  ]
 }
