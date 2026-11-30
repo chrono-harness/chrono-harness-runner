@@ -12,8 +12,8 @@ pub fn digest_digits(byte: u8) -> (pair: [u8; 2])
 {
     let high = byte / 16;
     let low = byte % 16;
-    [if high < 10 { b'0' + high } else { b'a' + (high - 10) },
-     if low < 10 { b'0' + low } else { b'a' + (low - 10) }]
+    [if high < 10 { 48u8 + high } else { 87u8 + high },
+     if low < 10 { 48u8 + low } else { 87u8 + low }]
 }
 }
 
@@ -82,8 +82,9 @@ fn main() {
     if let Some(marker) = case["marker"].as_str() {
         std::fs::write(marker, "yes").unwrap();
     }
-    if let Some(path) = case["block_report"].as_str()
-        && !std::path::Path::new(path).is_dir()
+    if let Some(path) = case["block_report"]
+        .as_str()
+        .filter(|path| !std::path::Path::new(path).is_dir())
     {
         // A real publication failure after the runner's destination preflight.
         std::fs::create_dir(path).unwrap();
