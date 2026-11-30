@@ -65,7 +65,7 @@ CI 输入生产者可用 `validate-preparation-request` 核对当前检出的请
 
 每个整根的实际输入见 [Cargo 目标](crates/proofs/expectations/Cargo.toml) 和 [原生和证明检查](.chrono-harness/native-check.sh)。原生测试核对换用系统接口后可观察的业务结果，Verus 的结论依赖所登记的工具、编译器和外部模型。
 
-运行库与测试从 [原实现的固定提交](https://github.com/ChronoAIProject/chrono-harness/tree/5f6892dfa2f73675a84e4ebdc3b06eb83b824d6e/crates/runner) 分出。旧宿主的登记表检查由新的采用宿主负责。工作树、CI 生成器及安装器各自负责其命令替身的断言。
+采用宿主负责登记表检查。工作树、CI 生成器及安装器各自负责其命令替身的断言。
 
 CI 从固定的合并候选及第一父提交、或推送事件的 before 与 after 读取 DELTA。当登记操作构建候选 runner 后，CI 让它再检查同一对输入。固定候选的报告与操作原件写入 `.chrono-harness/state/`。
 
@@ -142,4 +142,4 @@ CI 的编译器输出由固定候选的 `git-facts-v1` 会话核验。候选 `tr
 
 `chrono-harness compiler-output-v1 select-cargo-bin MANIFEST [SOURCE]` 从 stdin 读取同一次成功 Cargo build 的 JSON 输出，按原文匹配 manifest 和可选 source。只有唯一的 `compiler-artifact`、恰为 `["bin"]` 且给出 executable 时，stdout 才返回该路径的原字节。输入解码失败、缺失或重复退出 5，唯一记录的 executable 缺失退出 1，参数或输出写入错误退出 2。已经读取到匹配项时仍先核对完整输入。调用方检查 Cargo 的实际退出，按自身用途判断执行权限。
 
-新功能或公开行为变化在实现 PR 中同步更新对应条款及验收依据。可按稳定 ID 查阅依赖及已登记的版本记录。[本产品规范](spec/catalog.json) · [版本与发布规范](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/versions.md)
+在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list runner` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)

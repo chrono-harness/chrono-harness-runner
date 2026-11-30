@@ -1,275 +1,32 @@
 {
-  "schema": 1,
+  "schema": 2,
   "repository": "chrono-harness/chrono-harness-runner",
   "requirements": [
     {
-      "id": "runner/section-runtime-boundaries",
-      "title": "运行时与判官的权限边界",
-      "requires": [],
-      "text": "可执行的项目准入约束必须实现为登记判官，不能隐藏在 runner、CI YAML、hook 或根指南中。\n根指南直接呈现一般工作方法；它不是可执行判官，也不因严格措辞变成已运行的机器门。\nrunner 的固定职责仅为命令/协议解析、输入传输、启动指定程序、限时限量与结果聚合。\nGit 差异是输入事实；是否允许脏目录、怎样选测试、分支是否过期，均由登记判官裁决。\n插件、脚本和内置发行的判官遵守同一协议；“随产品发行”不等于“自动生效”。\n宿主可替换判官，不能把某个项目名、固定目录规模或测试名称写死在通用运行时。\n\n约束的可观察范围是提交快照、登记数据、harness 启动的操作及其报告。\n不声称监控 AI 所有 shell 命令，不禁止调试命令，不用 OS 沙箱证明“只有一种方法”。\n受治理操作的合格证据只能由其唯一登记入口产生；绕路、缺报告或不匹配报告会报错。\n未受治理的编辑行为不需要虚构执行证据；新的治理范围由 AI 显式登记。\n\n",
-      "origin": [
-        59,
-        70
-      ]
-    },
-    {
-      "id": "runner/section-4",
-      "title": "4. 唯一检查指令、快照与 CI 对等",
-      "requires": [],
-      "text": "## 4. 唯一检查指令、快照与 CI 对等\n\n实现并安装指定二进制后，本地与 CI 必须从宿主根目录运行同一条指令：\n\n```sh\n./.chrono-harness/bin/chrono-harness check \\\n  --config .chrono-harness/config.json \\\n  --base \"$CHRONO_BASE\" \\\n  --candidate \"$CHRONO_CANDIDATE\" \\\n  --context .chrono-harness/state/context.json\n```\n\n两个变量必须是已存在的完整、不可变 commit OID（按仓库对象格式为 40 或 64 位 hex）。不得直接传 `HEAD`、`dev`、短 SHA、工作目录别名或 CI 默认 merge ref。`base` 是此轮已获取的 dev tip；`candidate` 是拟向 dev 交付的精确提交。DELTA 比较二者的 tree，不自动改用 merge-base，base 不必是 candidate 的祖先。分支过期和合并关系由 workflow 判官处理；不允许 CI 悄悄改成全量检查。\n\n本地/CI 必须运输相同 OID、context 与版本化配置；其报告绑定这些内容的摘要。同一指令保证调用和输入解释语义一致；相同裁决还要求完整有效输入、政策、执行物、工具链、配置和环境相同，并且判官/测试确定性求值。仅 Cargo 版本或环境摘要存在不足以证明这些前提。前提未建立时报告 parity:unestablished，不能承诺裁决相同；这不另加普通 full check 准入门。其已登记合同所需输入／证据不足仍报错。\n上述“相同环境”是本轮有效输入和可移植合同的语义相同，不要求把两端 runner 的在线清单复制进仓库。CI 从 provider 的在线事实取得实际 OS、镜像、工具、路径和运行身份，写入本轮报告／artifact；本地可以生成同格式的 `state` 观察，但不得因观察不同而自动改写跟踪 policy。缺少必要在线事实时保留 `parity:unestablished` 或输入不足；不以仓库中上次运行的 host snapshot 代替当前 CI 事实。\n\n\n普通 full check 在登记要求及全部选中义务通过后表示该 DELTA 满足现役登记合同；现役 registration 的 effective_inputs 仍可为 completeness_proven:false。\n\n当前不提供独立 `parity` 比较／报告改写命令。现役输入生产者均报告\n`completeness_proven:false`，普通检查报告保持 `parity:unestablished`；相同的两个报告\n不能建立输入完整性或普遍确定性。检查状态归实际生产者，不提供写死宿主状态的 `spec status`。\n宿主尚未登记的 compiler、SDK、网络、凭据或其他已知适用外部输入仍须补齐。\n\nv1 明确选择干净、不可变 commit 快照这一工程边界；不另设 dirty-worktree 验证模式。工作树必须检出 candidate，索引和已跟踪文件必须等于 candidate，子模块不得隐式展开。未跟踪文件须登记并提交；只有 config.artifacts 中生成目录可忽略。仅写进 `.gitignore` 不够：判官检查所有未跟踪路径，包括被 Git 忽略的路径。生成目录里若出现跟踪文件，按普通 DELTA 文件要求登记；忽略不覆盖 Git 事实。\n\n采集未跟踪路径时可按显式生成目录做字面、区分大小写的排除，避免先输出全部产物路径，再由调用方过滤。排除不覆盖目录同名的文件／链接、相邻未登记路径或独立的已跟踪文件／索引核对；不规范的目录写法不得归一化成更宽排除。迁移解码器前后也只比较受治理输入，允许写登记生成目录，新增未登记文件或修改候选源码仍须报错。暂存、未暂存、未跟踪的非生成物变化或 candidate 不匹配返回 `E_SNAPSHOT_DIRTY`，不静默丢弃。这些行为是 registration 判官的默认策略，runner 只传入 Git 状态事实。\n\n仓库路径边界、特殊文件类型不支持时必须返回 `E_INPUT_UNSUPPORTED`，不能漏判。\n\n`--config` 的磁盘内容必须等于 candidate 中同路径 blob；base 配置单独从 base tree 读取。base.root 是从固定 base tree 导出的只读文件快照；不执行其中程序。candidate.root 是实际检出的候选工作树根，不是导出的干净副本。判官将其视为只读源，构建及证据仅使用登记生成目录。只读是输入消费合同，不声称 OS 沙箱隔离；registration 对比观察与固定对象。\n\ncontext 为 UTF-8 JSON：`schema_version, base, candidate, dev_tip, branch_ref, fork_point,``branch_started_at, observed_at, operation, integration_evidence`，时间均为 UTC RFC3339。\n\nworkflow 使用 context schema 2，另须显式 `run_kind: integration | delivery`；integration 前缀的交付也必须使用 delivery。registration 保留 v1 供现有有界消费者读取。operation 固定为 validate.delta；integration_evidence 为证据摘要或 null。context 的 base/candidate 必须与 CLI 相同，dev_tip 必须等于 base；CI 不接受悄悄漂移。\n\nGit ancestry 来自完整对象图；浅克隆缺对象返回 `E_HISTORY_MISSING`，AI 补取后重跑。工作开始记录 branch_started_at，observed_at 是本轮获取 dev 的时间，不用提交时间猜分支年龄。同一轮本地/CI 使用相同 context；dev 再推进就建立新一轮输入，不能冒用旧报告。\n\n完整报告写入 `.chrono-harness/state/report.json` 与本轮唯一的 `run-<identity>.json`，格式、原始证据与摘要保持完整。短命令 stdout 只呈现原状态、退出码、有限的具名诊断与唯一原报告路径；超出行数或文本长度的诊断明确标示省略，完整内容从原报告读取。显式旧合同 `--config` 调用仍输出与存储报告相同的完整 JSON。\n\n报告的 report_path 指向后者；runner 将实际前序判官进程及 request_digest 传入 observations，供 workflow 核对执行身份与完成证据。CI 只负责准备工具、不可变输入并调用指令、保存报告和原样传播退出码。不得另写 CI 专属判官、skip 参数或本地宽松模式；现役生成 workflow 的 scoped 合同见 docs/ci.md；不设置虚假的绿色 workflow。\n\n`chrono-github-full-ci/v2` 是显式完整 context 的独立 dispatch 投影，使用宿主 schema4 登记的短 check 入口，旧 provider v1 拒绝。调用方提供context 原始 UTF-8 JSON 字符串与所有引用证据；生成器不推断角色、时间、宿主布局或证据获取方式。候选配置的 Git 绑定核对 HEAD、配置、provider 源和指定 workflow修订中的投影字节，只在精确缺对象读数后补取固定 OID。\n\n完整准备由短 check 的登记输入 action 执行，普通 `chrono-ci prepare` 手工入口已退役，调用在读取投影或发布准备输出前拒绝；内部事件准备 API 保留；未采用扩展专用的 `prepare-endpoints`／`acquire-seed` 手工入口同步退役。准备阶段保留 context 原字节，另存 Git 观察、源身份和所选短 check argv；其 `prepared` 不承担治理裁决，parity 保持 `unestablished`。实际判官仍裁决 context 其余语义与缺失证据。所有当前 full 投影以精确源路径标记归属，由共用输出预检直接核对；不解析旧 YAML 推断归属，也不自动接管只有历史通用标记的输出。不可变上下文／准备原件按路径与摘要保留，准备报告不再内嵌重复的 `context.input_bytes`；当前输出可替换，原始进程失败须保留并传播。单文件发布不认证并发或跨文件事务；此投影不自动启用完整宿主、PR/合并流程或 必需检查。\n\n字段、重试与采用边界见 [完整 CI 传输合同](docs/full-ci.md)。\n\n固定快照的干净检查须同时比较 candidate 树、索引 stage 和实际文件。现役源码按 Git 对象头与原始字节计算 SHA-1／SHA-256 blob 身份，逐项核常规文件类型及 Git 的 owner-executable 位、符号链接字面目标；目录祖先不得沿链接读取。它不通过工作区 diff、textconv、clean filter 或换行转换决定文件身份；配置隐藏的字节、类型与执行位差异仍须拒绝。\n\n索引的新增／删除／mode／OID／未合并 stage 独立比较，不能由相反工作区变化抵消；既有 index flag 和 untracked/artifact 检查继续适用。核验只消费固定树／索引清单，不登记依赖、不选测试，不因缓存或 Git status 干净而跳过读取。完整／initial／scoped 检查及 worktree 创建、重建、恢复、清理复用同一文件比较实现，各自通过已有 Git 绑定读取树和索引。\n\nGitlink、特殊文件及非 UTF-8 登记路径尚不支持；时间戳、ACL、xattr 不是 Git 树身份的一部分，且不承诺并发原子快照。完整 Git 配置、委托程序、工具链／SDK 输入及其依赖的完整性仍须另行补齐。详见 [原始快照身份](docs/git-facts.md#literal-checkout-identity)。\n\n\n",
-      "origin": [
-        374,
-        429
-      ]
-    },
-    {
-      "id": "runner/section-7",
-      "title": "7. 判官、脚本与插件协议",
-      "requires": [],
-      "text": "## 7. 判官、脚本与插件协议\n\n每个判官是显式 executable + argv，cwd 是 candidate 根目录，进程环境来自已登记工具。\n启动直接传 argv，不经过 shell；需要 shell 的脚本必须显式指定解释器、脚本及其依赖。\nstdin 恰好一个 UTF-8 JSON 文档，读到 EOF；stdout 恰好一个 JSON 文档，日志仅走 stderr。\n脚本可用 Python、shell、Node 等；插件后端必须由登记适配进程转换为同一协议。\n不要求 Rust dylib ABI、常驻 daemon 或自动插件发现；超时和输出上限来自 config.protocol。\n\n请求的规范结构如下。尖括号为类型占位符；本例假设 base 已登记 old.rs 且无消费者，不是当前仓库快照：\n\n```json\n{\n  \"protocol\": \"chrono-judge/v1\",\n  \"request_id\": \"<sha256 of canonical request without request_id>\",\n  \"judge_id\": \"filemap\",\n  \"mode\": \"evaluate\",\n  \"base\": {\"commit\": \"<full oid>\", \"tree\": \"<tree oid>\", \"root\": \"<snapshot path>\"},\n  \"candidate\": {\"commit\": \"<full oid>\", \"tree\": \"<tree oid>\", \"root\": \"<observed checkout root>\"},\n  \"config_path\": \".chrono-harness/config.json\",\n  \"checkout\": {\"head\": \"<observed HEAD oid>\", \"tracked\": [], \"untracked\": [], \"index_flags\": []},\n  \"runner\": {\"path\": \"<actual runner executable>\", \"sha256\": \"<sha256>\", \"version\": \"<version>\"},\n  \"delta\": [{\"kind\": \"D\", \"path\": \"old.rs\", \"old_blob\": \"<oid>\", \"new_blob\": null,\n             \"old_mode\": \"100644\", \"new_mode\": null}],\n  \"registries\": {\"base\": \"<snapshot .chrono-harness path>\",\n                 \"candidate\": \"<snapshot .chrono-harness path>\", \"digest\": \"<sha256>\"},\n  \"context\": {\"path\": \"<context path>\", \"sha256\": \"<sha256>\"},\n  \"impact\": {\"schema\": \"chrono-filemap-impact/v6\", \"seed_causes\": [{\"id\": \"[\\\"old.rs\\\",\\\"delta-path\\\",\\\"file:old.rs\\\"]\", \"node\": \"file:old.rs\", \"reference\": \"old.rs\", \"reason\": \"delta-path\"}], \"edges\": [], \"tests\": [], \"retired_tests\": []},\n  \"prior_results\": [{\"protocol\": \"chrono-judge/v1\", \"request_id\": \"<registration request_id>\",\n    \"judge_id\": \"registration\", \"status\": \"pass\", \"findings\": [], \"evidence\": [], \"outputs\": {}}]\n}\n```\n\n上述新增事实字段不裁决 admissibility：config_path 是两端共同的显式根相对配置路径；checkout.tracked 是相对 candidate 的索引/工作树变更路径并集，untracked 包括 ignore 路径；index_flags 是 Git ls-files -v 的完整 {path, tag} 记录，registration 拒绝 assume-unchanged/skip-worktree 隐藏条件，runner 不改写索引。runner 绑定实际当前执行物。\n\n索引标记的实际类型、完整字段克隆／相等、NUL 拆分、行准入、完整序列及首错选择由同源 Verus 定义并证明，`Reader::index_flags` 直接消费。空项忽略，顺序／重复／未终止尾行保留；每行先核至少三个字节、ASCII 字母和空格头部，再采用标准安全 UTF-8 解码，保留完整 tag／path 或首个原错误。标准解码与原行的一对一搬运为明确外部接口，尚未由本仓机械精化；其余 facts／IO 组合和全仓覆盖仍未完成，范围见 [Verus 实施说明](docs/verus.md)。\n\n路径库存与索引标记共用同源 Verus 的原字节 NUL 拆分；`facts::paths` 的完整结果序列、首个解码失败及 `facts::utf8` 的成功／错误选择也由 Verus 拥有。标准 owned UTF-8 解码、原记录复制及逐项搬运为逐项列明的外部接口；成功保留全文、顺序和重复，失败返回原完整错误，不发布部分库存。其余 facts／IO 组合和全仓覆盖的剩余义务不变。\n\nscoped CI、完整 registration 和初始库存直接消费同一 Verus 索引标记准入：小写 ASCII 标记表示 assume-unchanged，`S`／`s` 表示 skip-worktree，`s` 同时满足两者。scoped CI 和初始库存使用首个违规记录；完整 registration 仍为每个违规记录生成原 finding。首个记录的完整路径和原因由 Verus 保全，标准格式化继续保留各入口的原诊断。\n\n登记快照的 `facts::registry_paths` 直接消费同源 Verus 的完整路径收集：入口路径原样在前，随后固定为 judges、projects、filemap、workflow；保留重复和原文本，不归一化或额外验证入口。四字段各自先核缺失，再用已有相对路径谓词判定，失败严格来自首个错误字段，不发布部分库存。共享 `relative_path` 的成功／错误选择、原非法路径和错误渲染分支也由 Verus 拥有；标准 JSON 字符串观察、Result 转交与 Debug 格式化为列明的外部接口，不授予仓内判断额外信任。\n\n登记快照的逐条与批量读取共用同一 Verus 待读选择：按全文排除已读的入口与生效配置路径，其余路径保留首次出现的顺序和原文。批量入口仍将空列表交给读取器。批量入口的单路径读取结果必须恰好一项且路径全文等于本次请求，成功按值移交该项完整原字节，否则返回原路径不符错误；批量结果先核数量相等，再在逐项 JSON 解码前核对应路径，保留原数量错误、路径错误和解码失败的次序。不归一化路径，不增加相对路径准入；快照状态维护和实际 IO 仍未完成证明。\n\nregistration 从固定 tree 判断支持的 entry 类型，重读对象、磁盘配置、context 和 checkout，忽略两次观察之间新增的已声明 artifact；其它变化报错。request_id 覆盖这些字段；不把 导出的干净副本 当实际 checkout。base 导出保留在 state，普通文件无写权限，不执行 base 工具。\n\nregistries.digest 精确定义为 JCS `{\"base\": {\"<path>\": <parsed JSON>, ...}, \"candidate\": {\"<path>\": <parsed JSON>, ...}}` 的 SHA-256，每端包含 config_path 与该端 config 指定的四份 registry；context.sha256 为 context JCS 摘要，evidence.sha256 为原始文件字节摘要。所有 JSON 先拒绝重复成员。\n\n普通 full DELTA CLI 要求两个真实 commit。根提交只通过第 12 节的显式初始化配置进入单候选清单协议；不构造伪造空 base，不产生 DELTA 治理成功。登记版本迁移按第 6 节的候选转换与实际兼容测试合同执行。\n\nimpact 的版本为 `schema: \"chrono-filemap-impact/v6\"`，以下示例列核心字段；完整附加事实见 [FILEMAP impact 合同](docs/filemap-impact.md)。节点只保存两端完整的 `base_definitions`／`candidate_definitions`，每条含 identity 与 value；空数组表示缺席，一条表示唯一，多条表示歧义。impact.edges 为平铺的 `{from, kind, to, origin}`；origin 是 base/candidate/both。seed_causes 保留每个原因的 ID、节点、实际路径／记录引用和原因，影响起点直接取其 node，不另存节点列表。同一节点的不同原因以及 closure 中的传播事实和路径见证继续保留。\n\ntests 是候选仍存在的选中测试节点 ID 列表，retired_tests 是候选已不存在的选中必需测试节点 ID 列表，两者确定性去重，只表达选择／删除事实，不代表执行或退役批准。required_tests 保存选择事实；成本引用和模型值保留在完整两端记录中，由成本判官产生报告。完整两端记录、节点定义及因果来源作为附加字段保留。retired_tests 成员资格不得豁免 `E_REQUIRED_TEST_REMOVED` 或第 6 节的迁移／退役证据义务。prior_results 仅含 after 列出的前置判官完整响应；不得从运行目录猜测旧输出复用。\n\nregistration 先消费原始快照与 context；filemap 据登记生成 impact，其他判官显式消费结果。尚无前驱产物时 impact 为 null，不填造已算出的空闭包；runner 仅将直接前驱 outputs.impact 同名传入，冲突报错，其余具名产物保留在 prior_results.outputs。routes 先验证执行入口，projects 再执行测试；judges.after 中明确登记这个依赖顺序。\n\n共享上下文的推导属于登记判官逻辑；runner 只传递具名输出，不在内部另写项目政策。所有摘要使用 SHA-256；JSON 摘要使用 RFC 8785 JCS，文件 blob 按原始字节计算。普通请求的 registries.digest 覆盖两端五份 JSON 的路径与内容，两个端点都必须存在。初始化请求没有 base 或 delta 字段，使用单份候选登记映射的独立摘要。\n\n摘要文本格式由同源 Verus 的 `verified_identifiers::digest_format` 规定：恰为 64 个 ASCII 小写十六进制字节，允许全零。\n实际 `wire::is_digest` 直接使用其已证明的文本入口；格式证明不证明 SHA-256 计算、源真实性或原件存在。\n\n```json\n{\n  \"protocol\": \"chrono-judge/v1\",\n  \"request_id\": \"<same request_id>\",\n  \"judge_id\": \"filemap\",\n  \"status\": \"pass\",\n  \"findings\": [],\n  \"evidence\": [],\n  \"outputs\": {\"impact\": {\"schema\": \"chrono-filemap-impact/v6\", \"seed_causes\": [{\"id\": \"[\\\"old.rs\\\",\\\"delta-path\\\",\\\"file:old.rs\\\"]\", \"node\": \"file:old.rs\", \"reference\": \"old.rs\", \"reason\": \"delta-path\"}], \"edges\": [], \"tests\": [], \"retired_tests\": []}}\n}\n```\n\nstatus 是 pass/warn/fail/error；每个 finding 含 `code, level, message, delta_refs, causes`。\ndelta_refs 是本请求 DELTA 路径或登记记录 JSON pointer；causes 是注册边路径数组。\nevidence 条目为 `{path, sha256, kind}`，路径须位于 state；不能用不存在的输出作证明。\noutputs 是登记的具名结果，filemap 的 impact 按上述结构；无结果时为 `{}`。\n请求/响应 ID、协议、状态、必需字段或实际退出码不一致时返回 `E_PROTOCOL`。\n\n| 子进程/总检查退出码 | 含义 |\n| --- | --- |\n| 0 | pass 或仅 warn；报告区分它们，warn 不要求确认 |\n| 1 | 至少一个 fail：已完成判定，存在约束错误 |\n| 2 | error：输入/协议/基础设施失败或必要证据不足 |\n| 3 | 早期 spec-only CLI 的未实现退出码；现役 CI slice 不使用，完整配置拒绝返回 2 |\n\n当前协议四态的实际类型、身份比较、`pass < warn < fail < error` 顺序、克隆和退出码由同源 Verus 实现。\n两个实际协议状态的合并直接调用同源 `maximum`，结果精确保留严重程度较高的变体。\nfull 执行与审计、初始库存、留存报告汇总及 finding 记录共用这一实现；外层遍历与状态转换仍分别承担证明义务。\n实际响应校验与留存报告审计复用同一证明根判断真实 finding 列表的状态一致性：fail／error 当且仅当存在精确 `error` 级别，\npass 不允许 `warning`，warn 必须存在 `warning`；finding 克隆保留完整字段及两个引用数组的顺序和重复。\n响应头直接核完整协议／请求 ID／判官 ID 及原退出。finding 字段形状由同源 Verus 核代码和消息非空、\n级别精确为 `info`／`warning`／`error`、引用数组非空；evidence 身份由同源 Verus 核\n`.chrono-harness/state/` 字节前缀、种类非空和完整摘要格式。前缀允许空后缀，不代替后续文件检查。\n当前实现的引用允许条件也由同源 Verus 逐项判断：普通请求接受以 `/` 字节开头的引用，\n或与本请求任一实际 `Delta.path` 完整相等的文本；初始库存只接受前一类。\n实际 DELTA 的克隆和比较保留六个字段，区分可选文本的缺失、空值和完整内容。\n普通与初始库存的响应前置校验直接调用同源 `validate_response_fields`：先核响应头和退出码，\n再逐项核完整 finding 数组的字段与引用，最后核 finding／状态一致性。\n失败分别保留原 `E_PROTOCOL` 完整消息及上述优先级；成功后仍须完成后续 evidence 检查。\n留存执行报告的头部／状态审计直接调用同源 `validate_record_response`：先核完整头部与原退出，\n再核实际 finding 列表的状态一致性，证明原两项错误的完整消息及优先级。\n这些局部判断不证明登记记录指针的语法／目标归属、完整响应组合、JSON 或证据 IO，\n范围见 [Verus 实施说明](docs/verus.md)。\n\n子进程输出 fail 却 exit 0、空 stdout、额外日志、截断 JSON、未知状态都属于协议错误。\n本轮选中的当前进程崩溃、超时、不可执行、摘要不匹配、必需测试未执行都不能降级为通过。\n总结果优先级 error > fail > warn > pass；基础错误阻止依赖任务，独立任务可以继续收集证据。\n被阻止的任务列为 blocked，不能省略；完整通过必须有全部已选判官/测试结果。\n测试操作本身不必输出判官 JSON；projects 判官调用登记操作并包装退出码、工具和结果摘要。\n程序 stdout/stderr 是证据内容，不能靠查找字符串 PASS 代替进程状态。\n\n",
-      "origin": [
-        622,
-        733
-      ]
-    },
-    {
-      "id": "runner/section-7-3",
-      "title": "7.3 自检的发现能力（目标合同）",
-      "requires": [],
-      "text": "### 7.3 自检的发现能力（目标合同）\n\nHarness 自身的检查、观测、缓存与资源报告也按独立生产／测试单元登记。修复已知盲点时，专属测试须先构造实际异常或等价的受控故障，验证异常确实进入原始报告及面向消费者的失败、警告或未知状态；只验证正常路径通过不足以验收发现能力。适用时先确认旧实现不能通过该回归。诊断故障由实际生产者保留，不能因业务步骤成功、检查器没有输出或查询不可用而报告正常。登记的必需报告无法生成或保存时，报告入口须非零并向上传播，工作流不得整体忽略该报告程序的退出码；已完整记录的可恢复后端异常可保留为非致命警告，两者不得混淆。\n\n发现与修复分别验收：暴露错误不等于已消除原因，一次重跑通过不关闭历史失败。修复保持原功能与测试义务，并核对应异常的报告、恢复行为及未解决边界。已知遗漏须补入真实所有者的回归和登记；不推断依赖，不宣称可以自动发现所有未知缺陷。\n\n观测优先复用现有执行、原始证据、报告与同一 check 入口。新增探测须登记实际消费者、所需读数、界限及成本；无适用操作则不启动探测，不以自检之名新增没有消费者的全仓扫描或常驻任务。测试和观测只能说明已验证范围的发现能力，不能从“没有告警”推出整个系统健康。\n\n独立报告生产者的构建记录须使用明确登记的独立输出位置，不能被后续无关构建覆盖。报告保留实际程序路径、文件摘要与版本，消费者核对其构建记录与源码身份；缺记录、脏源码或身份不符不得声称完成源码绑定。路径摘要是文件观察，不证明完整编译输入或已加载内存身份。\n\n",
-      "origin": [
-        778,
-        787
-      ]
-    },
-    {
-      "id": "runner/section-7-5",
-      "title": "7.5 所有工具的本地状态与终态追踪（目标合同）",
-      "requires": [],
-      "text": "### 7.5 所有工具的本地状态与终态追踪（目标合同）\n\n所有产品工具、判官、宿主脚本和插件适配器，每次运行都必须在宿主登记的本地 state 中留下可恢复的状态。命令返回、会话结束或机器重启后，后续调用仍能查明这次操作及其负责对象是否进入终态。状态由对应生产者维护，复用现有操作、worktree、进程及原件保留所有者；已有记录足够时直接补齐，不能再建一份平行账本。日志用于诊断，不能代替当前状态；状态也不能依赖仍在内存中的句柄、终端输出或 AI 的会话记忆。\n\n每条记录须绑定实际操作／尝试身份、生产者、有效输入或其原件引用、负责对象的准确身份、当前已知状态及更新时间、原任务句柄与结果取得方式、原结果和必要错误引用，以及恢复／交接所需的消费者与保留条件。未产生句柄、结果或对象时明确缺失，不伪造已启动或已完成。外部副作用或任务派发前先持久登记 intent；取得实际身份后更新同一操作。记录发布失败必须报告，已发生的副作用保留为待核实，不能报成完整成功或直接重试创建。后续调用沿原身份恢复，不能覆盖其他尝试或把不完整写入解释成终态。\n\n命令执行结果与所负责对象的生命周期分别记录。终态由该对象的登记合同及匹配身份的原始结果确认，区分成功、失败、取消及尚未确认的结果；命令退出 0 不自动终结仍存活的对象。下列要求区分命令与对象状态；本仓 PR 工具的当前采用及验收范围见 [PR 工具](docs/pr.md)：\n\n| 工具或对象 | 本地追踪与终态要求 |\n| --- | --- |\n| 同步检查、生成等一次性操作 | 保存实际退出及结果；自有子孙已加入、结果已核对后，确认这次操作的终态 |\n| worktree 创建／重建 | 创建命令的终态与工作树的活跃、交接、保留／清理状态分别追踪；创建成功后继续保留对象状态，不能据创建进程退出宣称工作树已完成 |\n| pr-open | 保存实际仓库、PR 身份和固定提交；打开成功只终结打开操作，PR 仍按其实际 open／closed／merged 状态追踪，实际落地另按 §10 核验 |\n| pr-watch | 绑定已有 PR 及原等待通道，保存已取得的原始观察和等待进度；watch 超时、中断或查询失败不使 PR 进入终态，沿原身份继续收取 |\n\n状态追踪沿用 §7.4 的通知或原生阻塞等待，不另开短周期轮询器、守护进程或第二完成通道。无法取得结果时保留 unknown、原句柄、已取得结果和恢复条件；不得因状态变旧、PID 缺失或命令已返回而推定对象终结。只在完成本次登记的全部终态核验后转入终态保留；失败或取消也须有原结果，仍需恢复、复核或交付的引用继续保护。\n\n终态状态像日志一样按 §10.1 的有限保留政策滚动清理，不立即丢弃，也不永久累积。宿主明确登记终态保留期、数量／字节界限及维护触发点；保留期从实际确认终态时计算。只有终态已确认、必要消费者已释放且满足登记保留条件的记录才能滚出；活跃、unknown 和仍需恢复的状态不能因轮转被删除。完整记录、索引、结果摘要及清理回执都受有限保留约束，沿现有维护入口清理；清理状态不授予删除工作树、分支或远端 PR 的权限。过期记录应明确为已回收或不可取得，不能据缺失反推对象从未运行、已成功或已终结。\n\n",
-      "origin": [
-        798,
-        816
+      "id": "runner/artifact-lifetime",
+      "title": "原件保留、转存与回收",
+      "behavior": "为报告、日志、下载件、编译缓存、测试现场及其元数据登记生产者、使用方、有限保留窗口、回收条件。发布和清理共用使用保护，恢复先核对原对象的物理身份和已生效步骤。",
+      "acceptance": [
+        "在有活跃读者、未保全工作或失败原件仍需使用时保留该对象；读者释放且到期后，下一次维护回收合格对象。",
+        "转存后从接收端读回完整字节、长度和摘要，核实消费者使用新地址。"
       ],
-      "scope": "现场 Git 与 GitHub 是当前状态来源。中断后重新查询，原件交接、活动消费者和删除条件继续适用。",
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
-      ]
-    },
-    {
-      "id": "runner/section-10-1",
-      "title": "10.1 报告、证据与临时产物的自动清理（目标合同）",
+      "details": "以首次产生时刻与有限窗口计算该代际截止时间。读取、复用、失败或引用不续期。保留时间不同于真正执行维护的时间。源码和必要实验由 Git 等持久所有者保管，发行资产由发行存储保管。只有登记的可重建输入能按身份和使用保护回收。现役消费者通过 --report-consumer ID 交接报告。产物地址与摘要只证明特定对象，失去原件要报告证据不足；不能用存在的引用、目录年龄或相同字节推断可删。",
       "requires": [],
-      "text": "### 10.1 报告、证据与临时产物的自动清理（目标合同）\n\n自动清理必须覆盖全部程序输出的文件、目录和保管元数据，包括历史报告、日志、测试现场、下载／解压产物和可重建缓存，而不只清理工作树的顶层编译目录。每项新分配在产生前绑定有限的保留窗口及不可续长的到期时刻；成功、失败、中断、当前指针、引用和消费者均不能把临时产物变成永久保存。新宿主首次采用须登记并启用该政策；既有宿主通过显式迁移采用，不静默改变旧版政策或证据解释。\n\n有价值的内容必须在窗口内转存到临时产物范围之外的明确持久存储，由接收方承担后续保存责任。转存须核对完整字节、摘要、长度、实际接收结果及消费者改用的新地址；打印路径、声明 uploaded 或增加本地保留根不算转存。当前源码及必要实验程序／数据由 Git 等源码所有者保存，发行资产及晋升所需证据由发行存储所有者保存，安装执行物和当前协调状态由其明确的持久所有者保存；这不允许把整个临时目录改名为持久目录。持久保存必须对应真实需求、具名接收者和实际读取用途，不为没有需求的输出批量归档。\n\n令对象代际的首次创建时刻为 `B(o)`，宿主登记的有限窗口为 `W(o)`，不可变到期时刻为 `D(o)=B(o)+W(o)`。同一代际的重新读取、发布、失败、恢复和引用不得重置 `B` 或增加 `D`。到期之后，临时地址不再承诺可用；消费者应改读已核验的持久副本，未转存的内容按到期合同失效。转存失败保留真实失败结果并在窗口内恢复，不能通过无限延期掩盖失败。发布者、长任务和恢复流程必须在到期前完成使用或转移必要输入；活跃使用的排除仍须真实核验，不能把锁忙当作消费者已结束，也不能把无限持锁当作已满足回收目标。\nGit 跟踪边界在清理前就生效：`state`、CI artifact、runner 快照、host inventory 和运行报告都属于可重建或有界证据，不得为了“方便审计”复制回 Git。发现已跟踪的运行时事实时，先固定其原始字节和消费者引用，再由自然所有者迁移到在线 artifact／忽略目录，更新 FILEMAP 和消费入口，最后按 §6 退休旧路径；迁移完成前不得声称仓库已满足本节。清理 artifact 不会把它重新变成源政策，过期后也不能以旧摘要伪造当前主机事实。\n\n\n政策由宿主在 `.chrono-harness/` 显式配置；每类产生物须登记对应所有者、生产／消费操作、准确输出范围、留存理由与释放条件、保留期限、数量上限及逻辑／实际字节预算。独立产生物不得通过全局可变账本、准入锁或全库数量／字节配额相互串行；状态与互斥归准确输出、消费者或实际依赖关系。普通发布／读取／完成只处理这些显式地址；跨对象维护独立执行，局部繁忙或损坏保留原失败并继续无关对象。关系集、单个输出和单轮维护仍须有界。\n\n清理触发点、单轮对象数／时间上限及超限处置也须登记，不使用产品内写死的宿主目录或逐个历史 case 的删除配方。生产者在发布前登记产生物身份与 intent，实际完成后发布路径、摘要、长度、结果和消费者绑定；此程序维护的清单是产生物及其状态的唯一来源，不靠目录扫描、文件名、年龄、反射或 IO 分析推断所有者、用途与依赖。嵌套测试宿主的输出也由原生产者按该登记纳入生命周期，不能借放在证据目录内逃避缓存回收。\n\n维护轮次逐一选择已登记的地址。对单独点名的原件，若其清单已封存、已到期、没有角色及出入引用，且能取得所需排他保护，首次寻址和第一个成员处置共用一次接纳。节点及字节额度足够时，即使寻址已用完整个时间片，也须完成这个有限步骤。后续成员按原轮开始时间判断是否还有时间。成员验证或文件系统调用可能使该步骤在时限后返回。受保护的读者、身份变化和已耗尽的节点或字节额度仍由原检查裁决。\n\n| 产生物类别 | 自动清理与留存要求 |\n| --- | --- |\n| 当前运行／恢复所需状态 | 租约、当前登记／指针及未终结 intent 的权威状态由明确的持久所有者保存；临时原件须在窗口内用完或转存，不能靠当前角色无限保留。稳定租约身份与实时排除继续生效 |\n| 工具及其负责对象的终态状态 | 按 §7.5 追踪真实结果；窗口内转存仍有用途的终态事实，原产物及历史副本到期回收。摘要、索引及清理回执也须有自己的有限寿命或明确持久接收方 |\n| 成功检查的完整报告与原始输出 | 窗口内完成读取及必要转存，临时原件到期回收；持久结果必须保持原检查身份、结果和原流的真实关系，不默认归档整套测试现场 |\n| 失败、取消或未知结果的现场 | 窗口内保留原异常链、真实结果和恢复所需原件；必要的最小复现与回归数据转交其实际所有者。失败或 unknown 不增加原窗口，到期不能仍以诊断为由无限保留 |\n| 缓存与临时产物 | 下载包、解压副本、已登记编译／增量输出、临时验证程序和副本都到期回收；复用不能重置原代际到期时间。尚未保存的独有源码、必要实验和提交须在窗口内由源码所有者保全，不能当缓存删除 |\n| 重复内容与会话过程记录 | 同一原始字节只保留一份内容实体，报告、stdout 捕获与下载副本通过核验过的身份引用复用；历史 brief／回答／PR 草稿等过程文件无当前用途时按有限保留政策回收，不另立长期手工权威 |\n\n临时保留根只在对象原窗口内有效；引用闭包不能把任一临时代际的到期时刻续长。消费者必须显式取得和释放使用保护，并在窗口内完成必要转存及地址切换；不扫描文件正文猜引用。旧报告互相引用或形成环不构成永久根，当前报告、OPEN PR、诊断和恢复角色也不能绕过期限。不得截断仍需使用的原始输出、错误链或历史事实来满足预算，也不得把清理摘要冒充原检查报告。\n\n已错过窗口但仍有实际旧消费者的原件，继续报告超期。原消费者可以读取自己已保护的\n已封存原件以完成恢复或持久交接；须核精确成员、同一时刻有效且相互匹配的整条依赖路径、\n原物理身份、不可变窗口和读取租约。分时观察拼成的路径不能作为已有保护的证据。\n该恢复读取不得加入本次报告依赖、新建消费者、补造完成、改写期限或把历史超期报告为达标。\n缺失、损坏、未封存、正在处置或不能证明属于该消费者的对象仍拒绝；普通新读取保持到期准入限制。\n\n输入导出沿同一合同保管：库调用返回的 `Produced` 持有实际读取／输出保护；跨进程\n导出以显式调用方的消费者声明交接。采用 retention 的 CLI 使用\n`--report-consumer ID`，返回 `chrono-input-export/v1`，其中 `result` 保留原 JSON，\n`report_consumer` 供实际调用方释放。快照显式依赖共享 blob，组合来源回执依赖组合\n结果和来源原字节；新暂存分配写前登记。未采用和既有未知原件不由新发布静默接管。\n具体接口、迁移及有限验收见[输入产物保管](docs/inputs.md#输入产物的保管与验收)。\n\n同内容复用须核原始字节的摘要、长度与实际内容，保留各次操作的独立身份、结果和完整异常关系；相同内容不表示不同运行获得同一成功判词。新的日志／报告不得逐层嵌入历史正文、同时复制完整字符串和原字节数字数组，或在多个目录反复存整份相同产物。引用到期处置后，结果摘要必须能区分原结果与原件已回收的事实；实际仍需原件的检查明确报证据不足，不伪造可用路径。压缩只能减少存储占用，不能代替释放、去重和自动回收，也不能改写仍被引用的字节／身份合同。\n\n普通 start／reconstruct／check／bootstrap／use 及报告发布入口在登记的时机持久保存现有所有者责任；正常操作加入消费者、完成必要缓存保存及原件封存并释放使用保护后，非阻塞发送维护事件。会话意外终止或未调用 finish 时，由统一维护执行者消费原 intent 和实际租约状态恢复清理，不要求用户先运行手工删除或由 AI 记得 finish。显式 maintain 与 OS 事件共用物理协调者的独占租约。普通业务发送事件后返回。队列清空后执行者退出，下一次事件由 OS 激活。复用 worktree、原进程、状态发布和产物处置所有者，不建立第二套库存、责任账本或任务控制器。\n\n到期资格不能替代删除身份与实际排除检查；不得以低 CPU、PID 缺失或超出预算推断活消费者结束。删除前立即重验目标身份、政策／代际、实际排除、跟踪／索引与提交保留条件；与新的发布、读取和使用保护同步，到期代际不得重新取得临时保留权。存活子孙、当前必要状态、源码和未保留提交须由其负责方在窗口内完成使用或持久交接，不能以删除它们伪造回收达标。未完成交接、无限持锁、到期后仍被保留或无法公平推进删除，均须报告为未满足本节，不能把拒绝删除报告成已符合有限窗口。\n\n清理自身须可中断、可重试，并且留存有界。发布紧凑 intent 后逐项处置，记录真实缺失／部分效果、原异常链、逻辑字节及可取得的实际占用变化；未测量值写未知，不把文件长度当成物理释放量。中断后沿原身份恢复，保留必要失败事实，不制造原清理成功或工作完成。报告登记范围内剩余量和拒绝原因；无关对象的失败不阻断合法当前任务，目标／协调状态失败仍按现役合同阻断，显式 maintain 据实返回失败。清理回执不得递归嵌入历史清理报告或成为无限增长的另一份日志。\n\n旧宿主与未登记历史目录先由各对应所有者显式迁移：列明当前消费者、必要恢复状态、保留根、原件身份、重复关系及逐项处置条件，核原引用后采用同一维护入口。未知归属、仍有引用或身份不兼容的对象先保留并报告，不能仅凭本节批量删 `state`。允许原始内容迁到唯一保留实体并更新已登记消费者；迁移后仍核字节、原结果和实际引用，不运行旧判官、不把旧失败重写成成功。\n\n本节是新增目标合同。现役 v2 可显式采用主检出 cache-only 登记和一个 CI 命令回执生产者的精确产生物／引用释放登记；只由同一生命周期 drain 回收已释放且白名单内的生成输出，保留必要原件和未知历史状态。主检出不获得整树删除权，已存在但未迁移的输出继续保护。逻辑长度、分配块和未知物理释放分别报告；独立 Cargo 项目保留独立 manifest、lock 和 target。该范围有限的实现仍不满足通用产生物留存、容量控制、证据去重、完整自动回收或本节全部验收；实际宿主迁移、原生 CI 与交付尚未完成。\n\n\n",
-      "origin": [
-        972,
-        1024
-      ],
-      "scope": "按保管人、适用窗口及活动使用方处理交接与清理，当前工作树由业务事件触发维护。",
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916",
         "https://github.com/chrono-harness/chrono-harness-worktree/issues/23"
       ]
     },
     {
-      "id": "runner/scenario-029",
-      "title": "stdout 空／无效",
+      "id": "runner/capacity-with-active-consumers",
+      "title": "容量超限时保护活跃消费者",
+      "behavior": "超过数量或字节预算时，核实活跃读者和恢复证据，记录超限占用和登记的处置方法。",
+      "acceptance": [
+        "让读者持有超预算原件，维护报告占用与保留原因，读者仍能取得原字节。"
+      ],
       "requires": [
-        "runner/issue-53",
-        "judge-projects/issue-22"
-      ],
-      "text": "| 判官退出成功但 stdout 为空/非法 JSON | E_PROTOCOL，exit 2 |\n",
-      "origin": [
-        1144,
-        1144
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/53",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/53#issuecomment-7163201666"
-      ]
-    },
-    {
-      "id": "runner/scenario-030",
-      "title": "崩溃／超时／摘要",
-      "requires": [
-        "runner/issue-53",
-        "judge-projects/issue-22"
-      ],
-      "text": "| 插件崩溃/超时/摘要不匹配 | error，exit 2；不得 fail-open |\n",
-      "origin": [
-        1145,
-        1145
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/53",
-        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/53#issuecomment-7163228432"
-      ]
-    },
-    {
-      "id": "runner/scenario-036",
-      "title": "未知／错误 CLI",
-      "requires": [
-        "runner/section-runtime-boundaries",
-        "ci/issue-11"
-      ],
-      "text": "| 当前 CLI：未知命令/信息命令多余参数 | **已实现** E_USAGE，exit 2 |\n",
-      "origin": [
-        1151,
-        1151
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/blob/31f6a9be35890a78de01c5a30385049689317226/crates/runner/src/lib.rs#L2189",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7161213425",
-        "https://github.com/chrono-harness/chrono-harness-ci/issues/11",
-        "https://github.com/chrono-harness/chrono-harness-runner/releases/tag/v0.1.0-alpha.32"
-      ]
-    },
-    {
-      "id": "runner/scenario-037",
-      "title": "已退役 spec status／parity",
-      "requires": [
-        "runner/section-runtime-boundaries",
-        "ci/issue-11"
-      ],
-      "text": "| 已退役 CLI：spec status / parity | E_USAGE，exit 2；不写状态或改写报告 |\n",
-      "origin": [
-        1152,
-        1152
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/blob/31f6a9be35890a78de01c5a30385049689317226/crates/runner/src/lib.rs#L2189",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7161213425",
-        "https://github.com/chrono-harness/chrono-harness-ci/issues/11",
-        "https://github.com/chrono-harness/chrono-harness-runner/releases/tag/v0.1.0-alpha.32"
-      ],
-      "scope": "原 spec status / parity 命令已退役。现役 CLI 按未支持的命令返回原始用法错误。"
-    },
-    {
-      "id": "runner/scenario-038",
-      "title": "help／version",
-      "requires": [
-        "runner/section-runtime-boundaries",
-        "ci/issue-11"
-      ],
-      "text": "| 当前 CLI：help/version | **已实现** 信息输出，exit 0；help 明示完整治理未实现 |\n",
-      "origin": [
-        1153,
-        1153
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/blob/31f6a9be35890a78de01c5a30385049689317226/crates/runner/src/lib.rs#L2189",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7161213425",
-        "https://github.com/chrono-harness/chrono-harness-ci/issues/11",
-        "https://github.com/chrono-harness/chrono-harness-runner/releases/tag/v0.1.0-alpha.32"
-      ]
-    },
-    {
-      "id": "runner/scenario-043",
-      "title": "成功报告／fixture 释放过期",
-      "requires": [
-        "runner/issue-54",
-        "example/issue-94"
-      ],
-      "text": "| 成功报告及完整现场已释放且保留期届满 | 后续普通入口自动回收，保留有界结果／处置摘要；无需手工 finish 或删除 |\n",
-      "origin": [
-        1158,
-        1158
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
-        "https://github.com/chrono-harness/chrono-harness-example/issues/94",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7164463979"
-      ]
-    },
-    {
-      "id": "runner/scenario-044",
-      "title": "无当前根的历史引用环",
-      "requires": [
-        "runner/issue-54"
-      ],
-      "text": "| 历史报告引用成环，已无有效保留根 | 不因历史互相引用永久保留；按声明引用与处置条件自动回收 |\n",
-      "origin": [
-        1159,
-        1159
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7161449588"
-      ]
-    },
-    {
-      "id": "runner/scenario-045",
-      "title": "报告／流／下载重复字节",
-      "requires": [
-        "runner/issue-54",
-        "judge-cost/issue-12"
-      ],
-      "text": "| 多份报告／stdout／下载副本含相同原始内容 | 核字节后复用唯一内容实体；各操作身份、原结果与异常关系仍独立完整 |\n",
-      "origin": [
-        1160,
-        1160
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
-        "https://github.com/chrono-harness/chrono-harness-judge-cost/issues/12",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7163438854"
-      ]
-    },
-    {
-      "id": "runner/scenario-046",
-      "title": "state 内嵌套 SDK／构建／增量",
-      "requires": [
-        "runner/issue-54",
-        "example/issue-93",
-        "example/issue-94"
-      ],
-      "text": "| 临时测试宿主的 SDK／编译／增量输出位于 state 内 | 原生产者显式登记并加入清理生命周期；目录位置不授予永久留存 |\n",
-      "origin": [
-        1161,
-        1161
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
-        "https://github.com/chrono-harness/chrono-harness-example/issues/93",
-        "https://github.com/chrono-harness/chrono-harness-example/issues/94",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7164243339"
-      ]
-    },
-    {
-      "id": "runner/scenario-047",
-      "title": "发布／回收中断",
-      "requires": [
-        "runner/issue-54",
-        "worktree/issue-16",
-        "example/issue-94"
-      ],
-      "text": "| 会话在产生物发布或回收期间中断 | 后续普通入口按原 intent／租约恢复，报告真实部分效果和未知原结果，不制造成功 |\n",
-      "origin": [
-        1162,
-        1162
-      ],
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
-        "https://github.com/chrono-harness/chrono-harness-worktree/issues/16",
-        "https://github.com/chrono-harness/chrono-harness-example/issues/94",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7164258989"
-      ],
-      "scope": "Git/GitHub 现场重查与现行交接义务适用。原件交接、活动使用方与删除前身份核对仍按负责仓验收。"
-    },
-    {
-      "id": "runner/scenario-048",
-      "title": "活消费／恢复下数量字节超限",
-      "requires": [
-        "runner/issue-54",
-        "worktree/issue-16",
-        "example/issue-94"
-      ],
-      "text": "| 已超过容量／数量预算，但仍有存活消费者或必要恢复状态 | 保护有效保留根，报告占用和保留原因并执行登记的超限处置，不靠预算强删 |\n",
-      "origin": [
-        1163,
-        1163
+        "runner/custody-integration",
+        "worktree/concurrent-host-acceptance",
+        "example/scheduled-maintenance"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
@@ -279,17 +36,139 @@
       ]
     },
     {
-      "id": "runner/scenario-049",
-      "title": "删除前新增引用／身份变化／后代未等待",
-      "requires": [
-        "runner/issue-54",
-        "worktree/issue-16",
-        "example/issue-94"
+      "id": "runner/checked-path-inputs",
+      "title": "路径、标识符与执行限额",
+      "behavior": "验证相对词法路径、OID、CI 单元 ID 及请求中声明的时限和输出上限。路径遍历逐级观察文件系统。",
+      "acceptance": [
+        "验证每个已存在组件直至末端；遇首个符号链接或非 NotFound 错误带原路径停止。",
+        "验证超时为正、输出限额在 1 字节至 64 MiB 的闭区间内。"
       ],
-      "text": "| 清理判定后出现新引用、身份漂移或未加入子进程 | 发布／引用取得／处置同步，立即重验；不能确认排除时保留目标并报告 |\n",
-      "origin": [
-        1164,
-        1164
+      "requires": []
+    },
+    {
+      "id": "runner/child-process-recovery",
+      "title": "恢复中断的子进程观察",
+      "behavior": "在 exec 前绑定子进程与启动器身份。observer 记录内核退出时间、原错误和未完成清理，在同一单调时钟期限内判断完成。",
+      "acceptance": [
+        "清理中断后能区分已观察退出、未知退出与清理失败；向调用方交付 errno、signal、退出状态或部分效果。"
+      ],
+      "details": "传递描述符及确认均有界，保留最后一次发送或接收错误、截断与确认超时。macOS 通过内核退出观察确认具体进程，Linux 按登记的内核身份核对，单有 PID 不足以复用进程身份。",
+      "requires": []
+    },
+    {
+      "id": "runner/cli-information",
+      "title": "帮助和版本信息",
+      "behavior": "信息命令输出当前版本或帮助，并说明该命令支持的治理范围。",
+      "acceptance": [
+        "help 和 version 均退出 0；从 help 可区分已支持入口与尚未实施的完整治理。"
+      ],
+      "requires": [
+        "runner/runtime-responsibilities",
+        "ci/github-job-acceptance"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/blob/31f6a9be35890a78de01c5a30385049689317226/crates/runner/src/lib.rs#L2189",
+        "https://github.com/chrono-harness/chrono-harness-ci/issues/11",
+        "https://github.com/chrono-harness/chrono-harness-runner/releases/tag/v0.1.0-alpha.32"
+      ]
+    },
+    {
+      "id": "runner/counterexample-coverage",
+      "title": "自检的反例与覆盖范围",
+      "behavior": "对关键判断独立给出成功、失败和边界预期，用能触发错误的输入检查判官，再记录未覆盖的实现和外部假设。",
+      "acceptance": [
+        "故意放开一项本应拒绝的条件时，检查能给出具体反例；只覆盖局部函数时，报告列明所覆盖的调用与剩余边界。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "runner/custody-integration",
+      "title": "验证证据交接和磁盘回收",
+      "behavior": "按真实业务目录检查到期、必要证据的持久交接及最终磁盘占用。",
+      "acceptance": [
+        "在转存端读取相同摘要和字节，窗口内原件可用，消费者释放后的原目录实际回收。"
+      ],
+      "requires": [
+        "runner/operation-object-state",
+        "runner/artifact-lifetime"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54"
+      ]
+    },
+    {
+      "id": "runner/expired-check-evidence",
+      "title": "回收到期的检查现场",
+      "behavior": "成功报告的保留窗口结束，且实际使用方已释放完整现场后，维护入口回收临时原件。",
+      "acceptance": [
+        "到期后的下一次维护释放合格现场，并可读到有界的处置结果。"
+      ],
+      "requires": [
+        "runner/custody-integration",
+        "example/scheduled-maintenance"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
+        "https://github.com/chrono-harness/chrono-harness-example/issues/94",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7164463979"
+      ]
+    },
+    {
+      "id": "runner/finding-references",
+      "title": "核对判官 finding 的引用",
+      "behavior": "把 finding 的登记 JSON 指针和 DELTA 路径绑定到实际参与检查的请求和原输入。",
+      "acceptance": [
+        "将引用换成请求之外的路径，报告定位到具体 finding 的协议错误；恢复合法引用能定位原记录。"
+      ],
+      "requires": [
+        "runner/judge-wire-protocol",
+        "runner/counterexample-coverage"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/53"
+      ]
+    },
+    {
+      "id": "runner/git-facts-evidence",
+      "title": "记录真实执行上下文",
+      "behavior": "绑定实际 argv、cwd、固定候选、已启动的进程与具名输出。通过 chrono-git-facts/v2 交付实际 Git 观察。",
+      "acceptance": [
+        "接收方能从同一请求还原 Git 调用与退出；缺失原事实时保留输入不足。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "runner/git-inventory",
+      "title": "解析 Git 提交、索引与树库存",
+      "behavior": "逐字节解析提交头、NUL 分隔的树及索引记录，保全原路径、对象、模式和顺序。错误时交付第一个实际诊断，保留已经取得的 Git 观察。",
+      "acceptance": [
+        "仅识别提交头中精确的 parent 空格前缀，首个空行后停止，检查完整非零小写 OID。",
+        "树记录的首 TAB、metadata、路径、OID 与重复状态逐项核对；非法 UTF-8、重复路径、索引 stage 或记录缺失报告原始错误。"
+      ],
+      "details": "调用者可区分 incomplete Git inventory、non UTF-8 Git inventory、invalid Git tree metadata、invalid Git index metadata 与 duplicate Git tree path。候选 facts_config 的字节绑定固定 blob，后续失败仍保留 evidence.git_facts。",
+      "requires": []
+    },
+    {
+      "id": "runner/immutable-check",
+      "title": "固定提交上的统一检查",
+      "behavior": "本地与 CI 从宿主根目录调用同一 check。它核对实际检出、基线和候选的完整提交、配置原字节和上下文，并把判官结果绑定到本轮报告。",
+      "acceptance": [
+        "传入短 SHA、与候选不符的配置、索引或未登记输入时拒绝本轮快照；缺少祖先对象返回 E_HISTORY_MISSING。"
+      ],
+      "details": "两个提交可无祖先关系，按树比较 DELTA。源树内跟踪的产物仍参加核对，仅对登记生成目录作字面区分大小写的排除。暂存、未暂存及未登记忽略文件触发 E_SNAPSHOT_DIRTY，不支持的输入类型触发 E_INPUT_UNSUPPORTED。context 绑定 base、candidate、dev_tip、branch_ref、fork_point、branch_started_at、observed_at、operation 和 integration_evidence，schema 2 还需 run_kind。只运行候选判官。显式配置调用返回完整 JSON，短命令给出状态、退出码和唯一报告地址。只有适用输入、政策、执行物、工具链、环境完整一致且求值确定时能宣称同判；证据不足记 parity:unestablished。",
+      "requires": []
+    },
+    {
+      "id": "runner/interrupted-custody",
+      "title": "恢复中断的原件发布或回收",
+      "behavior": "发布或回收中断后，沿该次操作身份、已保存的原件及真实 Git/存储状态核实部分效果，保留无法确认的原操作结果。",
+      "acceptance": [
+        "写出后中断再进入维护，能辨认已存在的字节与待处理引用，未取得终态的操作仍为 unknown。"
+      ],
+      "requires": [
+        "runner/custody-integration",
+        "worktree/concurrent-host-acceptance",
+        "example/scheduled-maintenance"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
@@ -299,55 +178,97 @@
       ]
     },
     {
-      "id": "runner/scenario-050",
-      "title": "原件退役／重复清理",
-      "requires": [
-        "runner/issue-54",
-        "worktree/issue-16",
-        "example/issue-94"
+      "id": "runner/invalid-cli-arguments",
+      "title": "命令或参数错误",
+      "behavior": "拒绝未知子命令和信息命令的多余参数，向调用者报告用法错误。",
+      "acceptance": [
+        "调用未知命令和带多余参数的 version，均得到 E_USAGE 和退出 2。"
       ],
-      "text": "| 原件已按政策回收，摘要仍在；或清理自身反复重试 | 明确原件已回收，实际需要原件的消费者报证据不足；清理摘要／回执本身有界且不递归膨胀 |\n",
-      "origin": [
-        1165,
-        1165
+      "requires": [
+        "runner/runtime-responsibilities",
+        "ci/github-job-acceptance"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/blob/31f6a9be35890a78de01c5a30385049689317226/crates/runner/src/lib.rs#L2189",
+        "https://github.com/chrono-harness/chrono-harness-ci/issues/11",
+        "https://github.com/chrono-harness/chrono-harness-runner/releases/tag/v0.1.0-alpha.32"
+      ]
+    },
+    {
+      "id": "runner/invalid-judge-output",
+      "title": "空输出与非法响应",
+      "behavior": "判官退出 0 时，标准输出仍须是完整、有效、属于本请求的协议响应。",
+      "acceptance": [
+        "分别输入零字节和损坏 JSON，检查均返回 E_PROTOCOL，进程退出 2。"
+      ],
+      "requires": [
+        "runner/finding-references",
+        "judge-projects/plugin-input-errors"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/53",
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/53#issuecomment-7163201666"
+      ]
+    },
+    {
+      "id": "runner/judge-wire-protocol",
+      "title": "判官请求、响应与证据",
+      "behavior": "Runner 通过标准输入交付 chrono-judge/v1 请求，只向当前判官传递显式前驱的具名产物。响应必须绑定原请求和判官，保留 finding 的来源路径、原因边以及证据文件的种类和摘要。",
+      "acceptance": [
+        "合法 pass 或 warn 退出 0，约束 fail 退出 1，输入、协议或基础设施 error 退出 2；请求 ID 漂移、截断 JSON、额外日志或退出码矛盾返回 E_PROTOCOL。",
+        "未执行的依赖列为 blocked，独立作业可继续；只有收齐全部必需结果才能通过。"
+      ],
+      "details": "请求用 JCS/SHA-256 绑定两端登记、context 和前序结果，原件按字节取摘要。注册快照含每端入口及 judges、projects、filemap、workflow，拒绝重复 JSON 成员。输入库存保留原 UTF-8 字节、顺序、重复和首错，非法路径拒绝整份结果。impact 可为空，非空时保留端点定义、原因和关系。移除必需测试仍须验收替代。状态按 pass、warn、fail、error 的严重度合并。finding 的 code、level、message、delta_refs、causes 和 evidence 的 path、sha256、kind 都要核验。普通 delta_ref 引用登记指针或本次 DELTA 路径，初始库存只接受登记指针。证据必须存在并符合摘要。校验头部及退出码，再核 finding 字段、引用与状态一致性，最后检查证据。",
+      "requires": []
+    },
+    {
+      "id": "runner/legacy-artifact-custody",
+      "title": "接管既有宿主产物",
+      "behavior": "只有生产者和使用方明确的旧报告、重复副本和缓存才能按宿主登记迁移。",
+      "acceptance": [
+        "对已登记对象和来历未知的文件执行维护，分别报告处置结果与未知对象，未授权文件保持可读。"
+      ],
+      "requires": [
+        "runner/custody-integration",
+        "example/scheduled-maintenance"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
-        "https://github.com/chrono-harness/chrono-harness-worktree/issues/16",
         "https://github.com/chrono-harness/chrono-harness-example/issues/94",
         "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7164205098"
       ]
     },
     {
-      "id": "runner/scenario-051",
-      "title": "大型旧／未登记／重复宿主产物",
-      "requires": [
-        "runner/issue-54",
-        "example/issue-94"
+      "id": "runner/nested-build-output",
+      "title": "为嵌套构建产物登记保留条件",
+      "behavior": "生产 SDK、编译和增量输出的程序显式登记这些对象，即使它们位于 state 下的临时宿主内。",
+      "acceptance": [
+        "对已释放且到期的嵌套 SDK 目录执行维护，可从登记回溯生产者并核实实际回收。"
       ],
-      "text": "| 既有宿主有超大旧报告、未登记状态或重复 CI 产物 | 所有者显式迁移、核引用和处置条件；未知项保留并报告，不批量删除整个 state |\n",
-      "origin": [
-        1166,
-        1166
+      "requires": [
+        "runner/custody-integration",
+        "example/external-mise-directory",
+        "example/scheduled-maintenance"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
+        "https://github.com/chrono-harness/chrono-harness-example/issues/93",
         "https://github.com/chrono-harness/chrono-harness-example/issues/94",
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7164205098"
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7164243339"
       ]
     },
     {
-      "id": "runner/scenario-052",
-      "title": "开放／无限输入类别",
-      "requires": [
-        "runner/issue-53",
-        "diagnostics/issue-11",
-        "judge-projects/issue-22"
+      "id": "runner/open-input-domains",
+      "title": "处理开放类型的输入与错误",
+      "behavior": "按输入类型、结构和协议不变量处理未见过的合法组合。传播未知异常时保留原始类型和上下文。",
+      "acceptance": [
+        "输入新的合法实例或错误变体，前者按原结构处理，后者能在调用端读回原因。"
       ],
-      "text": "| 开放集合出现未见过的合法输入或失败变体 | 按类型／结构／不变量及明确边界处理，未知异常保留并传播；不依赖 case 名或错误文本补丁 |\n",
-      "origin": [
-        1167,
-        1167
+      "requires": [
+        "runner/finding-references",
+        "diagnostics/producer-error-acceptance",
+        "judge-projects/plugin-input-errors"
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/53",
@@ -357,79 +278,134 @@
       ]
     },
     {
-      "id": "runner/section-runtime-evidence",
-      "title": "运行时事实和证据",
-      "requires": [],
-      "text": "runner 负责 Git／输入事实传输、真实入口 argv／cwd、有限进程观察、候选执行物绑定、协议和具名输出汇总。启动后证据发布失败时，仍将已捕获流、退出和进程身份保为失败证据。绑定 Git facts 使用 `chrono-git-facts/v2`；消费者在 Git 执行前拒绝 v1、缺失或未知 schema。能解码历史进程不代表兼容 v1 facts 请求，见 [Git 事实](docs/git-facts.md)。\n\n",
-      "origin": [
-        1243,
-        1244
-      ]
-    },
-    {
-      "id": "runner/section-commit-tree-evidence",
-      "title": "固定提交父链、树与输入核验",
-      "requires": [],
-      "text": "原始 commit parents 的物理头选择直接使用同源 Verus `commit_parent_records`：只以 LF 分行，\n在首个空行停止，仅选精确 `parent ` 前缀，完整保留原后缀、顺序和重复。\n空后缀、CR、NUL 和非 UTF-8 字节均不在选择层改写或丢弃；续行及正文不冒充 parent 头。\n返回完整序列和终止由 `commit_parent_lines` 及实际循环证明；`facts::commit_parents` 仍负责\n原 UTF-8 解码、完整 OID 检查与错误分类，这些外围组合及 Git 获取仍有独立证明义务。\n切片和 Vec 存取使用固定 vstd 的明确外部合同，独立预期和原运行测试沿同源入口验证。\n\n完整 OID 的文本准入由同一标识符根的 `full_oid` 实现，`facts::full_oid` 只重导出。\n成功当且仅当完整 UTF-8 字节恰为 40 或 64 位小写十六进制且不全为零；\n失败完整保留 `expected full nonzero lowercase commit OID`，不归一化或截取输入。\n独立 Verus 预期及普通运行测试共用实际实现，核边界、非法字节及原错误全文。\n文本借用／诊断构造沿用固定 vstd 的外部合同；不据此宣称 parent 解码／收集组合或 Git 获取已证明。\n\nGit tree／index 库存的局部准入也直接使用同一标识符根：空输入或末字节 NUL 才通过终止检查，\n否则完整返回 `incomplete Git inventory`，且该检查先于 UTF-8 解码。\n标准 UTF-8 接口成功时完整借用文本，失败由 Verus 返回 `non UTF-8 Git inventory`。\nNUL 记录选择、首 TAB 分割和 metadata 的 ASCII 空格拆分也使用同源 Verus 循环。\n记录选择忽略全部空项，保留非空项的顺序、重复和完整字节；metadata 保留首尾及重复空格产生的空字段。\n首 TAB 缺失时保留 tree／index 各自原行错误；成功时完整保留 metadata 和其后全部 path 字节，包括后续 TAB。\n以完整输入字节递归定义结果序列，证明实际数组的数量、每项完整字节和循环终止。\n仅在已证明的 UTF-8 字符边界使用固定 vstd 的 `str::split_at`，不另信任仓内拆分函数。\ntree metadata 恰为三字段；index metadata 还要求 stage 恰为一个 ASCII 字节 `0`、`1`、`2` 或 `3`。\n字段数／stage 失败分别完整返回 `invalid Git tree metadata`／`invalid Git index metadata`，\n且仍先于路径和 OID 校验。不额外限制其余字段，不改写空字段。\n这些成功／失败、拆分结果及原错误由同源 Verus 及独立预期拥有；\n标准安全 UTF-8 解码仍是明确外部接口；index 调用组合及文件系统状态比较仍待证明。\n\ntree 的实际条目构造、map 更新和重复路径拒绝由同源 Verus `insert_git_tree_entry` 拥有。\n新 map 恰为原 map 在该完整路径插入原 mode／OID／kind，其他全部键值保留；\n成功当且仅当原 map 不含该路径，重复时完整返回 `duplicate Git tree path`。\n保留原 insert 顺序：重复条目已经替换，外围随后丢弃整棵失败候选树。\n不在此状态函数增设路径或字段限制；原 metadata、路径及 OID 检查仍在调用前执行。\n独立 Verus 预期与普通运行共同核完整状态、原错误及空／前缀／NUL／Unicode 身份边界。\n固定 vstd 的 map 插入合同只在本仓已证明的 TreePath 比较法则下使用。\ntree 的完整逐行循环由同源 Verus `parse_git_tree_rows` 拥有：依次执行首 TAB、\nmetadata、路径、OID、重复检查；返回全部且仅有的有效条目及完整字段，或首个失败。\n前缀规格保留原顺序和两两不同的完整路径，map 规格双向对应所有前缀行并核实际数量。\n标准 map 的完整严格有序迭代合同连接实际键与全文身份，不假定新分配 String 的实体相等。\n动态路径错误保留原借用路径，证明后的分支只向明确外部标准 Debug 格式化接口转交全文；\n固定错误原样返回。原字节终止检查、标准 UTF-8 解码与 NUL 拆分仍在外围按原顺序调用。\n独立 Verus 预期同时在普通 Rust 核完整 map、字段、数量、首错、重复及原路径。\nindex 重复 stage、文件系统状态及全仓覆盖门仍待证明，不据此扩大完整覆盖结论。\n\n候选 profile／facts-config 字节须匹配固定 blob；构建后绑定失败和后续失败都在 `evidence.git_facts` 保留结构化进程原观察。可选 `registration_config` 独立采用原有登记／canonical 调用语义，单独 Git 绑定不要求完整登记。v1 拒绝新字段（含 null）。选测、initial 规则、操作环境、协议及唯一 check argv 保留 scoped 合同，base enforcement 写明真实端点 schema。\n\n这批历史实现时产品宿主尚未采用 v2；此能力不证明 Git／委托输入完整、full 治理或同判。\n\ncontext 可通过 retained_inputs 引用两固定端点的外部文件原字节、按内容寻址的 blob 及环境快照。独立 chrono-inputs capture／pair 生产者和流式验证见[输入说明](docs/inputs.md)。registration 核摘要、当前候选字节、缺失／空变量及候选观察；哈希和声明不证明未披露输入完整。正向项目 fixture 在无 manifest／lock／root、自定义 action 和任意文件位置下执行登记方法。\n\n仓库 ci-tests 的真实 Cargo 执行由 scoped 迁移消费者覆盖。本宿主仍 proposed／incomplete，full 治理仍非零；普通 Cargo 执行不证明 compiler／SDK 或未披露输入完整。\n\n",
-      "origin": [
-        1255,
-        1305
-      ]
-    },
-    {
-      "id": "runner/section-process-observation",
-      "title": "子进程中断与结果观察",
-      "requires": [],
-      "text": "Unix runner 的中断恢复由同一 process engine 的单个已加入 observer 承载：exec 前固定 child 与 launcher 的活身份，macOS 用 kernel exit event，Linux 用 pidfd；只有两者的实际终结与已登记子树完成才能协调丢失 destructor 的 slot。PID 消失、已发信号或外层 exit 0 都不是完成回执；代际固定阻止旧事件／上下文消费复用 slot。\n\n清理仍限原一秒；中断 owner 的存活子进程终止后仍保留清理失败，未知完成不成功。进程 exit 0 后的 receipt／清理失败在 CI 摘要投影为 failed、exit null，原 receipt 保留真实 exit 0、诊断与绑定；collection 保留原失败而不重执行。宿主 cap、计划、选择义务及本地／原生验收仍由原登记与调用方负责。\n\nobserver 以与执行时限相同的系统单调时钟记录实际内核退出观察。监控恢复时已过期限，仅当该观察严格早于原期限且立即取得真实子进程退出状态，才保留原退出结果；观察缺失、过晚、时钟失败或仍未退出均不授予额外等待。取消、输出上限与收束失败仍独立生效。时间戳是退出的观察上界，不是内核记录的精确退出时间；observer 自身延迟时不推断更早退出。共享布局身份独立钉版，嵌套执行须配套运行时，不兼容继承描述符直接拒绝。\n\nexec 前身份登记失败保留 observer 的实际 kernel errno；child 经已有私有 context descriptor 以有界、核返回值的写入发布固定 stage／reason／errno 记录，pre-exec 所有错误路径不分配，只返回 raw OS error；诊断文字由 parent 在 spawn 失败后构造。诊断缺失或部分写入不替换实际 errno，无 OS errno 的 owner 失败使用 EINVAL。\n\n已有 send loop 在原一秒 handoff 内重试 EAGAIN、EINTR、ENOBUFS，耗尽后保留最后 send errno；parent 区分 acknowledgement poll timeout 与 short read。启动失败仍不制造已执行 process／exit／完成回执，不延长原一秒 handoff／清理额度或注册执行时限。Linux pidfd syscall 显式采用已有 `libc::pid_t` ABI 类型；编译修复不证明 Linux 运行行为。\n\nobserver 接收端的 recvmsg 失败（EAGAIN／EINTR 除外）与不完整 handoff 在原共享内存中保留有界计数及最近的原始 errno／msg_flags。启动失败报告只追加本次 launch 观察窗口内的增量；原 spawn errno 与 child 诊断保留。共享 observer 的读数不归因到某个 child，也不将无读数解释为接收端正常。诊断由 parent 渲染，pre-exec 不增加分配、文件或等待额度；共享布局钉版，所有参与执行物须配套更新。受控接收端描述符耗尽验证能暴露该故障，不证明既有超时皆由同一原因造成。\n\n",
-      "origin": [
-        1371,
-        1382
-      ]
-    },
-    {
-      "id": "runner/section-publication-path-proof",
-      "title": "发布路径准入",
-      "requires": [],
-      "text": "发布目标的 `prepare_publication` 直接消费同源 Verus 预检与阶段组合：逐组件先拒绝\nsymlink，再核父项为目录、末项为文件；首次 NotFound 结束预检，其他首错立即返回。\n预检成功后才按目标 parent 按需创建目录，创建成功后执行原最终路径复查；各阶段保留\n完整原值和原错误优先级。标准 Path／metadata／目录创建接口逐项声明，独立边界与驱动\n同为 Verus。此范围不证明文件系统原子性、整个外围适配文件或全仓覆盖，具体接口和\n验收范围见 [Verus 实施范围](docs/verus.md)。\n\n",
-      "origin": [
-        1427,
-        1433
-      ]
-    },
-    {
-      "id": "runner/section-path-input-proof",
-      "title": "路径组件与固定输入",
-      "requires": [],
-      "text": "路径组件的无 symlink 检查直接消费同源 Verus：每次先追加组件、再观察 metadata，\n末项也检查；NotFound 继续，首个 symlink 或其他 IO 错误停止，完整路径和原错误\n交给相应渲染接口。有限迭代、路径构造及 metadata 为明确接口前提，独立预期和驱动\n同为 Verus；完整 IO 组合与仓内错误构造仍保留自身证明义务，范围见 [Verus](docs/verus.md)。\n实施按可独立验收的小批次推进，未迁移义务必须明确保留。当前实际 runner 的 OID、CI 单元 ID\n及相对词法路径判断已使用同源 Verus，执行结果与规格充要相等，且循环终止。\n执行器命令、不可变输入传输、登记及路由计划的资源上限共用同源 Verus 判断：\n超时为正，输出为 1 字节至 64 MiB（含两端）；独立边界直接调用真实实现，整 crate 证明为使用方计划的必需前置。\n普通与初始库存请求的头部判断也使用同源 Verus，精确匹配各自协议和模式，并要求 judge ID 非空；\n名称不额外受 ASCII ID 限制。请求封存、JSON／摘要及外层组合仍待证明。\n",
-      "origin": [
-        1445,
-        1454
-      ]
-    },
-    {
-      "id": "runner/issue-53",
-      "title": "按固定请求解释判官 finding 的登记指针并复核协议错误",
-      "requires": [
-        "runner/section-7",
-        "runner/section-7-3"
+      "id": "runner/operation-object-state",
+      "title": "操作终态与对象状态",
+      "behavior": "操作的原输入、已生效步骤、子进程结果和对象后续状态分别记录。任务交接时依据现役登记、Git 和远端对象恢复事实，按保留政策保存必要的失败证据和提醒。",
+      "acceptance": [
+        "创建成功且对象仍活跃时，分别报告命令退出与对象状态；无法确定外部写入是否已生效时保留 unknown 和请求身份。"
       ],
-      "text": "按固定请求解释判官 finding 的登记指针并复核协议错误",
+      "requires": []
+    },
+    {
+      "id": "runner/plugin-execution-failure",
+      "title": "插件执行失败",
+      "behavior": "核验插件摘要、启动状态、超时与实际进程退出。执行不成功时保留原因。",
+      "acceptance": [
+        "模拟崩溃、超时及可执行文件摘要不匹配，三种情形的结果均为 error，退出 2。"
+      ],
+      "requires": [
+        "runner/finding-references",
+        "judge-projects/plugin-input-errors"
+      ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/53",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
+        "https://github.com/chrono-harness/chrono-harness-judge-projects/issues/22",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/53#issuecomment-7163228432"
       ]
     },
     {
-      "id": "runner/issue-54",
-      "title": "逐业务目录验收原件到期、持久交接和实际磁盘回收",
-      "requires": [
-        "runner/section-7-5",
-        "runner/section-10-1"
+      "id": "runner/publication-path",
+      "title": "发布目录与目标文件的准入",
+      "behavior": "沿发布路径逐组件预检，拒绝符号链接，核父项为目录、末项为文件；在真正缺失的父目录创建后复核最终路径。",
+      "acceptance": [
+        "遇首个 NotFound 可进入受控创建，其他文件系统错误保留原路径与首错；替换末项为符号链接被拒绝。"
       ],
-      "text": "逐业务目录验收原件到期、持久交接和实际磁盘回收",
+      "requires": []
+    },
+    {
+      "id": "runner/recheck-before-disposal",
+      "title": "删除前重新核实身份和使用保护",
+      "behavior": "在实际删除前重新核对对象身份、引用、子孙进程和排他保护。",
+      "acceptance": [
+        "在判定与删除之间新增引用或替换对象，维护保留该目标并报告具体阻碍。"
+      ],
+      "requires": [
+        "runner/custody-integration",
+        "worktree/concurrent-host-acceptance",
+        "example/scheduled-maintenance"
+      ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
+        "https://github.com/chrono-harness/chrono-harness-worktree/issues/16",
+        "https://github.com/chrono-harness/chrono-harness-example/issues/94",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7164258989"
+      ]
+    },
+    {
+      "id": "runner/retired-cli",
+      "title": "已退役的命令",
+      "behavior": "调用 spec status 或 parity 时返回已不支持该命令的用法错误。",
+      "acceptance": [
+        "调用前后比较状态目录与已有报告，原字节相同，CLI 返回 E_USAGE 并退出 2。"
+      ],
+      "requires": [
+        "runner/runtime-responsibilities",
+        "ci/github-job-acceptance"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/blob/31f6a9be35890a78de01c5a30385049689317226/crates/runner/src/lib.rs#L2189",
+        "https://github.com/chrono-harness/chrono-harness-ci/issues/11",
+        "https://github.com/chrono-harness/chrono-harness-runner/releases/tag/v0.1.0-alpha.32"
+      ]
+    },
+    {
+      "id": "runner/retired-evidence",
+      "title": "原件回收后的证据查询",
+      "behavior": "保留有界的回收摘要，使查询能报告原件已释放。需要实际字节的判定必须取得原件。",
+      "acceptance": [
+        "过期原件只剩摘要时报告证据不足；重复维护不会递归产生永久保留的清理回执。"
+      ],
+      "requires": [
+        "runner/custody-integration",
+        "worktree/concurrent-host-acceptance",
+        "example/scheduled-maintenance"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
+        "https://github.com/chrono-harness/chrono-harness-worktree/issues/16",
+        "https://github.com/chrono-harness/chrono-harness-example/issues/94",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7164205098"
+      ]
+    },
+    {
+      "id": "runner/runtime-responsibilities",
+      "title": "运行时的权限与输入边界",
+      "behavior": "Runner 解析命令、绑定输入、启动登记的执行物并汇总原始结果。判官根据宿主登记决定允许的快照、测试范围及分支规则。",
+      "acceptance": [
+        "更换已登记判官会改变相应判定，仍可从原始进程记录核对同一输入；缺失报告时返回具体错误。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "runner/shared-evidence-bytes",
+      "title": "共用相同证据字节",
+      "behavior": "对报告、输出流和下载副本核对长度与内容后复用同一内容实体；每次操作继续持有自己的身份、结果与错误链。",
+      "acceptance": [
+        "两个操作引用同一份已核字节，能分别还原各自退出结果和异常原因。"
+      ],
+      "requires": [
+        "runner/custody-integration",
+        "judge-cost/cost-record-provenance"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
+        "https://github.com/chrono-harness/chrono-harness-judge-cost/issues/12",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7163438854"
+      ]
+    },
+    {
+      "id": "runner/unrooted-report-cycle",
+      "title": "回收无保留根的循环引用",
+      "behavior": "报告间相互引用时，维护按登记的现役保留根和使用方判断其必要性。",
+      "acceptance": [
+        "构造两个过期且相互引用的报告，释放所有现役使用方后两者都能回收。"
+      ],
+      "requires": [
+        "runner/custody-integration"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/54#issuecomment-7161449588"
       ]
     }
   ],
