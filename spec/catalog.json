@@ -447,9 +447,10 @@
       "requirement": "runner/linux-arm64-release",
       "tag": "v0.1.30",
       "change": "added",
-      "state": "planned",
+      "state": "ready",
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-runner/issues/250"
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/250",
+        "https://github.com/chrono-harness/chrono-harness-runner/actions/runs/46459565209"
       ]
     }
   ]
