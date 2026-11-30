@@ -26,7 +26,7 @@ bench = false
 chrono-identifiers.workspace = true
 chrono-verifier.workspace = true
 serde_yaml_ng = "=0.10.0"
-litrs = "=1.0.1"
+litrs = "=1.1.0"
 rustix = {version = "1", features = ["net"]}
 tracing.workspace = true
 tracing-tunnel = { version = "=0.1.0", default-features = false, features = ["sender"] }
