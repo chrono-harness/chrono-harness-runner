@@ -141,3 +141,5 @@ CI 的编译器输出由固定候选的 `git-facts-v1` 会话核验。候选 `tr
 `dependency-matches` 逐项比对目标、源文件顺序、长度和 SHA-256。Rust 1.95 生成的目标规则之间有一个空行，Verus 2026-11-29 使用 Rust 1.100 生成的目标规则逐行相邻。排查时保留编译器生成的原始 `.d`、目标及对应源码摘要，用同一份 `compiler-output-v1` 请求重放。要定位格式差异，可在单独副本仅改变规则间隔，再检查删除或调换源文件、改动摘要时是否被拒绝。发布验收使用未经修改的原件。[实测记录](https://github.com/chrono-harness/chrono-harness-runner/issues/245)
 
 `chrono-harness compiler-output-v1 select-cargo-bin MANIFEST [SOURCE]` 从 stdin 读取同一次成功 Cargo build 的 JSON 输出，按原文匹配 manifest 和可选 source。只有唯一的 `compiler-artifact`、恰为 `["bin"]` 且给出 executable 时，stdout 才返回该路径的原字节。输入解码失败、缺失或重复退出 5，唯一记录的 executable 缺失退出 1，参数或输出写入错误退出 2。已经读取到匹配项时仍先核对完整输入。调用方检查 Cargo 的实际退出，按自身用途判断执行权限。
+
+新功能或公开行为变化在实现 PR 中同步更新对应条款及验收依据。可按稳定 ID 查阅依赖及已登记的版本记录。[本产品规范](spec/catalog.json) · [版本与发布规范](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/versions.md)
