@@ -3,6 +3,17 @@
   "schema_version": 2,
   "files": [
     {
+      "path": "spec/catalog.json",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".chrono-harness/install-tools.sh",
       "owner": "runner",
       "surface": "product",
