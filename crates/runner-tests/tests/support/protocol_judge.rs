@@ -8,7 +8,10 @@ fn bytes(value: &Value) -> Vec<u8> {
 }
 
 fn digest(value: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(value))
+    Sha256::digest(value)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> &'a Value {

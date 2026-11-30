@@ -103,7 +103,7 @@ mod native {
         let adapters = deployed_cargo_adapters();
         let digests: Vec<_> = adapters
             .iter()
-            .map(|text| format!("{:x}", Sha256::digest(text.as_bytes())))
+            .map(|text| chrono_harness::sha256(text.as_bytes()))
             .collect();
         for (i, digest) in digests.iter().enumerate() {
             assert!(matches_cargo_adapter(i, digest));
