@@ -398,7 +398,7 @@ impl crate::process_error::RecordedError for ProcessFailure {
 
 #[cfg(not(verus_keep_ghost))]
 pub fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    checkout::object_id_text(&Sha256::digest(bytes))
 }
 /// Transport bytes with bounded memory, returning their observed identity.
 #[cfg(not(verus_keep_ghost))]
@@ -419,7 +419,7 @@ pub fn copy_hashed(input: impl Read, output: impl Write) -> Result<(String, u64)
             hash.update(chunk);
             (input, output, hash)
         },
-        |(_, _, hash)| format!("{:x}", hash.finalize()),
+        |(_, _, hash)| checkout::object_id_text(&hash.finalize()),
     )
 }
 #[cfg(not(verus_keep_ghost))]

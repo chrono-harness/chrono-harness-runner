@@ -40,6 +40,3 @@ serde-content = { version = "=0.1.2", default-features = false, features = ["ser
 tempfile.workspace = true
 miniz_oxide = "=0.9.1"
 verus_builtin_macros.workspace = true
-
-[target.'cfg(target_arch = "aarch64")'.dependencies]
-sha2 = { workspace = true, features = ["asm"] }

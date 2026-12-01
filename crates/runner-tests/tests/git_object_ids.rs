@@ -22,6 +22,9 @@ mod initial;
 #[path = "protocol_v1.rs"]
 mod protocol;
 #[cfg(verus_keep_ghost)]
+#[path = "support/protocol_judge.rs"]
+mod protocol_judge;
+#[cfg(verus_keep_ghost)]
 use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
@@ -73,6 +76,10 @@ fn initial_inventory_keeps_original_profile_and_requires_first_commit() {
 
 fn empty_and_leading_zero_bytes_keep_the_full_lowercase_width() {
     let empty: [u8; 0] = [];
+    let leading_zero = protocol_judge::digest_digits(0x0f);
+    require_observed(leading_zero[0] == 48 && leading_zero[1] == 102);
+    let mixed = protocol_judge::digest_digits(0xa7);
+    require_observed(mixed[0] == 97 && mixed[1] == 55);
     let no_text = checkout::object_id_ascii(empty.as_slice());
     require_observed(no_text.len() == 0);
     let sample = [0u8, 15u8, 160u8, 255u8];

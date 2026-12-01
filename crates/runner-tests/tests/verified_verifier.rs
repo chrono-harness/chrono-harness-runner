@@ -2267,7 +2267,11 @@ impl policy::sources::CandidateSourceRead for BoundSources {
     }
     fn digest(&self, bytes: &[u8]) -> Vec<u8> {
         use sha2::{Digest, Sha256};
-        format!("{:x}", Sha256::digest(bytes)).into_bytes()
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+            .into_bytes()
     }
 }
 

@@ -1,22 +1,52 @@
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use chrono_harness::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+pub fn digest_digits(byte: u8) -> (pair: [u8; 2])
+    ensures
+        pair[0] as int == (if byte as int / 16 < 10 { 48 + byte as int / 16 } else { 87 + byte as int / 16 }),
+        pair[1] as int == (if byte as int % 16 < 10 { 48 + byte as int % 16 } else { 87 + byte as int % 16 }),
+{
+    let high = byte / 16;
+    let low = byte % 16;
+    [if high < 10 { 48u8 + high } else { 87u8 + high },
+     if low < 10 { 48u8 + low } else { 87u8 + low }]
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 use sha2::{Digest, Sha256};
+#[cfg(not(verus_keep_ghost))]
 use std::io::{self, Write};
+#[cfg(not(verus_keep_ghost))]
 use std::time::Duration;
 
+#[cfg(not(verus_keep_ghost))]
 fn bytes(value: &Value) -> Vec<u8> {
     serde_json::from_value(value.clone()).unwrap()
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn digest(value: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(value))
+    Sha256::digest(value)
+        .iter()
+        .flat_map(|byte| digest_digits(*byte).map(char::from))
+        .collect()
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
     value
         .get(name)
         .expect("required protocol observation field")
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("judge fixture");
@@ -52,8 +82,9 @@ fn main() {
     if let Some(marker) = case["marker"].as_str() {
         std::fs::write(marker, "yes").unwrap();
     }
-    if let Some(path) = case["block_report"].as_str()
-        && !std::path::Path::new(path).is_dir()
+    if let Some(path) = case["block_report"]
+        .as_str()
+        .filter(|path| !std::path::Path::new(path).is_dir())
     {
         // A real publication failure after the runner's destination preflight.
         std::fs::create_dir(path).unwrap();

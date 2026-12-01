@@ -394,7 +394,6 @@ fn invalid_utf8_program_name_is_a_domain_error_before_help_dispatch() {
 #[test]
 #[cfg(unix)]
 fn runner_binary_read_only_stdout_is_a_native_publication_failure() {
-    use sha2::{Digest, Sha256};
     use std::process::Stdio;
 
     let binary = Path::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"));
@@ -418,7 +417,7 @@ fn runner_binary_read_only_stdout_is_a_native_publication_failure() {
         serde_json::to_vec_pretty(&json!({
             "argv": [binary, "--help"],
             "descriptor_scenario": {"stdout": "open O_RDONLY regular file", "stderr": "writable capture pipe"},
-            "binary_sha256": format!("{:x}", Sha256::digest(fs::read(&binary).unwrap())),
+            "binary_sha256": chrono_harness::sha256(&fs::read(&binary).unwrap()),
             "expected_exit": 2,
             "actual_exit": actual.status.code(),
             "expected_stdout_bytes": expected.stdout.len(),
