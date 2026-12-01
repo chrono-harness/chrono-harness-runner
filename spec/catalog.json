@@ -412,8 +412,12 @@
     {
       "id": "runner/linux-arm64-release",
       "title": "原生 Linux ARM64 发行",
+      "behavior": "每个版本提供在 Linux ARM64 原生构建并检查的 runner 二进制及其 SHA-256 摘要。",
+      "acceptance": [
+        "Linux ARM64 作业执行发行二进制的 --version 和 --help，核对版本输出和帮助内容。",
+        "公开资产 chrono-harness-linux-aarch64 的 SHA-256 与同版本 SHA256SUMS 中的记录相符。"
+      ],
       "requires": [],
-      "text": "每个版本在 Linux ARM64 编译并执行发行二进制的版本与帮助检查。发行资产 chrono-harness-linux-aarch64 的 SHA-256 载于同一版 SHA256SUMS。",
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/250"
       ]
@@ -428,6 +432,15 @@
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/250",
         "https://github.com/chrono-harness/chrono-harness-runner/actions/runs/46459565209"
+      ]
+    },
+    {
+      "requirement": "runner/linux-arm64-release",
+      "tag": "v0.1.31",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/258"
       ]
     }
   ]
