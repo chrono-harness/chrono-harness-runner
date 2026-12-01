@@ -24,11 +24,29 @@ jobs:
       - uses: chrono-harness/chrono-harness-test-git@6495eda35f54716677312bb216d23d3337afd615
         with:
           add-to-path: true
+      - uses: chrono-harness/chrono-harness-diagnostics@69420be70dce719a06691651bb0e136e5dc931c6
+        with:
+          add-to-path: true
+      - uses: chrono-harness/chrono-harness-judge-ci@5bfbc9ce10dee7c048ee942df477f71da4877d80
+        with:
+          add-to-path: true
+      - uses: chrono-harness/chrono-harness-judge-filemap@5539dbb47a5bb9a4062e2950ca456cac87947987
+        with:
+          add-to-path: true
+      - uses: chrono-harness/chrono-harness-judge-projects@67e5a4dcdcc0ee7b4183e80a10c90d4b7f38359d
+        with:
+          add-to-path: true
+      - uses: chrono-harness/chrono-harness-judge-registration@cba5a658e045a9fb7d78eb2462fdab43811b7363
+        with:
+          add-to-path: true
+      - uses: chrono-harness/chrono-harness-judge-routes@27876a5fabef78037bc07ae7c6dd72d23b2cc76e
+        with:
+          add-to-path: true
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
         with:
           version: 2026.11.12
           cache: false
-          install_args: http:chrono-judge-ci http:chrono-judge-filemap http:chrono-judge-projects http:chrono-judge-registration http:chrono-judge-routes http:chrono-diagnostics http:verus
+          install_args: http:verus
       - name: Check this change with the released and candidate harness
         shell: bash
         env:
