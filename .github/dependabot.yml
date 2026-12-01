@@ -8,6 +8,9 @@ updates:
       chrono-host-bootstrap:
         patterns:
         - chrono-harness/chrono-harness-host-bootstrap
+      chrono-test-git:
+        patterns:
+        - chrono-harness/chrono-harness-test-git
       github-actions:
         patterns:
         - '*'
