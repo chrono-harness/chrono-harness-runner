@@ -16,15 +16,21 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: chrono-harness/chrono-harness-runner@d1909ebe0b06154b874f38e6f8813dd0f3ea2247
+        id: released-runner
+      - uses: chrono-harness/chrono-harness-host-bootstrap@f636fead5772c7e6afc5e5a796a3bdcf58497020
+        with:
+          add-to-path: true
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
         with:
           version: 2026.11.12
           cache: false
-          install_args: http:chrono-harness http:chrono-host-bootstrap http:chrono-judge-ci http:chrono-judge-filemap http:chrono-judge-projects http:chrono-judge-registration http:chrono-judge-routes http:chrono-diagnostics http:verus http:chrono-test-git http:chrono-test-git-profile
+          install_args: http:chrono-judge-ci http:chrono-judge-filemap http:chrono-judge-projects http:chrono-judge-registration http:chrono-judge-routes http:chrono-diagnostics http:verus http:chrono-test-git http:chrono-test-git-profile
       - name: Check this change with the released and candidate harness
         shell: bash
         env:
           BEFORE: ${{ github.event.before }}
+          RELEASED_RUNNER: ${{ steps.released-runner.outputs.executable }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
@@ -35,7 +41,7 @@ jobs:
           else
             base=$BEFORE
           fi
-          released=$(mise which chrono-harness)
+          released=${RELEASED_RUNNER:?missing verified released runner}
           verifier=$(mise which verus)
           mkdir -p target
           target=$(mktemp -d "$PWD/target/runner-self.XXXXXXXX")
