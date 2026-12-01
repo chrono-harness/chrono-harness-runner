@@ -29,6 +29,9 @@ updates:
       chrono-judge-routes:
         patterns:
         - chrono-harness/chrono-harness-judge-routes
+      chrono-host-release:
+        patterns:
+        - chrono-harness/chrono-harness-host-release
       github-actions:
         patterns:
         - '*'
