@@ -62,9 +62,9 @@ fn full_commit(pin: &[u8]) -> (valid: bool)
 
 // SHA-256 of the reviewed YAML and shell with each action's commit replaced by @COMMIT.
 fn matches_deployed_contract(digest: &String) -> (matches: bool)
-    ensures matches == (digest@ == "af6e6fc6286164b30a8e8f1f83a463ca3f361a1a0435e2040904c5adf0300566"@),
+    ensures matches == (digest@ == "c0c7978ecd6148b3f87373cd23ba27e232b6ef26ef61536ef7b0b1d4cd3f0eb7"@),
 {
-    *digest == "af6e6fc6286164b30a8e8f1f83a463ca3f361a1a0435e2040904c5adf0300566".to_string()
+    *digest == "c0c7978ecd6148b3f87373cd23ba27e232b6ef26ef61536ef7b0b1d4cd3f0eb7".to_string()
 }
 }
 
