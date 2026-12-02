@@ -41,11 +41,35 @@ select_platform() {
         *) fail 'Unsupported installation platform.' ;;
     esac
 }
+order_checksums() {
+    case "$1" in
+        linux-x64) linux=$2; macos=$3 ;;
+        macos-arm64) linux=$3; macos=$2 ;;
+    esac
+}
+more_release_pages() {
+    case "$1" in
+        next) return 0 ;;
+        done) return 1 ;;
+        *) fail "Unexpected release page state: $1" ;;
+    esac
+}
 accept_checksum() {
     if [ "$1" = "$2" ]; then
         return 0
     else
         fail "SHA-256 mismatch for $3"
+    fi
+}
+record_verified_executable() {
+    printf '%s' "$2" > "$work/$1.path"
+}
+select_executable() {
+    if [ -f "$work/$1.path" ]; then
+        # The path ends in the command basename, so command substitution preserves it.
+        selected=$(cat "$work/$1.path")
+    else
+        selected=$(mise which "$1")
     fi
 }
 publish_selection() {
@@ -59,14 +83,31 @@ publish_selection() {
 }
 
 if [ "${CHRONO_TOOL_CHANNEL+x}" = x ]; then validate_override "$CHRONO_TOOL_CHANNEL"; fi
-select_platform "$(uname -s)-$(uname -m)" 271e79ab48a9c7442c8edc1d404e44430711ac486893240246f754255839b785 7a7ac849578b7d53b98baaa7396b4273a97c9a4a9eb4998607681fb769f1a692
+select_platform "$(uname -s)-$(uname -m)" a993a03da1855439a31a1b61574968953cb5637c3c03ba27a04e51a87c6032a4 b54fe6d0d63ee7b9607866c3d063074a7d1b27f81289992f8a8bae2a6a2bd762
 verify() {
     if command -v sha256sum >/dev/null 2>&1; then digest=$(sha256sum < "$1")
     else digest=$(shasum -a 256 < "$1"); fi
     accept_checksum "${digest%% *}" "$2" "$1"
 }
 config_dir=$PWD/.config/mise/conf.d
-resolved=$config_dir/zz-chrono-harness-resolved.toml
+work=$(mktemp -d "$config_dir/.chrono-install.XXXXXXXX")
+downloads=
+cleanup() {
+    rm -rf -- "$work"
+    if [ -n "$downloads" ]; then rm -rf -- "$downloads"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+manifest=$work/mise.toml
+: > "$manifest"
+disabled=$(mise settings get disable_tools)
+legacy=$config_dir/zz-chrono-harness-resolved.toml
+projection=$config_dir/selected-chrono-harness.toml
+state=$PWD/.chrono-harness/state
+selection=$state/tool-selection
+resolved=$selection/versions.toml
+data=$work/versions.toml
+: > "$data"
 # Generated from verification/install_target.rs during Copier development.
 validate_installation_path() {
     target_path=$1
@@ -98,33 +139,27 @@ validate_installation_path() {
     esac
 }
 validate_target() {
-    validate_installation_path "$config_dir" directory -d "$config_dir"
+    validate_installation_path "$PWD/.chrono-harness" directory -d "$PWD/.chrono-harness"
+    validate_installation_path "$state" directory -d "$state"
+    validate_installation_path "$selection" directory -d "$selection"
+    validate_installation_path "$legacy" file -f "$legacy"
     validate_installation_path "$resolved" file -f "$resolved"
+    for entry in "$selection"/* "$selection"/.[!.]* "$selection"/..?*; do
+        validate_installation_path "$entry" entry "$entry" = "$resolved"
+    done
 }
+
 validate_target
-work=$(mktemp -d "$config_dir/.chrono-install.XXXXXXXX")
-downloads=
-cleanup() {
-    rm -rf -- "$work"
-    if [ -n "$downloads" ]; then rm -rf -- "$downloads"; fi
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
-manifest=$work/mise.toml
-: > "$manifest"
-export MISE_IGNORED_CONFIG_PATHS="${MISE_IGNORED_CONFIG_PATHS:+$MISE_IGNORED_CONFIG_PATHS:}$resolved"
+export MISE_IGNORED_CONFIG_PATHS="${MISE_IGNORED_CONFIG_PATHS:+$MISE_IGNORED_CONFIG_PATHS:}$legacy:$projection"
 export MISE_TRUSTED_CONFIG_PATHS="$work${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}"
-disabled=$(mise settings get disable_tools)
-while read -r command repository; do
-    select_tool "$command" pinned || continue
-    [ "$dynamic" = 1 ] || continue
+resolve_dynamic() {
     if [ -z "$downloads" ]; then
         temp_parent=$(cd "${TMPDIR:-/tmp}" && pwd -P)
         case "$temp_parent/" in "$(pwd -P)/"*) temp_parent=/tmp ;; esac
         downloads=$(mktemp -d "$temp_parent/chrono-install.XXXXXXXX")
         seed=$downloads/chrono-host-release
         curl --disable --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-            "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.1.0-alpha.29/chrono-host-release-$asset" -o "$seed"
+            "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v0.1.16-alpha.4/chrono-host-release-$asset?request=${downloads##*/}" -o "$seed"
         verify "$seed" "$seed_sha"
         chmod 700 "$seed"
     fi
@@ -139,7 +174,9 @@ while read -r command repository; do
                 auth="Authorization: Bearer $GITHUB_TOKEN"
                 set -- "$@" -H @-
             fi
-            if curl "$@" -D "$pages/headers" -o "$pages/$page.json" \
+            # Fixed-width names preserve GitHub's order when the resolver receives the glob.
+            file=$(printf '%020d' "$page")
+            if curl "$@" -D "$pages/$file.headers" -o "$pages/$file.json" \
                 "https://api.github.com/repos/$repository/releases?per_page=100&page=$page" <<AUTH
 $auth
 AUTH
@@ -149,46 +186,68 @@ AUTH
                 echo "Failed to read releases for $repository (page $page)." >&2
                 exit "$fetch_status"
             fi
-            # Fetch the next numbered page only when GitHub advertises it.
-            if grep -i '^link:' "$pages/headers" | grep -Fq 'rel="next"'; then page=$((page + 1))
-            else break; fi
+            state=$("$seed" resolve-install-v1 --page-state "$pages/$file.headers")
+            if more_release_pages "$state"; then page=$((page + 1)); else break; fi
         done
     fi
-    "$seed" resolve-install-v1 --mise-tool "$command" "$repository" "$selector" \
+    "$seed" resolve-install-v1 --fresh-mise-tool "$command" "$repository" "$selector" \
         "$command-linux-x86_64" "$command-macos-aarch64" "$pages"/*.json >> "$manifest"
-done <<'TOOLS'
-chrono-cache chrono-harness/chrono-harness-cache
-chrono-ci chrono-harness/chrono-harness-ci
-chrono-diagnostics chrono-harness/chrono-harness-diagnostics
-chrono-distribution chrono-harness/chrono-harness-distribution
-chrono-harness chrono-harness/chrono-harness-runner
-chrono-host-bootstrap chrono-harness/chrono-harness-host-bootstrap
-chrono-host-release chrono-harness/chrono-harness-host-release
-chrono-inputs chrono-harness/chrono-harness-inputs
-chrono-instructions chrono-harness/chrono-harness-instructions
-chrono-judge-ci chrono-harness/chrono-harness-judge-ci
-chrono-judge-cost chrono-harness/chrono-harness-judge-cost
-chrono-judge-filemap chrono-harness/chrono-harness-judge-filemap
-chrono-judge-mixed chrono-harness/chrono-harness-judge-mixed
-chrono-judge-projects chrono-harness/chrono-harness-judge-projects
-chrono-judge-registration chrono-harness/chrono-harness-judge-registration
-chrono-judge-routes chrono-harness/chrono-harness-judge-routes
-chrono-judge-workflow chrono-harness/chrono-harness-judge-workflow
-chrono-pr chrono-harness/chrono-harness-pr
-chrono-test-git chrono-harness/chrono-harness-test-git
-chrono-test-git-profile chrono-harness/chrono-harness-test-git
-chrono-worktree chrono-harness/chrono-harness-worktree
-TOOLS
-# The nested config takes precedence over any previous checkout receipt.
-# mise installs explicit versions and verifies fresh downloads. Also hash cache hits.
-mise -C "$work" install
-for command in chrono-cache chrono-ci chrono-diagnostics chrono-distribution chrono-harness chrono-host-bootstrap chrono-host-release chrono-inputs chrono-instructions chrono-judge-ci chrono-judge-cost chrono-judge-filemap chrono-judge-mixed chrono-judge-projects chrono-judge-registration chrono-judge-routes chrono-judge-workflow chrono-pr chrono-test-git chrono-test-git-profile chrono-worktree; do
-    select_tool "$command" pinned || continue
-    source=$manifest
-    if [ "$dynamic" = 0 ]; then source=$config_dir/chrono-harness.toml; fi
+}
+# Resolve each enabled command once, then install and verify that exact selection.
+set --
+: > "$work/checksums"
+while read -r command repository default_selector; do
+    select_tool "$command" "$default_selector" || continue
+    if [ "$dynamic" = 0 ]; then
+        source=$config_dir/chrono-harness.toml
+    else
+        resolve_dynamic
+        source=$manifest
+    fi
+    version=$(mise config get --file "$source" "tools.\"http:$command\".version")
     expected=$(mise config get --file "$source" "tools.\"http:$command\".platforms.$platform.checksum")
+    if [ "$dynamic" = 1 ]; then
+        other=$(mise config get --file "$source" "tools.\"http:$command\".platforms.$other_platform.checksum")
+        order_checksums "$platform" "$expected" "$other"
+        printf '%s = ["%s", "%s", "%s"]\n' "$command" "$version" "$linux" "$macos" >> "$data"
+    fi
+    set -- "$@" "http:$command@$version"
+    printf '%s %s\n' "$command" "$expected" >> "$work/checksums"
+done <<'TOOLS'
+chrono-cache chrono-harness/chrono-harness-cache pinned
+chrono-ci chrono-harness/chrono-harness-ci pinned
+chrono-diagnostics chrono-harness/chrono-harness-diagnostics pinned
+chrono-distribution chrono-harness/chrono-harness-distribution pinned
+chrono-harness chrono-harness/chrono-harness-runner pinned
+chrono-host-bootstrap chrono-harness/chrono-harness-host-bootstrap pinned
+chrono-host-release chrono-harness/chrono-harness-host-release pinned
+chrono-inputs chrono-harness/chrono-harness-inputs pinned
+chrono-instructions chrono-harness/chrono-harness-instructions pinned
+chrono-judge-ci chrono-harness/chrono-harness-judge-ci pinned
+chrono-judge-cost chrono-harness/chrono-harness-judge-cost pinned
+chrono-judge-filemap chrono-harness/chrono-harness-judge-filemap pinned
+chrono-judge-mixed chrono-harness/chrono-harness-judge-mixed pinned
+chrono-judge-projects chrono-harness/chrono-harness-judge-projects pinned
+chrono-judge-registration chrono-harness/chrono-harness-judge-registration pinned
+chrono-judge-routes chrono-harness/chrono-harness-judge-routes pinned
+chrono-judge-workflow chrono-harness/chrono-harness-judge-workflow pinned
+chrono-pr chrono-harness/chrono-harness-pr pinned
+chrono-test-git chrono-harness/chrono-harness-test-git pinned
+chrono-test-git-profile chrono-harness/chrono-harness-test-git pinned
+chrono-worktree chrono-harness/chrono-harness-worktree pinned
+TOOLS
+# An explicit mise argument installs the requested release even when a matching prerelease is cached.
+if [ "$#" -gt 0 ]; then mise -C "$work" install "$@"; fi
+# Install remaining host tools, including Rust and Verus where selected.
+mise -C "$work" install
+while read -r command expected; do
     executable=$(mise -C "$work" which "$command")
     verify "$executable" "${expected#sha256:}"
-done
+done < "$work/checksums"
 validate_target
-publish_selection "$manifest" "$resolved" "$resolved"
+if [ -s "$data" ]; then
+    mkdir -p "$selection"
+    validate_target
+fi
+publish_selection "$data" "$selection/" "$resolved"
+rm -f "$legacy"
