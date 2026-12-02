@@ -143,7 +143,8 @@
       "behavior": "逐字节解析提交头、NUL 分隔的树及索引记录，保全原路径、对象、模式和顺序。错误时交付第一个实际诊断，保留已经取得的 Git 观察。",
       "acceptance": [
         "仅识别提交头中精确的 parent 空格前缀，首个空行后停止，检查完整非零小写 OID。",
-        "树记录的首 TAB、metadata、路径、OID 与重复状态逐项核对；非法 UTF-8、重复路径、索引 stage 或记录缺失报告原始错误。"
+        "树记录的首 TAB、metadata、路径、OID 与重复状态逐项核对；非法 UTF-8、重复路径、索引 stage 或记录缺失报告原始错误。",
+        "检出库存保留树中的 gitlink 身份。仅在父索引匹配且固定 .gitmodules 声明该路径时，承认空的未初始化目录或在固定提交上的干净子模块。"
       ],
       "details": "调用者可区分 incomplete Git inventory、non UTF-8 Git inventory、invalid Git tree metadata、invalid Git index metadata 与 duplicate Git tree path。候选 facts_config 的字节绑定固定 blob，后续失败仍保留 evidence.git_facts。",
       "requires": []
