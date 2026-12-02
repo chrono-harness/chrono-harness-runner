@@ -65,6 +65,11 @@ fn trace_distinguishes_diff_from_directory_and_command_substrings() {
 }
 }
 
+// The native registry tests call these proof-checked receipt expectations.
+#[cfg(verus_keep_ghost)]
+#[path = "git_inputs.rs"]
+mod registry_receipts;
+
 #[cfg(not(verus_keep_ghost))]
 use super::*;
 #[cfg(not(verus_keep_ghost))]
