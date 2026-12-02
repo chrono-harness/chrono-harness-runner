@@ -1,5 +1,58 @@
-_commit: v0.1.56
+_commit: v0.1.67
 _src_path: gh:chrono-harness/chrono-harness-copier
+check_landed_dependencies: false
+dependabot_auto_merge: true
+dependabot_updates:
+-   directory: /
+    groups:
+        chrono-diagnostics:
+            patterns:
+            - chrono-harness/chrono-harness-diagnostics
+        chrono-harness:
+            patterns:
+            - chrono-harness/chrono-harness-runner
+        chrono-host-bootstrap:
+            patterns:
+            - chrono-harness/chrono-harness-host-bootstrap
+        chrono-host-release:
+            patterns:
+            - chrono-harness/chrono-harness-host-release
+        chrono-judge-ci:
+            patterns:
+            - chrono-harness/chrono-harness-judge-ci
+        chrono-judge-filemap:
+            patterns:
+            - chrono-harness/chrono-harness-judge-filemap
+        chrono-judge-projects:
+            patterns:
+            - chrono-harness/chrono-harness-judge-projects
+        chrono-judge-registration:
+            patterns:
+            - chrono-harness/chrono-harness-judge-registration
+        chrono-judge-routes:
+            patterns:
+            - chrono-harness/chrono-harness-judge-routes
+        chrono-test-git:
+            patterns:
+            - chrono-harness/chrono-harness-test-git
+        github-actions:
+            patterns:
+            - '*'
+    package-ecosystem: github-actions
+    schedule:
+        interval: daily
+-   directory: /
+    groups:
+        cargo:
+            exclude-patterns:
+            - libc
+            - sha1
+            - serde_jcs
+            patterns:
+            - '*'
+    package-ecosystem: cargo
+    schedule:
+        interval: daily
 dev_branch: dev
 features:
 - cache
@@ -24,18 +77,17 @@ features:
 - worktree
 - verus
 generate_check: false
+github_templates: true
+local_check_retention: false
 manage_roadmap: true
+native_check_keep_seconds: 0
 project_guide: ''
 publisher_workflow: Release chrono-harness
 release_plan: {}
 repository: chrono-harness/chrono-harness-runner
 required_check: check
+roadmap_actions_lock: true
+strict_host_adapters:
+    verus_macro_crate: verus_builtin_macros
 tool_install_channels: pinned
 tool_versions: {}
-dependabot_auto_merge: true
-dependabot_updates:
-- {"package-ecosystem": "github-actions", "directory": "/", "schedule": {"interval": "daily"}, "groups": {"chrono-harness": {"patterns": ["chrono-harness/chrono-harness-runner"]}, "chrono-host-bootstrap": {"patterns": ["chrono-harness/chrono-harness-host-bootstrap"]}, "chrono-test-git": {"patterns": ["chrono-harness/chrono-harness-test-git"]}, "chrono-diagnostics": {"patterns": ["chrono-harness/chrono-harness-diagnostics"]}, "chrono-judge-ci": {"patterns": ["chrono-harness/chrono-harness-judge-ci"]}, "chrono-judge-filemap": {"patterns": ["chrono-harness/chrono-harness-judge-filemap"]}, "chrono-judge-projects": {"patterns": ["chrono-harness/chrono-harness-judge-projects"]}, "chrono-judge-registration": {"patterns": ["chrono-harness/chrono-harness-judge-registration"]}, "chrono-judge-routes": {"patterns": ["chrono-harness/chrono-harness-judge-routes"]}, "chrono-host-release": {"patterns": ["chrono-harness/chrono-harness-host-release"]}, "github-actions": {"patterns": ["*"]}}}
-- {"package-ecosystem": "cargo", "schedule": {"interval": "daily"}, "groups": {"cargo": {"patterns": ["*"], "exclude-patterns": ["libc", "sha1", "serde_jcs"]}}, "directory": "/"}
-strict_host_adapters: {"verus_macro_crate": "verus_builtin_macros"}
-roadmap_actions_lock: true
-host_release_artifact: {"version": "0.1.12", "linux_sha256": "06f52284ad8b12a71d2402f9b844863af1a10f123b6373f6373b064487da7ab4", "macos_sha256": "148ca8ee0ba4bfb688799aae65b73a9bdd36ac3c0e03d47cade37fc1da48089e"}
