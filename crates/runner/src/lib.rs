@@ -691,7 +691,7 @@ pub fn load_config(path: &Path) -> Result<CheckConfig, String> {
         c.schema.as_str(),
         "chrono-ci-check/v1" | "chrono-ci-check/v2" | "chrono-ci-check/v3"
     ) {
-        return Err("unsupported check profile; full governance remains not implemented".into());
+        return Err("expected a chrono-ci-check/v1, v2, or v3 profile".into());
     }
     validate_command(&c.judge)?;
     if !verified_paths::valid_host_state_path(c.report_path.as_bytes()) {
@@ -2183,7 +2183,7 @@ pub fn dispatch(args: &[&str]) -> CliOutput {
 #[cfg(not(verus_keep_ghost))]
 pub fn dispatch_observed(args: &[&str], entry: Value) -> CliOutput {
     match args{
-    []|["help"]|["--help"]|["-h"]=>CliOutput{exit_code:0,stdout:"chrono-harness check\nchrono-harness check --unit ID\nchrono-harness check --collect\nchrono-harness check --config PROFILE --base OID --candidate OID\nConfigured short checks read .chrono-harness/config.json and produce their inputs automatically. Legacy explicit spelling is accepted only by legacy registered contracts. Full independent scopes require registered execution_units.\nUse --initial without --base for a parentless candidate. Use --context P for chrono-judge/v1 external judges. Use an explicit chrono-initial-check/v1 profile for root registry inventory. Seven-judge governance NOT IMPLEMENTED.\n".into(),stderr:String::new()},
+    []|["help"]|["--help"]|["-h"]=>CliOutput{exit_code:0,stdout:"chrono-harness check\nchrono-harness check --unit ID\nchrono-harness check --collect\nchrono-harness check --config PROFILE --base OID --candidate OID\nConfigured short checks read .chrono-harness/config.json and produce their inputs automatically. Legacy explicit spelling is accepted only by legacy registered contracts. Full independent scopes require registered execution_units.\nUse --initial without --base for a parentless candidate. Use --context P for chrono-judge/v1 external judges. Use an explicit chrono-initial-check/v1 profile for root registry inventory. The configured-judges report records each selected judge, its process result and its verdict.\n".into(),stderr:String::new()},
     ["--version"]|["-V"]=>CliOutput{exit_code:0,stdout:format!("chrono-harness {}\n",env!("CARGO_PKG_VERSION")),stderr:String::new()},
     ["check",rest @ ..]=>match check(rest, entry){Ok(output)=>output,Err(e)=>CliOutput{exit_code:2,stdout:String::new(),stderr:format!("E_CHECK: {e}\n")}},
     ["retention",rest @ ..]=>retained_artifacts::retention_command::command(rest),
