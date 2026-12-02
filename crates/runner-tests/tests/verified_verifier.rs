@@ -362,6 +362,7 @@ fn batch_rows_distinguish_missing_and_rejected<R: policy::CompilerRowRead>(
 
 fn arguments() -> (out: Vec<String>)
     ensures policy::verifier_arguments(out@),
+        out[0]@ == "--crate-type=lib"@,
         out[7]@ == "--emit=link=out,dep-info=out.d"@,
         out[8]@ == "root"@, out[10]@ == "out"@,
 {
@@ -1730,6 +1731,7 @@ fn relative_source_paths_preserve_spaces_unicode_and_reject_control_bytes() {
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+#[verifier::spinoff_prover]
 fn dependency_content_requires_every_checksum_and_final_newline() {
     proof {
         reveal_strlit("# checksum:sha256="); reveal_strlit(" file_len:");
