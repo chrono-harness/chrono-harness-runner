@@ -451,38 +451,16 @@ pub open spec fn registry_path_valid(row: Option<&str>) -> bool {
     match row { Some(path) => paths::relative_path(path.spec_bytes()), None => false }
 }
 
-/// Fragment paths are literal JSON filenames. Empty and current-directory
-/// components would give a second spelling to the same Git path.
-pub open spec fn canonical_filemap_fragment(path: Seq<u8>) -> bool {
-    paths::relative_path(path) && path.len() >= 5
-        && path[path.len()-5] == 46 && path[path.len()-4] == 106
-        && path[path.len()-3] == 115 && path[path.len()-2] == 111 && path.last() == 110
-        && forall|i: int| 1 <= i < path.len() && path[i-1] == 47 ==>
-            (#[trigger] path[i]) != 47 && !(path[i] == 46 && i+1 < path.len() && path[i+1] == 47)
-}
-
-pub fn valid_filemap_fragment(path: &[u8]) -> (ok: bool)
-    ensures ok == canonical_filemap_fragment(path@),
+/// Match the basename glob `filemap.*.json` with case-sensitive literal ends.
+pub fn filemap_sibling_name(name: &[u8]) -> (matches: bool)
+    ensures matches == (name.len() >= 13 && name@.take(8) == "filemap.".spec_bytes()
+        && name@.skip(name.len() as int - 5) == ".json".spec_bytes()),
 {
-    let n = path.len();
-    if !paths::valid_relative_path(path) || n < 5
-        || path[n-5] != 46 || path[n-4] != 106 || path[n-3] != 115
-        || path[n-2] != 111 || path[n-1] != 110 {
-        return false;
-    }
-    let mut i = 1usize;
-    while i < n
-        invariant 1 <= i <= n, n == path.len(),
-            forall|j: int| 1 <= j < i && path@[j-1] == 47 ==>
-                (#[trigger] path@[j]) != 47 && !(path@[j] == 46 && j+1 < n && path@[j+1] == 47),
-        decreases n - i,
-    {
-        if path[i-1] == 47 && (path[i] == 47 || (path[i] == 46 && i+1 < n && path[i+1] == 47)) {
-            return false;
-        }
-        i += 1;
-    }
-    true
+    proof { reveal_strlit("filemap."); reveal_strlit(".json"); }
+    if name.len() < 13 { return false; }
+    let (prefix, _) = name.split_at(8);
+    let (_, suffix) = name.split_at(name.len() - 5);
+    identifiers::equal_bytes(prefix, "filemap.".as_bytes()) && identifiers::equal_bytes(suffix, ".json".as_bytes())
 }
 
 pub open spec fn registry_missing_message(index: int) -> Seq<char> {
