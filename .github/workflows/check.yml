@@ -16,7 +16,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: chrono-harness/chrono-harness-runner@d1909ebe0b06154b874f38e6f8813dd0f3ea2247
+      - uses: chrono-harness/chrono-harness-runner@14bb35a89640309cc9d2a36606cbbd7c6155b0c8
         id: released-runner
       - uses: chrono-harness/chrono-harness-host-bootstrap@f636fead5772c7e6afc5e5a796a3bdcf58497020
         with:
@@ -27,16 +27,16 @@ jobs:
       - uses: chrono-harness/chrono-harness-diagnostics@d4e99ea00dc68209104bf9bebbcd4d59a396554a
         with:
           add-to-path: true
-      - uses: chrono-harness/chrono-harness-judge-ci@5bfbc9ce10dee7c048ee942df477f71da4877d80
+      - uses: chrono-harness/chrono-harness-judge-ci@949902dbb9d7c4f8974911ef78fb6f9a9fdc19e9
         with:
           add-to-path: true
       - uses: chrono-harness/chrono-harness-judge-filemap@5539dbb47a5bb9a4062e2950ca456cac87947987
         with:
           add-to-path: true
-      - uses: chrono-harness/chrono-harness-judge-projects@67e5a4dcdcc0ee7b4183e80a10c90d4b7f38359d
+      - uses: chrono-harness/chrono-harness-judge-projects@69b7bde622bcec0d1744396b7227cb78e68b960d
         with:
           add-to-path: true
-      - uses: chrono-harness/chrono-harness-judge-registration@cba5a658e045a9fb7d78eb2462fdab43811b7363
+      - uses: chrono-harness/chrono-harness-judge-registration@db9ca0acd647f3897e11067380245b4a5a147c51
         with:
           add-to-path: true
       - uses: chrono-harness/chrono-harness-judge-routes@27876a5fabef78037bc07ae7c6dd72d23b2cc76e
