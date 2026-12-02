@@ -11173,10 +11173,10 @@ fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_o
     }
     let compiler = std::path::Path::new(env!("CARGO_BIN_EXE_chrono-test-cli-child"));
     let compiler_hash = sha256(&std::fs::read(compiler).unwrap());
-    let execute = |directory: &str, output: &str| {
+    let execute = |directory: &str, crate_type: &str, output: &str| {
         json!({
             "operation":"execute-retained","path":directory,"expected_sha256":compiler_hash,
-            "command":{"program":compiler,"env":{},"args":["--crate-type=lib","--no-cheating","--no-external-by-default","--num-threads","2","--output-json","--compile",
+            "command":{"program":compiler,"env":{},"args":[crate_type,"--no-cheating","--no-external-by-default","--num-threads","2","--output-json","--compile",
             format!("--emit=link={output},dep-info={output}.d"),"source.rs","-o",output,"-Zchecksum-hash-algorithm=sha256"],"timeout_seconds":5,"output_limit_bytes":2048}
         })
     };
@@ -11189,19 +11189,28 @@ fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_o
     };
     let begin = |directory: &str| json!({"operation":"begin-directory","path":directory,"producer":"check-original","reference":"test","intent":{}});
     let result = |directory: &str| json!({"operation":"write-directory","path":directory,"name":"result.json","value":{"state":"returned"}});
-    for (index, (destination, durable, correct, retires)) in [
-        (run, false, true, false),
-        (run, true, false, false),
-        (other, true, true, false),
-        (run, true, true, true),
+    for (index, (crate_type, suffix, destination, durable, correct, retires)) in [
+        ("lib", "rlib", run, false, true, false),
+        ("lib", "rlib", run, true, false, false),
+        ("lib", "rlib", other, true, true, false),
+        ("lib", "rlib", run, true, true, true),
+        ("cdylib", "dylib", run, true, true, true),
+        ("cdylib", "so", run, true, true, true),
+        ("cdylib", "so", run, true, false, false),
+        ("cdylib", "so", other, true, true, false),
+        ("cdylib", "rlib", run, true, true, false),
+        ("lib", "so", run, true, true, false),
     ]
     .into_iter()
     .enumerate()
     {
         let directory = format!("{run}.operation-{index}");
-        let library = format!("{destination}/op-{index}.rlib");
+        let library = format!("{destination}/op-{index}.{suffix}");
         let dep = format!("{library}.d");
-        let mut operations = vec![begin(&directory), execute(&directory, &library)];
+        let mut operations = vec![
+            begin(&directory),
+            execute(&directory, &format!("--crate-type={crate_type}"), &library),
+        ];
         if durable {
             operations.push(result(&directory));
         }

@@ -97,6 +97,21 @@
       ]
     },
     {
+      "id": "runner/direct-verifier-library",
+      "title": "接纳 Verus 直接编译的 C ABI 库",
+      "behavior": "以同一整 crate 编译合同接纳 lib 或 cdylib，并把原始产物、dep-info 和源码绑定到登记操作与固定候选。宿主可通过现有保留进程原件交付调用收据。",
+      "acceptance": [
+        "接纳输出同一路径的库及其原始 dep-info，拒绝不匹配的操作参数、依赖目标及候选源码。",
+        "已保留的操作以同一库和 dep-info 的原始摘要及长度清理其拥有的 rlib、so 或 dylib。"
+      ],
+      "requires": [
+        "runner/artifact-lifetime"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/275"
+      ]
+    },
+    {
       "id": "runner/expired-check-evidence",
       "title": "回收到期的检查现场",
       "behavior": "成功报告的保留窗口结束，且实际使用方已释放完整现场后，维护入口回收临时原件。",

@@ -42,7 +42,7 @@ fn main() {
         _ => {}
     }
     match std::env::args().nth(1).unwrap().as_str() {
-        "--crate-type=lib" => {
+        "--crate-type=lib" | "--crate-type=cdylib" => {
             let destination = std::env::args().nth(11).expect("mock compiler destination");
             std::fs::write(&destination, b"library").unwrap();
             std::fs::write(format!("{destination}.d"), b"dependency").unwrap();

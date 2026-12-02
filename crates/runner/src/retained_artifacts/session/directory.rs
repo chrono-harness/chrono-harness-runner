@@ -197,7 +197,16 @@ impl Directory {
             && process.owned_work_joined
             && crate::verified_verifier::canonical_verifier_arguments(&command.args)
         {
-            self.compiler_output = Some(command.args[10].clone());
+            let output = &command.args[10];
+            let extension = Path::new(output)
+                .extension()
+                .and_then(|value| value.to_str());
+            if matches!(
+                (command.args[0].as_str(), extension),
+                ("--crate-type=lib", Some("rlib")) | ("--crate-type=cdylib", Some("so" | "dylib"))
+            ) {
+                self.compiler_output = Some(output.clone());
+            }
         }
         Ok(process)
     }
@@ -236,10 +245,7 @@ impl Directory {
             .path
             .rsplit_once(".operation-")
             .ok_or("compiler original requires an operation directory")?;
-        if index.parse::<usize>().is_err()
-            || Path::new(output).parent() != Some(Path::new(run))
-            || Path::new(output).extension() != Some(std::ffi::OsStr::new("rlib"))
-        {
+        if index.parse::<usize>().is_err() || Path::new(output).parent() != Some(Path::new(run)) {
             return Err("compiler output is outside its execution directory".into());
         }
         // A compiler return is durable before the two replaceable outputs may be removed.
