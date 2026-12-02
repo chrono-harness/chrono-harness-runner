@@ -6,9 +6,6 @@ mod git_facts_output;
 #[path = "../../crates/runner/src/installed_query.rs"]
 mod installed_query;
 
-#[path = "../../crates/runner/src/route_evidence/linked.rs"]
-mod linked;
-
 use vstd::prelude::*;
 verus! {
 fn process_and_candidate_boundaries() {
@@ -23,15 +20,6 @@ fn process_and_candidate_boundaries() {
     assert(passed && !failed && !direct && complete && !missing && !empty);
     assert(inherited is Environment);
     assert(sibling is InvokedDirectory);
-}
-
-fn linked_input_requires_the_current_candidate_and_library_identity() {
-    let matches = linked::same_link_input(true, true, true, true);
-    let stale = linked::same_link_input(true, false, true, true);
-    let replaced = linked::same_link_input(true, true, false, true);
-    let truncated = linked::same_link_input(true, true, true, false);
-    let wrong_candidate = linked::same_link_input(false, true, true, true);
-    assert(matches && !stale && !replaced && !truncated && !wrong_candidate);
 }
 
 use route_evidence::{CargoBin, CargoBinRow, cargo_bin, cargo_bin_match};

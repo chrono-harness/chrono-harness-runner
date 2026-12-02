@@ -2687,27 +2687,6 @@
       }
     },
     {
-      "path": "crates/runner/src/route_evidence/linked.rs",
-      "owner": "runner",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:runner"
-        }
-      ],
-      "verification": {
-        "role": "program",
-        "roots": [
-          {
-            "path": ".chrono-harness/ci/cargo-root-proof.rs",
-            "operation": "verify.cargo-root-bindings"
-          }
-        ]
-      }
-    },
-    {
       "path": "crates/runner/src/scoped_report.rs",
       "owner": "runner",
       "surface": "product",

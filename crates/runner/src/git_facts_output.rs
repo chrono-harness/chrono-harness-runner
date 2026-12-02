@@ -13,7 +13,7 @@ pub fn complete_candidate(paths: usize, contents: usize) -> (accepted: bool)
 }
 
 #[cfg(not(verus_keep_ghost))]
-use crate::{facts, route_evidence::linked, verified_verifier as verifier};
+use crate::{facts, verified_verifier as verifier};
 #[cfg(not(verus_keep_ghost))]
 use serde::Deserialize;
 #[cfg(not(verus_keep_ghost))]
@@ -31,7 +31,6 @@ pub(super) struct Method {
     argv: Vec<String>,
     output_contract: Option<verifier::OutputContract>,
     output_limit_bytes: usize,
-    linked: Option<linked::Plan>,
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -51,7 +50,6 @@ pub(super) struct Original {
 pub(super) struct Binding {
     methods: Vec<Method>,
     registry: Result<SourceRegistry, String>,
-    admitted_libraries: BTreeMap<String, (verifier::CompiledArtifact, String)>,
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -60,12 +58,11 @@ impl Binding {
         Self {
             methods,
             registry: serde_json::from_value(registry).map_err(|e| e.to_string()),
-            admitted_libraries: BTreeMap::new(),
         }
     }
 
     pub fn check(
-        &mut self,
+        &self,
         state: &str,
         operation: &str,
         original: Option<Original>,
@@ -81,70 +78,12 @@ impl Binding {
                 output_limit_bytes: m.output_limit_bytes,
             })
             .collect();
-        // A failed or superseded proof cannot supply the current link input.
-        self.admitted_libraries.remove(operation);
         if state == "passed" {
             let mut matching = self
                 .methods
                 .iter()
                 .filter(|method| method.operation == operation);
             if let (Some(method), None) = (matching.next(), matching.next()) {
-                if let Some(plan) = &method.linked {
-                    if method.output_contract.is_some() || method.argv != plan.method_args() {
-                        return Err(
-                            "E_LINKED_ARTIFACT: linked operation must have its own method".into(),
-                        );
-                    }
-                    let receipt = original
-                        .as_ref()
-                        .ok_or("E_LINKED_ARTIFACT: missing original caller receipt")?;
-                    if receipt.operation != operation
-                        || receipt.argv.get(1..) != Some(method.argv.as_slice())
-                        || !crate::route_evidence::successful_group(
-                            receipt.exit,
-                            receipt.failed,
-                            receipt.dependency.is_some(),
-                            receipt.artifact.is_some(),
-                        )
-                    {
-                        return Err(
-                            "E_LINKED_ARTIFACT: caller receipt differs from registered method"
-                                .into(),
-                        );
-                    }
-                    let (library, verus) = self.admitted_libraries.get(&plan.proof).ok_or(
-                        "E_LINKED_ARTIFACT: no admitted library for the registered proof operation",
-                    )?;
-                    if !plan.matches_verus(Path::new(verus)) {
-                        return Err("E_LINKED_ARTIFACT: linker support is outside the admitted verifier installation".into());
-                    }
-                    let paths = plan.sources().map(str::to_owned).collect::<Vec<_>>();
-                    if paths
-                        .iter()
-                        .any(|p| !matches!(input.mode(p).as_deref(), Some("100644" | "100755")))
-                    {
-                        return Err(
-                            "E_LINKED_ARTIFACT: link and caller must be fixed regular Git files"
-                                .into(),
-                        );
-                    }
-                    let contents = input.blobs(&paths)?;
-                    if paths.len() != contents.len() {
-                        return Err(
-                            "E_LINKED_ARTIFACT: candidate link and caller inputs are incomplete"
-                                .into(),
-                        );
-                    }
-                    return linked::admit(
-                        &receipt.stdout,
-                        plan,
-                        input.commit,
-                        library,
-                        &contents,
-                        method.output_limit_bytes,
-                    )
-                    .map_err(|e| format!("E_LINKED_ARTIFACT: {e}"));
-                }
                 if let Some(roots) = crate::route_evidence::cargo_roots(&method.argv) {
                     let receipt = original.as_ref().ok_or("missing Cargo proof operation")?;
                     let contract = method
@@ -228,7 +167,7 @@ impl Binding {
             dependency: &r.dependency,
             artifact: &r.artifact,
         });
-        let admitted = verifier::bind_operation_output(
+        verifier::bind_operation_output(
             state,
             operation,
             &methods,
@@ -236,30 +175,8 @@ impl Binding {
             &self.registry,
             input,
             |message, path| format!("{message}{path}"),
-        )?;
-        if admitted.is_none()
-            || !self
-                .methods
-                .iter()
-                .any(|m| m.linked.as_ref().is_some_and(|p| p.proof == operation))
-        {
-            return Ok(());
-        }
-        let Some(Original {
-            artifact: Some(Ok(artifact)),
-            argv,
-            ..
-        }) = original
-        else {
-            return Err("E_LINKED_ARTIFACT: missing admitted proof library".into());
-        };
-        let mut argv = argv.into_iter();
-        let verus = argv
-            .next()
-            .ok_or("E_LINKED_ARTIFACT: missing original verifier")?;
-        self.admitted_libraries
-            .insert(operation.to_owned(), (artifact, verus));
-        Ok(())
+        )
+        .map(|_| ())
     }
 }
 
