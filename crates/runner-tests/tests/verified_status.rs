@@ -9370,3 +9370,70 @@ fn judge_walk_emits_a_ready_binding_and_rejects_a_self_cycle() {
 
 
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn filemap_snapshots_bind_only_each_endpoints_declared_fragments() {
+    use chrono_harness::facts::registry_snapshot_with_batches;
+    use serde_json::json;
+    const A: &str = "maps/template.json";
+    const B: &str = "maps/project.json";
+    const ROOT: &str = "maps/root.json";
+    let capture = |members: Option<serde_json::Value>, project: &[u8]| {
+        let mut index = json!({"files":[]});
+        if let Some(members) = members {
+            index["fragments"] = members;
+        }
+        let mut reads = Vec::new();
+        let snapshot = registry_snapshot_with_batches("host.json", |paths| {
+            reads.push(paths.to_vec());
+            paths.iter().map(|p| {
+                let bytes = match p.as_str() {
+                    "host.json" => br#"{"registries":{"judges":"j","projects":"p","filemap":"maps/root.json","workflow":"w"}}"#.to_vec(),
+                    ROOT => serde_json::to_vec(&index).unwrap(),
+                    "j" | "p" | "w" => b"{}".to_vec(),
+                    A => b"{ \"files\": [] }\n".to_vec(),
+                    B => project.to_vec(),
+                    other => return Err(format!("missing {other}")),
+                };
+                Ok((p.clone(), bytes))
+            }).collect()
+        });
+        (reads, snapshot)
+    };
+    let (reads, base) = capture(Some(json!([A, B])), b"{ \"files\": [1] }\n");
+    let base = base.unwrap();
+    assert_eq!(reads.last().unwrap(), &[A, B]);
+    assert_eq!(base.values[ROOT]["fragments"], json!([A, B]));
+    assert_eq!(base.bytes[B], b"{ \"files\": [1] }\n");
+    assert_eq!(base.values[B], json!({"files":[1]}));
+    let (_, candidate) = capture(Some(json!([A])), b"invalid unselected input");
+    assert!(!candidate.unwrap().bytes.contains_key(B));
+    let (legacy_reads, legacy) = capture(None, b"invalid unselected input");
+    assert_eq!(legacy_reads.len(), 2);
+    assert_eq!(legacy.unwrap().bytes.len(), 5);
+    for invalid in [
+        json!(null),
+        json!(A),
+        json!([12]),
+        json!([A, A]),
+        json!([ROOT]),
+        json!(["maps/../project.json"]),
+        json!(["maps/./project.json"]),
+        json!(["maps//project.json"]),
+        json!(["/x.json"]),
+        json!(["missing.json"]),
+    ] {
+        assert!(
+            capture(Some(invalid.clone()), b"{}").1.is_err(),
+            "{invalid}"
+        );
+    }
+    for invalid in [
+        &b"{"[..],
+        &b"{\"files\":[],\"files\":[]}"[..],
+        &b"{\"fragments\":[]}"[..],
+    ] {
+        assert!(capture(Some(json!([B])), invalid).1.is_err());
+    }
+}

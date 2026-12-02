@@ -220,7 +220,7 @@
         "未执行的依赖列为 blocked，独立作业可继续；只有收齐全部必需结果才能通过。",
         "tests 列出候选仍存在的选中测试，retired_tests 列出候选已不存在的选中必需测试，两者确定性去重。删除记录保留原成本，但不授予退役资格。缺少合法退役或替代证据时返回 E_REQUIRED_TEST_REMOVED；替代测试须在候选实际执行。prior_results 仅包含 after 显式列出的前置判官完整响应。"
       ],
-      "details": "请求用 JCS/SHA-256 绑定两端登记、context 和前序结果，原件按字节取摘要。注册快照含每端入口及 judges、projects、filemap、workflow，拒绝重复 JSON 成员。输入库存保留原 UTF-8 字节、顺序、重复和首错，非法路径拒绝整份结果。impact 可为空，非空时保留端点定义、原因和关系。移除必需测试仍须验收替代。状态按 pass、warn、fail、error 的严重度合并。finding 的 code、level、message、delta_refs、causes 和 evidence 的 path、sha256、kind 都要核验。普通 delta_ref 引用登记指针或本次 DELTA 路径，初始库存只接受登记指针。证据必须存在并符合摘要。校验头部及退出码，再核 finding 字段、引用与状态一致性，最后检查证据。",
+      "details": "请求用 JCS/SHA-256 绑定两端登记、context 和前序结果，原件按字节取摘要。注册快照含每端入口及 judges、projects、filemap、workflow。FILEMAP 可用 fragments 声明仓库相对 JSON 路径，快照保留该端点根与各直接分片的原件与解析值，拒绝重复、越界、自引用、递归路径和重复 JSON 成员。输入库存保留原 UTF-8 字节、顺序、重复和首错，非法路径拒绝整份结果。impact 可为空，非空时保留端点定义、原因和关系。移除必需测试仍须验收替代。状态按 pass、warn、fail、error 的严重度合并。finding 的 code、level、message、delta_refs、causes 和 evidence 的 path、sha256、kind 都要核验。普通 delta_ref 引用登记指针或本次 DELTA 路径，初始库存只接受登记指针。证据必须存在并符合摘要。校验头部及退出码，再核 finding 字段、引用与状态一致性，最后检查证据。",
       "requires": []
     },
     {
