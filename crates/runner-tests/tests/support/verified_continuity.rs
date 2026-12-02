@@ -10,15 +10,22 @@ verus! {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn generated_reference_targets_respect_the_declared_file_boundary() {
-    broadcast use vstd::array::group_array_axioms;
+    let file = [97u8];
+    let neighbor = [97u8, 98u8];
+    let directory = [97u8, 47u8];
+    let child = [97u8, 47u8, 98u8];
+    assert(file@ =~= seq![97u8]);
+    assert(neighbor@ =~= seq![97u8, 98u8]);
+    assert(directory@ =~= seq![97u8, 47u8]);
+    assert(child@ =~= seq![97u8, 47u8, 98u8]);
     proof {
         assert(c::matches_output(seq![97u8], seq![97u8])) by (compute);
-        assert(c::matches_output(seq![97u8,47u8,98u8], seq![97u8,47u8])) by (compute);
+        assert(c::matches_output(seq![97u8, 47u8, 98u8], seq![97u8, 47u8])) by (compute);
     }
-    expect_verifier_true(c::output_contains(&[97u8], &[97u8]));
-    expect_verifier_true(!c::output_contains(&[97u8,98u8], &[97u8]));
-    expect_verifier_true(!c::output_contains(&[97u8,47u8,98u8], &[97u8]));
-    expect_verifier_true(c::output_contains(&[97u8,47u8,98u8], &[97u8,47u8]));
+    expect_verifier_true(c::output_contains(&file, &file));
+    expect_verifier_true(!c::output_contains(&neighbor, &file));
+    expect_verifier_true(!c::output_contains(&child, &file));
+    expect_verifier_true(c::output_contains(&child, &directory));
 }
 
 pub struct Bytes { pub left: Vec<u8>, pub right: Vec<u8> }
