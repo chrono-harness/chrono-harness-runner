@@ -127,7 +127,7 @@ fn changes_with(
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub(crate) fn changes_with_gitlinks(
+pub fn changes_with_gitlinks(
     root: &Path,
     expected: &Tree,
     index: &[u8],

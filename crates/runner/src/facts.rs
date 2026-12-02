@@ -44,6 +44,9 @@ use std::{
     process::Command,
 };
 
+#[cfg(all(not(verus_keep_ghost), feature = "retention-test"))]
+#[doc(hidden)]
+pub use crate::checkout::changes_with_gitlinks;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::checkout::{changes as checkout_changes, tree as parse_tree};
 /// Inventory uses literal, case-sensitive registered directory prefixes.

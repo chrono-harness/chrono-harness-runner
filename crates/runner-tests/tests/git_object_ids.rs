@@ -119,3 +119,77 @@ fn checkout_matches_known_git_blob_ids_in_both_object_formats() {
         );
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn checkout_requires_declared_gitlink_and_clean_fixed_child() {
+    use chrono_harness::facts::{changes_with_gitlinks, parse_tree};
+    use serde_json::Value;
+    use std::fs;
+    let fixture: Value =
+        serde_json::from_slice(include_bytes!("fixtures/git-command.json")).unwrap();
+    let data = &fixture["gitlink"];
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let path = "vendor/module";
+    let child = root.join(path);
+    fs::create_dir_all(&child).unwrap();
+    fs::write(root.join(".gitmodules"), data["modules"].as_str().unwrap()).unwrap();
+    let module_oid = data["module_oid"].as_str().unwrap();
+    let child_oid = data["child"].as_str().unwrap();
+    let file_oid = data["file_oid"].as_str().unwrap();
+    let tree = parse_tree(
+        format!("100644 blob {module_oid}\t.gitmodules\x00160000 commit {child_oid}\t{path}\0")
+            .as_bytes(),
+    )
+    .unwrap();
+    let observe = |declaration: &Value, index_oid: &str, head: &str| {
+        let index = format!("100644 {module_oid} 0\t.gitmodules\x00160000 {index_oid} 0\t{path}\0");
+        changes_with_gitlinks(&root, &tree, index.as_bytes(), |args| {
+            let output = match args {
+                ["config", "--no-includes", "--null", "--blob", id, "--list"]
+                    if *id == module_oid =>
+                {
+                    declaration.as_str().unwrap().to_string()
+                }
+                [
+                    "-C",
+                    "vendor/module",
+                    "rev-parse",
+                    "--show-toplevel",
+                    "HEAD^{commit}",
+                ] => format!("{}\n{head}\n", child.display()),
+                ["-C", "vendor/module", "ls-files", "-v", "--stage", "-z"] => {
+                    format!("H 100644 {file_oid} 0\tpayload\0")
+                }
+                ["-C", "vendor/module", "ls-tree", "-rz", "--full-tree", id]
+                    if *id == child_oid =>
+                {
+                    format!("100644 blob {file_oid}\tpayload\0")
+                }
+                ["-C", "vendor/module", "ls-files", "--others", "-z"] => String::new(),
+                _ => panic!("unexpected Git call {args:?}"),
+            };
+            Ok(output.into_bytes())
+        })
+        .unwrap()
+    };
+    let declared = &data["declared"];
+    let other = data["changed_child"].as_str().unwrap();
+    assert!(observe(declared, child_oid, child_oid).is_empty());
+    assert_eq!(
+        observe(&data["other_declaration"], child_oid, child_oid),
+        [path]
+    );
+    assert_eq!(observe(declared, other, child_oid), [path]);
+    fs::create_dir(child.join(".git")).unwrap();
+    fs::write(
+        child.join("payload"),
+        data["file_contents"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert!(observe(declared, child_oid, child_oid).is_empty());
+    assert_eq!(observe(declared, child_oid, other), [path]);
+    fs::write(child.join("payload"), b"dirty child").unwrap();
+    assert_eq!(observe(declared, child_oid, child_oid), [path]);
+}

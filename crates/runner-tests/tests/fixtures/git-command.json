@@ -3,5 +3,15 @@
   "blob_oid": "ce013625030ba8dba906f756967f9e9ca394464a",
   "metadata": "ce013625030ba8dba906f756967f9e9ca394464a blob 6\n",
   "unknown_argv": ["fetch", "unregistered-network-source"],
-  "unknown_exit": 93
+  "unknown_exit": 93,
+  "gitlink": {
+    "modules": "[submodule \"vendor\"]\n\tpath = vendor/module\n",
+    "module_oid": "b21b6443d4d539de923256da4eee211d6deca69a",
+    "child": "ffffffffffffffffffffffffffffffffffffffff",
+    "changed_child": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "declared": "submodule.vendor.path\nvendor/module\u0000",
+    "other_declaration": "submodule.other.path\nother\u0000",
+    "file_oid": "ce013625030ba8dba906f756967f9e9ca394464a",
+    "file_contents": "hello\n"
+  }
 }
