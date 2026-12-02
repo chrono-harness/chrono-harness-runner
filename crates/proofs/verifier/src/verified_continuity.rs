@@ -491,6 +491,18 @@ pub fn closed_at(input: &[u8], at: usize, kind: u16, current: &Endpoint, right: 
     Some((x - tail.len(), x + 1 + rest.len()))
 }
 
+pub open spec fn matches_output(path: Seq<u8>, declaration: Seq<u8>) -> bool {
+    super::prefix_at(path, 0, declaration)
+        && (path.len() == declaration.len() || (declaration.len() > 0 && declaration.last() == 47))
+}
+
+pub fn output_contains(path: &[u8], declaration: &[u8]) -> (yes: bool)
+    ensures yes == matches_output(path@, declaration@),
+{
+    super::matches_at(path, 0, declaration) && (path.len() == declaration.len()
+        || (declaration.len() > 0 && declaration[declaration.len() - 1] == 47))
+}
+
 /// 路径引用用同一固定目标判断；根／输出目录的同一地址不要求伪造文件。
 pub open spec fn target_exists(endpoint: &Endpoint, path: Seq<u8>) -> bool {
     path.len() == 0
@@ -498,7 +510,7 @@ pub open spec fn target_exists(endpoint: &Endpoint, path: Seq<u8>) -> bool {
         || (exists|i: int| 0 <= i < endpoint.projects.len()
             && vstd::utf8::encode_utf8((#[trigger] endpoint.projects[i]).root@) == path)
         || (exists|i: int| 0 <= i < endpoint.outputs.len()
-            && super::prefix_at(path, 0, vstd::utf8::encode_utf8((#[trigger] endpoint.outputs[i])@)))
+            && matches_output(path, vstd::utf8::encode_utf8((#[trigger] endpoint.outputs[i])@)))
 }
 
 pub fn exists_target(endpoint: &Endpoint, path: &[u8]) -> (yes: bool)
@@ -528,13 +540,13 @@ pub fn exists_target(endpoint: &Endpoint, path: &[u8]) -> (yes: bool)
         invariant 0 <= i <= endpoint.outputs.len(), path.len() > 0,
             !(exists|j: int| unique_file(endpoint.files@, path@, j) && regular(&endpoint.files[j])),
             forall|j: int| 0 <= j < endpoint.projects.len() ==> vstd::utf8::encode_utf8((#[trigger] endpoint.projects[j]).root@) != path@,
-            forall|j: int| 0 <= j < i ==> !super::prefix_at(path@, 0, vstd::utf8::encode_utf8((#[trigger] endpoint.outputs[j])@)),
+            forall|j: int| 0 <= j < i ==> !matches_output(path@, vstd::utf8::encode_utf8((#[trigger] endpoint.outputs[j])@)),
         decreases endpoint.outputs.len() - i,
     {
-        if super::matches_at(path, 0, endpoint.outputs[i].as_str().as_bytes()) {
-            assert(super::prefix_at(path@, 0, vstd::utf8::encode_utf8(endpoint.outputs[i as int]@)));
+        if output_contains(path, endpoint.outputs[i].as_str().as_bytes()) {
+            assert(matches_output(path@, vstd::utf8::encode_utf8(endpoint.outputs[i as int]@)));
             assert(exists|j: int| 0 <= j < endpoint.outputs.len()
-                && super::prefix_at(path@, 0, vstd::utf8::encode_utf8(endpoint.outputs[j]@)));
+                && matches_output(path@, vstd::utf8::encode_utf8(endpoint.outputs[j]@)));
             return true;
         }
         i += 1;
