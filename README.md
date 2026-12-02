@@ -87,6 +87,8 @@ workflow 判官通过同一会话的 `shallow-boundaries` 读取 Git 报出的�
 
 `git-facts-v1` 的 `checkout-excluding` 接收宿主登记的 `artifacts` 路径列表，返回当前固定候选的 HEAD、跟踪变更、范围外的未跟踪路径和 index 标志。项目判官在执行前后使用同一 Git 读取会话核对候选输入，并将 Git 观察纳入响应。
 
+候选树的 gitlink 必须与父仓 stage 0 索引一致，并在同一提交的普通 `.gitmodules` blob 中声明。空的未初始化目录只验证父仓 gitlink。已初始化的子模块还须在固定提交上，索引和实际文件须匹配子树，且不能有未跟踪文件，包括忽略文件。缺失、索引或提交变动、隐藏索引条目及嵌套 gitlink 均按父仓路径报告。`tree-entries` 保留父树的 `160000`、`commit` 和原 OID。读取子文件的操作另需登记其输入。
+
 
 独立 routes 通过 `source-coverage-v1` 提交两个固定端点、受影响节点、登记方法的 owner/tool/operation 与选中证明调用的 argv、输出合同和输出上限。runner 返回两端提交、实际 Git 观察及首个验证错误。Git 来源支持原判官封存请求、已有观察和旧式未绑定读取。完整库存与选中根使用同一份连续性证据。
 

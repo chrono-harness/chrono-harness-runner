@@ -44,6 +44,9 @@ use std::{
     process::Command,
 };
 
+#[cfg(all(not(verus_keep_ghost), feature = "retention-test"))]
+#[doc(hidden)]
+pub use crate::checkout::changes_with_gitlinks;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::checkout::{changes as checkout_changes, tree as parse_tree};
 /// Inventory uses literal, case-sensitive registered directory prefixes.
@@ -391,7 +394,7 @@ impl Reader {
     pub fn tracked_changes(&self, root: &Path, candidate: &str) -> Result<Vec<String>, String> {
         let tree = self.tree(root, candidate)?;
         let index = self.git(root, &["ls-files", "--stage", "-z"])?;
-        checkout_changes(root, &tree, &index)
+        crate::checkout::changes_with_gitlinks(root, &tree, &index, |args| self.git(root, args))
     }
     pub fn index_flags(&self, root: &Path) -> Result<Vec<IndexFlag>, String> {
         let raw = self.git(root, &["ls-files", "-v", "-z"])?;
