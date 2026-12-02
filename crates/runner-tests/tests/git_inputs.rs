@@ -1,18 +1,48 @@
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+// One version, two commit/tree identities, one policy, two batch receipts,
+// and one directory inventory. A platform selector adds its own policy read.
+fn verified_registry_processes(selector: bool) -> (count: usize)
+    ensures count == 1 + 2 + 1 + 2 + 1 + (if selector { 1int } else { 0int }),
+{
+    if selector { 8 } else { 7 }
+}
+
+// Unverified endpoints reacquire the policy, its four registries and the tree.
+fn uncached_registry_reads() -> (count: usize)
+    ensures count == 1 + 4 + 1,
+{
+    6
+}
+}
+
+#[cfg(test)]
 #[path = "support/git_fixture.rs"]
 mod git_fixture;
+#[cfg(test)]
 #[path = "support/native_executable.rs"]
 mod native_executable;
 
+#[cfg(test)]
 use chrono_harness::{facts::Reader, sha256};
+#[cfg(test)]
 use serde_json::{Value, json};
+#[cfg(test)]
 use std::{fs, path::PathBuf, process::Command};
 
+#[cfg(test)]
 struct Host {
     _temporary: tempfile::TempDir,
     root: PathBuf,
     tool: PathBuf,
     config: Value,
 }
+#[cfg(test)]
 impl Host {
     fn new(mut case: Value) -> Self {
         let temporary = tempfile::Builder::new()
@@ -78,6 +108,7 @@ impl Host {
 }
 
 // Byte assertions consume the codec through the actual public decoder.
+#[cfg(test)]
 fn expanded_observation(reader: &Reader) -> Value {
     let mut observed = reader.observation();
     for process in observed["processes"].as_array_mut().unwrap() {
@@ -138,6 +169,7 @@ fn command_boundary_fixture_preserves_git_wire_bytes_and_rejects_unknown_command
 }
 
 // 新 scoped 绑定只在命令边界模拟 Git，不初始化仓库或委托真实 Git。
+#[cfg(test)]
 fn observed_host() -> Host {
     let temporary = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(temporary.path()).unwrap();
@@ -693,20 +725,26 @@ fn legacy_binding_has_no_guard_and_current_observations_cannot_omit_it() {
     assert!(error.contains("request Git facts inputs"), "{error}");
 }
 
+#[cfg(test)]
 const SELECTOR: &str = ".chrono-harness/git-platforms.json";
+#[cfg(test)]
 const CONFIG: &str = ".chrono-harness/config.json";
 
+#[cfg(test)]
 fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
+#[cfg(test)]
 fn select(h: &Host, selector: &Value) {
     h.save();
     fs::write(h.root.join(SELECTOR), serde_json::to_vec(selector).unwrap()).unwrap();
 }
+#[cfg(test)]
 fn selection() -> Value {
     json!({"schema":"chrono-git-configs/v1","platforms":{platform():CONFIG}})
 }
 
+#[cfg(test)]
 fn identity_selection(h: &Host) -> Value {
     json!({"schema":"chrono-git-configs/v2","platforms":{platform():{
     "program":h.tool,"configurations":[
@@ -826,6 +864,7 @@ fn fixed_selector_data_does_not_require_the_retired_executable() {
     assert!(chrono_harness::facts::registry_identity(&inconsistent, SELECTOR).is_err());
 }
 
+#[cfg(test)]
 fn empty_registries(h: &mut Host) {
     let mut registries = serde_json::Map::new();
     for role in ["judges", "projects", "filemap", "workflow"] {
@@ -1003,6 +1042,7 @@ fn invalid_host_identity_selection_never_executes_git() {
         assert!(!h.root.join("trace").exists(), "{case} launched Git");
     }
 }
+#[cfg(test)]
 fn commit(h: &Host) -> String {
     let git = chrono_harness::resolve_program(&h.root, "git", None).unwrap();
     for args in [
@@ -1234,6 +1274,7 @@ fn platform_selection_must_match_both_fixed_candidate_blobs() {
     }
 }
 
+#[cfg(test)]
 fn processes(reader: &Reader) -> usize {
     expanded_observation(&reader)["processes"]
         .as_array()
@@ -1400,8 +1441,8 @@ fn fixed_registry_reads_reuse_real_acquisitions_without_replaying_observations()
     );
     assert_eq!(
         processes(&reader),
-        7,
-        "version, existing commit/tree observations, selector/config and two registry batch acquisitions"
+        verified_registry_processes(true),
+        "version, commit/tree identities, selector/config, registry metadata and contents, and one sibling inventory"
     );
     assert_eq!(
         expanded_observation(&reader),
@@ -1421,7 +1462,7 @@ fn fixed_registry_reads_reuse_real_acquisitions_without_replaying_observations()
         .unwrap();
     assert_eq!(
         processes(&second),
-        7,
+        verified_registry_processes(true),
         "a new Reader acquires its own evidence"
     );
     assert_ne!(fs::read(h.root.join("trace")).unwrap(), trace);
@@ -1944,6 +1985,7 @@ fn malformed_or_failed_identity_observations_never_enable_reuse() {
     }
 }
 
+#[cfg(test)]
 fn registry_host(
     body: Value,
     payload_length: usize,
@@ -1988,8 +2030,8 @@ fn registry_batch_retains_original_framed_processes_and_reuses_only_blob_ranges(
     println!("REGISTRY_ACQUISITION wall_seconds={elapsed} observation={observed}");
     assert_eq!(
         processes(&reader),
-        6,
-        "version, commit/tree, config, metadata and contents"
+        verified_registry_processes(false),
+        "version, commit/tree identities, config, metadata and contents, and one sibling inventory"
     );
     let process_list = observed["processes"].as_array().unwrap();
     let metadata: chrono_harness::ProcessResult =
@@ -2163,7 +2205,12 @@ fn registry_batch_rejects_corrupted_lengths_identities_payloads_and_framing() {
         observed["processes"]
             .as_array()
             .unwrap()
-            .last()
+            .iter()
+            .find(|p| {
+                p["argv"]
+                    .as_array()
+                    .is_some_and(|a| a.last().is_some_and(|v| v == "--batch"))
+            })
             .unwrap()
             .clone(),
     )
@@ -2307,7 +2354,7 @@ fn unverified_registry_endpoints_and_mutable_refs_keep_original_reads() {
     for _ in 0..2 {
         let before = processes(&reader);
         let snapshot = reader.registry_snapshot(&h.root, &old, CONFIG).unwrap();
-        assert_eq!(processes(&reader), before + 5);
+        assert_eq!(processes(&reader), before + uncached_registry_reads());
         assert_eq!(
             snapshot.bytes[originals.keys().next().unwrap()],
             originals.values().next().unwrap().clone()
@@ -2316,7 +2363,7 @@ fn unverified_registry_endpoints_and_mutable_refs_keep_original_reads() {
     reader.verify_oid(&h.root, &old).unwrap();
     let before = processes(&reader);
     reader.registry_snapshot(&h.root, "HEAD", CONFIG).unwrap();
-    assert_eq!(processes(&reader), before + 5);
+    assert_eq!(processes(&reader), before + uncached_registry_reads());
     let path = originals.keys().next().unwrap();
     fs::write(h.root.join(path), b"{\"changed\":true}").unwrap();
     let new = commit(&h);

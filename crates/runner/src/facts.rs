@@ -178,6 +178,29 @@ pub type RegistrySnapshot = crate::verified_status::RegistrySnapshot<Value>;
 pub fn registry_snapshot(root: &Path, oid: &str, path: &str) -> Result<RegistrySnapshot, String> {
     Reader::legacy().registry_snapshot(root, oid, path)
 }
+/// Discover the matching regular files in bytewise Git tree order.
+#[cfg(not(verus_keep_ghost))]
+pub fn filemap_sibling_paths(root: &str, tree: &Tree) -> Result<Vec<String>, String> {
+    let directory = root.rsplit_once('/').map(|(dir, _)| dir);
+    let mut matched = Vec::new();
+    for (path, entry) in tree {
+        let path = path.as_str();
+        let (parent, name) = path
+            .rsplit_once('/')
+            .map_or((None, path), |(dir, name)| (Some(dir), name));
+        if parent == directory
+            && path != root
+            && crate::verified_status::filemap_sibling_name(name.as_bytes())
+        {
+            if entry.kind != "blob" || !matches!(entry.mode.as_str(), "100644" | "100755") {
+                return Err(format!("FILEMAP sibling is not a regular file: {path}"));
+            }
+            matched.push(path.to_owned());
+        }
+    }
+    Ok(matched)
+}
+
 /// Resolve the effective configuration from the caller's fixed Git endpoint.
 #[cfg(not(verus_keep_ghost))]
 pub fn selected_config_with(
@@ -533,6 +556,45 @@ impl Reader {
         )
         .1
     }
+    pub fn filemap_snapshot(
+        &self,
+        root: &Path,
+        oid: &str,
+        path: &str,
+    ) -> Result<RegistrySnapshot, String> {
+        relative_path(path)?;
+        let bytes = self.blob(root, oid, path)?;
+        let value = json(&bytes)?;
+        let snapshot = RegistrySnapshot {
+            bytes: BTreeMap::from([(path.to_owned(), bytes)]),
+            values: BTreeMap::from([(path.to_owned(), value)]),
+            entry_path: path.to_owned(),
+            effective_path: path.to_owned(),
+            selection: None,
+        };
+        self.read_filemap_siblings(root, oid, path, snapshot)
+    }
+
+    fn read_filemap_siblings(
+        &self,
+        root: &Path,
+        oid: &str,
+        path: &str,
+        mut snapshot: RegistrySnapshot,
+    ) -> Result<RegistrySnapshot, String> {
+        let tree = self.tree(root, oid)?;
+        let mut siblings = filemap_sibling_paths(path, &tree)?;
+        siblings.retain(|p| !snapshot.bytes.contains_key(p));
+        if !siblings.is_empty() {
+            let contents = self.blobs(root, oid, &siblings)?;
+            for (file, bytes) in siblings.into_iter().zip(contents) {
+                let value = json(&bytes).map_err(|error| format!("{file}: {error}"))?;
+                snapshot.bytes.insert(file.clone(), bytes);
+                snapshot.values.insert(file, value);
+            }
+        }
+        Ok(snapshot)
+    }
     pub fn registry_values(
         &self,
         root: &Path,
@@ -548,11 +610,17 @@ impl Reader {
         path: &str,
     ) -> Result<RegistrySnapshot, String> {
         let target = self.registry_target(path);
-        if !self.can_reuse_oid(oid) {
-            return registry_snapshot_with_target(path, target, |path| self.blob(root, oid, path));
-        }
-        registry_snapshot_with_batches_target(path, target, |paths| {
-            self.immutable_blobs(root, oid, paths)
-        })
+        let snapshot = if self.can_reuse_oid(oid) {
+            registry_snapshot_with_batches_target(path, target, |paths| {
+                self.immutable_blobs(root, oid, paths)
+            })?
+        } else {
+            registry_snapshot_with_target(path, target, |path| self.blob(root, oid, path))?
+        };
+        let filemap = snapshot.values[&snapshot.effective_path]["registries"]["filemap"]
+            .as_str()
+            .ok_or("missing registry path filemap")?
+            .to_owned();
+        self.read_filemap_siblings(root, oid, &filemap, snapshot)
     }
 }

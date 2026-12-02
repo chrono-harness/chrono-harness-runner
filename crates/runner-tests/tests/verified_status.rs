@@ -9370,3 +9370,52 @@ fn judge_walk_emits_a_ready_binding_and_rejects_a_self_cycle() {
 
 
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn filemap_siblings_use_same_directory_and_case_sensitive_git_order() {
+    use chrono_harness::facts::{filemap_sibling_paths, parse_tree};
+    let tree = |names: &[&str], mode: &str| {
+        let mut bytes = Vec::new();
+        for name in names {
+            bytes.extend(format!("{mode} blob {}\t{name}\0", "1".repeat(40)).as_bytes());
+        }
+        parse_tree(&bytes).unwrap()
+    };
+    let root = "maps/FILEMAP.json";
+    let files = tree(
+        &[
+            root,
+            "maps/filemap.z.json",
+            "maps/filemap..json",
+            "maps/filemap.A.json",
+            "maps/nested/filemap.b.json",
+            "filemap.c.json",
+            "maps/Filemap.a.json",
+            "maps/filemap.a.JSON",
+            "maps/filemap.json",
+        ],
+        "100644",
+    );
+    assert_eq!(
+        filemap_sibling_paths(root, &files).unwrap(),
+        [
+            "maps/filemap..json",
+            "maps/filemap.A.json",
+            "maps/filemap.z.json"
+        ]
+    );
+    assert_eq!(
+        filemap_sibling_paths("filemap.c.json", &files).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        filemap_sibling_paths("FILEMAP.json", &files).unwrap(),
+        ["filemap.c.json"]
+    );
+    assert!(
+        filemap_sibling_paths(root, &tree(&["maps/filemap.link.json"], "120000"))
+            .unwrap_err()
+            .contains("maps/filemap.link.json")
+    );
+}

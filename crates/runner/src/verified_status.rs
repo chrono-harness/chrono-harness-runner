@@ -451,6 +451,18 @@ pub open spec fn registry_path_valid(row: Option<&str>) -> bool {
     match row { Some(path) => paths::relative_path(path.spec_bytes()), None => false }
 }
 
+/// Match the basename glob `filemap.*.json` with case-sensitive literal ends.
+pub fn filemap_sibling_name(name: &[u8]) -> (matches: bool)
+    ensures matches == (name.len() >= 13 && name@.take(8) == "filemap.".spec_bytes()
+        && name@.skip(name.len() as int - 5) == ".json".spec_bytes()),
+{
+    proof { reveal_strlit("filemap."); reveal_strlit(".json"); }
+    if name.len() < 13 { return false; }
+    let (prefix, _) = name.split_at(8);
+    let (_, suffix) = name.split_at(name.len() - 5);
+    identifiers::equal_bytes(prefix, "filemap.".as_bytes()) && identifiers::equal_bytes(suffix, ".json".as_bytes())
+}
+
 pub open spec fn registry_missing_message(index: int) -> Seq<char> {
     if index == 0 { "missing registry path judges"@ }
     else if index == 1 { "missing registry path projects"@ }

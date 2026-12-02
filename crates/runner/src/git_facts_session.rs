@@ -139,6 +139,10 @@ enum Operation {
         #[serde(default)]
         retain_output_modes: bool,
     },
+    FilemapAt {
+        endpoint: Endpoint,
+        path: String,
+    },
     RegistryAt {
         endpoint: Endpoint,
         config: String,
@@ -366,15 +370,21 @@ impl Session {
     fn registry_at(&self, commit: &str, config: &str) -> Result<Value, String> {
         crate::relative_path(config)?;
         let snap = self.reader.registry_snapshot(&self.root, commit, config)?;
-        let originals: BTreeMap<_, _> = snap
-            .bytes
+        let mut response = Self::snapshot_documents(snap.bytes, snap.values)?;
+        response["effective_path"] = json!(snap.effective_path);
+        response["selection"] = json!(snap.selection);
+        Ok(response)
+    }
+    fn snapshot_documents(
+        bytes: BTreeMap<String, Vec<u8>>,
+        values: BTreeMap<String, Value>,
+    ) -> Result<Value, String> {
+        let originals = bytes
             .into_iter()
             .map(|(path, bytes)| String::from_utf8(bytes).map(|text| (path, text)))
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        Ok(
-            json!({"values":snap.values,"originals":originals,"effective_path":snap.effective_path,"selection":snap.selection}),
-        )
+            .collect::<Result<BTreeMap<_, _>, _>>()
+            .map_err(|error| error.to_string())?;
+        Ok(json!({"values": values, "originals": originals}))
     }
     fn execute(&mut self, op: Operation) -> Result<Value, String> {
         if self.candidate.is_empty()
@@ -446,6 +456,12 @@ impl Session {
                     })
                     .collect();
                 Ok(json!(entries))
+            }
+            Operation::FilemapAt { endpoint, path } => {
+                let snap =
+                    self.reader
+                        .filemap_snapshot(&self.root, self.commit(endpoint)?, &path)?;
+                Self::snapshot_documents(snap.bytes, snap.values)
             }
             Operation::RegistryAt { endpoint, config } => {
                 self.registry_at(self.commit(endpoint)?, &config)
