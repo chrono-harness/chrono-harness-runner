@@ -290,7 +290,7 @@ pub fn compiler_outputs(output: &str) -> (argument: Vec<u8>)
 
 pub open spec fn verifier_arguments(args: Seq<String>) -> bool {
     args.len() == 12
-        && args[0]@ == "--crate-type=lib"@
+        && (args[0]@ == "--crate-type=lib"@ || args[0]@ == "--crate-type=cdylib"@)
         && args[1]@ == "--no-cheating"@
         && args[2]@ == "--no-external-by-default"@
         && args[3]@ == "--num-threads"@
@@ -315,7 +315,8 @@ pub fn canonical_verifier_arguments(args: &Vec<String>) -> (valid: bool)
         vstd::utf8::encode_utf8_decode_utf8(
             "--emit=link="@ + args[10]@ + ",dep-info="@ + args[10]@ + ".d"@);
     }
-    equal_text(args[0].as_str(), "--crate-type=lib")
+    (equal_text(args[0].as_str(), "--crate-type=lib")
+        || equal_text(args[0].as_str(), "--crate-type=cdylib"))
         && equal_text(args[1].as_str(), "--no-cheating")
         && equal_text(args[2].as_str(), "--no-external-by-default")
         && equal_text(args[3].as_str(), "--num-threads")
@@ -759,23 +760,21 @@ pub fn bind_operation_output<I: sources::CandidateSourceRead + CompilerReportRea
 }
 
 
-pub open spec fn compiler_member(path: Seq<char>) -> Option<Seq<char>> {
+pub open spec fn compiler_member(path: Seq<char>, suffix: Seq<char>) -> Option<Seq<char>> {
     let prefix = "{operation_state}/"@;
-    let suffix = ".rlib"@;
     let name = path.skip(prefix.len() as int);
     if path.len() >= prefix.len() + suffix.len() && path.take(prefix.len() as int) == prefix
         && path.skip(path.len() - suffix.len()) == suffix
         && !vstd::utf8::encode_utf8(name).contains(47u8) { Some(name) } else { None }
 }
 
-fn compiler_member_name(path: &str) -> (name: Option<&str>)
+fn compiler_member_name<'a>(path: &'a str, suffix: &str) -> (name: Option<&'a str>)
     ensures match name {
-        Some(value) => compiler_member(path@) == Some(value@),
-        None => compiler_member(path@).is_none(),
+        Some(value) => compiler_member(path@, suffix@) == Some(value@),
+        None => compiler_member(path@, suffix@).is_none(),
     },
 {
     let prefix = "{operation_state}/";
-    let suffix = ".rlib";
     let prefix_len = prefix.unicode_len();
     let suffix_len = suffix.unicode_len();
     let size = path.unicode_len();
@@ -805,7 +804,13 @@ fn single_path_component(bytes: &[u8]) -> (single: bool)
 
 pub open spec fn bound_output(args: Seq<String>, directory: Seq<char>) -> Option<Seq<char>> {
     if verifier_arguments(args) {
-        match compiler_member(args[10]@) {
+        let path = args[10]@;
+        let name = if args[0]@ == "--crate-type=lib"@ { compiler_member(path, ".rlib"@) }
+            else { match compiler_member(path, ".so"@) {
+                Some(library) => Some(library),
+                None => compiler_member(path, ".dylib"@),
+            } };
+        match name {
             Some(name) => Some(directory + "/"@ + name), None => None,
         }
     } else { None }
@@ -824,7 +829,16 @@ pub fn bind_compiler_directory(args: &mut Vec<String>, directory: &str)
         },
 {
     if !canonical_verifier_arguments(args) { return; }
-    let name = match compiler_member_name(args[10].as_str()) {
+    let path = args[10].as_str();
+    let member = if equal_text(args[0].as_str(), "--crate-type=lib") {
+        compiler_member_name(path, ".rlib")
+    } else {
+        match compiler_member_name(path, ".so") {
+            Some(name) => Some(name),
+            None => compiler_member_name(path, ".dylib"),
+        }
+    };
+    let name = match member {
         Some(name) => name, None => return,
     };
     let output = directory.to_string().concat("/").concat(name);

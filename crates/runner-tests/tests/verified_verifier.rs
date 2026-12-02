@@ -2395,9 +2395,14 @@ fn compiler_source_batch_preserves_aliases_order_and_rejects_incomplete_or_wrong
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn unified_bound_result(file: &str, root: &str) -> Result<Option<policy::ProofAdmission>, String> {
+fn unified_bound_result(
+    file: &str,
+    root: &str,
+    args: Vec<String>,
+    actual_type: &str,
+    dep_target: &str,
+) -> Result<Option<policy::ProofAdmission>, String> {
     use policy::sources::CandidateSourceRead;
-    let args = arguments();
     let contract = contract();
     let methods = vec![policy::ProofInvocation {
         operation: "proof",
@@ -2407,6 +2412,7 @@ fn unified_bound_result(file: &str, root: &str) -> Result<Option<policy::ProofAd
     }];
     let mut argv = vec!["verus".to_string()];
     argv.extend(args.iter().cloned());
+    argv[1] = actual_type.into();
     let mut files = vec![declared_file(file, root, "proof")];
     if file != "root" {
         files.push(policy::sources::SourceFile {
@@ -2422,10 +2428,12 @@ fn unified_bound_result(file: &str, root: &str) -> Result<Option<policy::ProofAd
     });
     let digest = String::from_utf8(BoundSources.digest(b"source")).unwrap();
     let dependency = Some(Ok(format!(
-        "out.d: root\n\nout: root\n\nroot:\n\n# checksum:sha256={digest} file_len:6 root\n"
+        "{dep_target}.d: root\n\n{dep_target}: root\n\nroot:\n\n# checksum:sha256={digest} file_len:6 root\n"
     )
     .into_bytes()));
-    let artifact = Some(Ok(library(1)));
+    let mut original_library = library(1);
+    original_library.path = args[10].as_bytes().to_vec();
+    let artifact = Some(Ok(original_library));
     let stdout = serde_json::to_vec(&serde_json::json!({
         "verus": { "version": "v", "commit": "c" },
         "verification-results": { "success": true, "encountered-error": false,
@@ -2455,7 +2463,9 @@ fn unified_bound_result(file: &str, root: &str) -> Result<Option<policy::ProofAd
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn unified_proof_accepts_the_declared_root_and_compiled_file() {
-    let admitted = unified_bound_result("root", "root").unwrap().unwrap();
+    let admitted = unified_bound_result("root", "root", arguments(), "--crate-type=lib", "out")
+        .unwrap()
+        .unwrap();
     assert!(admitted.report.verification.success);
     assert_eq!(admitted.sources.candidate.len(), 1);
     assert_eq!(admitted.sources.candidate[0].path, b"root");
@@ -2463,8 +2473,44 @@ fn unified_proof_accepts_the_declared_root_and_compiled_file() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn cdylib_admits_only_the_registered_invocation_and_original_dependency_target() {
+    let crate_type = "--crate-type=cdylib";
+    for suffix in ["dylib", "so"] {
+        let mut args = arguments();
+        args[0] = crate_type.into();
+        let template = format!("{{operation_state}}/libdecision.{suffix}");
+        args[7] = format!("--emit=link={template},dep-info={template}.d");
+        args[10] = template;
+        let directory = ".chrono-harness/state/operation";
+        policy::bind_compiler_directory(&mut args, directory);
+        let output = format!("{directory}/libdecision.{suffix}");
+        assert_eq!(args[10], output);
+        assert_eq!(args[7], format!("--emit=link={output},dep-info={output}.d"));
+        let admitted = unified_bound_result("root", "root", args.clone(), crate_type, &output)
+            .unwrap()
+            .unwrap();
+        assert_eq!(admitted.sources.candidate[0].path, b"root");
+
+        let error = unified_bound_result("root", "root", args.clone(), "--crate-type=lib", &output)
+            .err()
+            .unwrap();
+        assert!(error.contains("original operation, arguments or process rejected"));
+        let error = unified_bound_result("root", "root", args.clone(), crate_type, "other")
+            .err()
+            .unwrap();
+        assert!(error.contains("invalid compiler dependency target"));
+        args[0] = "--crate-type=dylib".into();
+        assert!(!policy::canonical_verifier_arguments(&args));
+        args[0] = crate_type.into();
+        args.push("--verify-function=decision".into());
+        assert!(!policy::canonical_verifier_arguments(&args));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn unified_proof_rejects_a_declared_root_that_was_not_invoked() {
-    match unified_bound_result("root", "other") {
+    match unified_bound_result("root", "other", arguments(), "--crate-type=lib", "out") {
         Err(error) => assert_eq!(
             error,
             "E_VERUS_COVERAGE: declared root differs from the invoked root: root"
@@ -2476,7 +2522,7 @@ fn unified_proof_rejects_a_declared_root_that_was_not_invoked() {
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn unified_proof_rejects_a_declared_file_missing_from_actual_compilation() {
-    match unified_bound_result("file", "root") {
+    match unified_bound_result("file", "root", arguments(), "--crate-type=lib", "out") {
         Err(error) => assert_eq!(
             error,
             "E_VERUS_COVERAGE: declared file is absent from compiler sources: file"
