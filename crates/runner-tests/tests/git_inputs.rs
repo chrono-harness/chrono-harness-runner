@@ -1400,8 +1400,8 @@ fn fixed_registry_reads_reuse_real_acquisitions_without_replaying_observations()
     );
     assert_eq!(
         processes(&reader),
-        7,
-        "version, existing commit/tree observations, selector/config and two registry batch acquisitions"
+        8,
+        "version, commit/tree identities, selector/config, registry metadata and contents, and one sibling inventory"
     );
     assert_eq!(
         expanded_observation(&reader),
@@ -1421,7 +1421,7 @@ fn fixed_registry_reads_reuse_real_acquisitions_without_replaying_observations()
         .unwrap();
     assert_eq!(
         processes(&second),
-        7,
+        8,
         "a new Reader acquires its own evidence"
     );
     assert_ne!(fs::read(h.root.join("trace")).unwrap(), trace);
@@ -1988,8 +1988,8 @@ fn registry_batch_retains_original_framed_processes_and_reuses_only_blob_ranges(
     println!("REGISTRY_ACQUISITION wall_seconds={elapsed} observation={observed}");
     assert_eq!(
         processes(&reader),
-        6,
-        "version, commit/tree, config, metadata and contents"
+        7,
+        "version, commit/tree identities, config, metadata and contents, and one sibling inventory"
     );
     let process_list = observed["processes"].as_array().unwrap();
     let metadata: chrono_harness::ProcessResult =
@@ -2163,7 +2163,12 @@ fn registry_batch_rejects_corrupted_lengths_identities_payloads_and_framing() {
         observed["processes"]
             .as_array()
             .unwrap()
-            .last()
+            .iter()
+            .find(|p| {
+                p["argv"]
+                    .as_array()
+                    .is_some_and(|a| a.last().is_some_and(|v| v == "--batch"))
+            })
             .unwrap()
             .clone(),
     )
@@ -2307,7 +2312,7 @@ fn unverified_registry_endpoints_and_mutable_refs_keep_original_reads() {
     for _ in 0..2 {
         let before = processes(&reader);
         let snapshot = reader.registry_snapshot(&h.root, &old, CONFIG).unwrap();
-        assert_eq!(processes(&reader), before + 5);
+        assert_eq!(processes(&reader), before + 6);
         assert_eq!(
             snapshot.bytes[originals.keys().next().unwrap()],
             originals.values().next().unwrap().clone()
@@ -2316,7 +2321,7 @@ fn unverified_registry_endpoints_and_mutable_refs_keep_original_reads() {
     reader.verify_oid(&h.root, &old).unwrap();
     let before = processes(&reader);
     reader.registry_snapshot(&h.root, "HEAD", CONFIG).unwrap();
-    assert_eq!(processes(&reader), before + 5);
+    assert_eq!(processes(&reader), before + 6);
     let path = originals.keys().next().unwrap();
     fs::write(h.root.join(path), b"{\"changed\":true}").unwrap();
     let new = commit(&h);
