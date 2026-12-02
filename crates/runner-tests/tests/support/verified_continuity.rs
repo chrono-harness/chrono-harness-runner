@@ -8,6 +8,15 @@ use vstd::prelude::*;
 
 verus! {
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn generated_reference_targets_respect_the_declared_file_boundary() {
+    broadcast use vstd::array::group_array_axioms;
+    expect_verifier_true(c::output_contains(&[97u8], &[97u8]));
+    expect_verifier_true(!c::output_contains(&[97u8,98u8], &[97u8]));
+    expect_verifier_true(!c::output_contains(&[97u8,47u8,98u8], &[97u8]));
+    expect_verifier_true(c::output_contains(&[97u8,47u8,98u8], &[97u8,47u8]));
+}
+
 pub struct Bytes { pub left: Vec<u8>, pub right: Vec<u8> }
 impl c::Read for Bytes {
     open spec fn contents(&self, base: bool, _path: Seq<char>) -> Result<Seq<u8>, Seq<char>> {
