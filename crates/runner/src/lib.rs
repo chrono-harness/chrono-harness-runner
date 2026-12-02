@@ -2892,6 +2892,29 @@ pub fn cli_main() -> std::process::ExitCode {
                 }
             };
         }
+        if operation == "compiler-output-v1" && args.first().is_some_and(|arg| arg == "run-linked")
+        {
+            let [_, request] = args.as_slice() else {
+                eprintln!("E_USAGE: compiler-output-v1 run-linked REQUEST");
+                return 2.into();
+            };
+            let result = std::env::current_dir()
+                .map_err(|e| e.to_string())
+                .and_then(|root| {
+                    route_evidence::linked::run_file(
+                        &root,
+                        request.to_str().ok_or("non UTF-8 linked request path")?,
+                        std::io::stdout().lock(),
+                    )
+                });
+            return match result {
+                Ok(()) => 0.into(),
+                Err(error) => {
+                    eprintln!("E_LINKED_ARTIFACT: {error}");
+                    2.into()
+                }
+            };
+        }
         if !args.is_empty() {
             eprintln!("E_USAGE: {operation}");
             return 2.into();

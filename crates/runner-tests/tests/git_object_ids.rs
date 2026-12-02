@@ -12,12 +12,18 @@ mod facts_binding;
 #[cfg(verus_keep_ghost)]
 #[path = "../../runner/src/git_facts_session.rs"]
 mod git_facts_session;
+#[cfg(not(verus_keep_ghost))]
+#[path = "support/git_fixture.rs"]
+mod git_fixture;
 #[cfg(verus_keep_ghost)]
 #[path = "../../proofs/identifiers/src/lib.rs"]
 mod identifiers;
 #[cfg(verus_keep_ghost)]
 #[path = "../../runner/src/initial.rs"]
 mod initial;
+#[cfg(not(verus_keep_ghost))]
+#[path = "support/native_executable.rs"]
+mod native_executable;
 #[cfg(verus_keep_ghost)]
 #[path = "protocol_v1.rs"]
 mod protocol;
@@ -116,6 +122,228 @@ fn checkout_matches_known_git_blob_ids_in_both_object_formats() {
             checkout_changes(root.path(), &tree, index.as_bytes())
                 .unwrap()
                 .is_empty()
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn linked_operation_requires_current_proof_and_observed_caller() {
+    const TEST: &str = "linked_operation_requires_current_proof_and_observed_caller";
+    if !git_fixture::isolated(TEST) {
+        return;
+    }
+    use chrono_harness::{sha256, wire};
+    use serde_json::{Value, json};
+    use std::{fs, path::Path, process::Command};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new(git_fixture::program())
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    let proof_source = "proof.rs";
+    let link_source = "link.rs";
+    let caller_source = "caller.py";
+    let proof_bytes = b"proof root";
+    let link_bytes = b"bridge source";
+    let caller_bytes = b"registered caller";
+    for (path, bytes) in [
+        (proof_source, proof_bytes.as_slice()),
+        (link_source, link_bytes.as_slice()),
+        (caller_source, caller_bytes.as_slice()),
+    ] {
+        fs::write(root.join(path), bytes).unwrap();
+    }
+    git(&["add", "--all"]);
+    git(&["commit", "-qm", "linked fixture"]);
+    let candidate = git(&["rev-parse", "HEAD"]);
+    let state = "state/current";
+    let library = format!("{state}/libdecision.rlib");
+    let program = format!("{state}/linked-decision/program");
+    let dependency = |output: &str, path: &str, bytes: &[u8]| {
+        format!(
+            "{output}.d: {path}\n\n{output}: {path}\n\n{path}:\n# checksum:sha256={} file_len:{} {path}\n",
+            sha256(bytes),
+            bytes.len(),
+        ).into_bytes()
+    };
+    let observed_library = json!({
+        "path":library.as_bytes(),"sha256":sha256(b"verified library").as_bytes(),"length":16,
+    });
+    let args = json!([
+        "--crate-type=lib",
+        "--no-cheating",
+        "--no-external-by-default",
+        "--num-threads",
+        "2",
+        "--output-json",
+        "--compile",
+        format!("--emit=link={library},dep-info={library}.d"),
+        proof_source,
+        "-o",
+        library,
+        "-Zchecksum-hash-algorithm=sha256"
+    ]);
+    let report = json!({
+        "verus":{"version":"version","commit":"commit"},
+        "verification-results":{"encountered-error":false,"encountered-vir-error":false,
+            "success":true,"verified":1,"errors":0,"is-verifying-entire-crate":true}
+    });
+    let binary = root.join(&program);
+    let linker = "/mock/rustc";
+    let python = "/mock/python3";
+    let support = "/mock/verus";
+    let link_hash = sha256(linker.as_bytes());
+    let python_hash = sha256(python.as_bytes());
+    let binary_hash = sha256(b"linked program");
+    let mock_process = |tool: &Path, hash: &str, args: Vec<String>, env: Value, stdout: &[u8]| {
+        let argv: Vec<_> = std::iter::once(tool.to_str().unwrap().to_owned())
+            .chain(args)
+            .collect();
+        json!({
+            "argv":argv, "cwd":root, "executable":tool, "sha256":hash,
+            "environment":env, "environment_digest":wire::digest(&env).unwrap(),
+            "ownership_fds":env.get("CHRONO_LINKED_CALLER").map(|_| "72"),
+            "stdin_sha256":sha256(&[]), "stdout_bytes":stdout, "stderr_bytes":[],
+            "stdout_complete":true, "stderr_complete":true,
+            "stdout_sha256":sha256(stdout), "stderr_sha256":sha256(&[]),
+            "stdout":std::str::from_utf8(stdout).unwrap(), "stderr":"",
+            "failure":null, "exit_code":0, "owned_work_joined":true,
+            "launcher_pid":41, "child_pid":42
+        })
+    };
+    let receipt = json!({
+        "schema":"chrono-linked-artifact/v1", "candidate":candidate,
+        "library":observed_library, "binary":{"sha256":binary_hash,"length":14},
+        "dependency": dependency(&program, link_source, link_bytes),
+        "caller_sources":[{"sha256":sha256(caller_bytes),"length":caller_bytes.len()}],
+        "link":mock_process(Path::new(linker), &link_hash, vec![
+            "--crate-type=bin".into(),"--extern".into(),format!("decision={library}"),"-L".into(),
+            format!("dependency={support}"),format!("--emit=link={program},dep-info={program}.d"),
+            "-Zchecksum-hash-algorithm=sha256".into(),link_source.into()
+        ],json!({}),b""),
+        "caller":mock_process(Path::new(python),&python_hash,vec!["-B".into(),caller_source.into()],
+            json!({"CHRONO_LINKED_CALLER":"1"}),b"release report"),
+        "invocations":[mock_process(&binary,&binary_hash,vec!["ready".into()],json!({}),b"1\n")],
+        "invocation_error":null,
+    });
+    let mut proof_argv = vec![json!("/mock/verus/verus")];
+    proof_argv.extend(args.as_array().unwrap().iter().cloned());
+    let proof = json!({"op":"bind-operation-output","state":"passed","operation":"proof","original":{
+        "operation":"proof","argv":proof_argv,"stdout":serde_json::to_vec(&report).unwrap(),
+        "exit":0,"failed":false,"dependency":{"Ok":dependency(&library,proof_source,proof_bytes)},
+        "artifact":{"Ok":observed_library}
+    }});
+    let request_path = format!("{state}/linked-decision.json");
+    let opening = [
+        json!({"mode":"scoped","config":null,"base":null,"candidate":candidate}),
+        json!({"op":"tree-entries","endpoint":"candidate","retain_output_modes":true}),
+        json!({
+            "op":"prepare-output-binding","registry":{"files":[{
+                "path":proof_source,"owner":"runner","surface":"product",
+                "verification":{"role":"program","roots":[{"path":proof_source,"operation":"proof"}]}
+            }]},"methods":[
+                {"operation":"proof","argv":args,"output_contract":{"version":"version","commit":"commit"},
+                 "output_limit_bytes":16384},
+                {"operation":"caller","argv":["compiler-output-v1","run-linked",request_path],
+                 "output_limit_bytes":16384,"linked":{
+                    "proof":"proof","crate_name":"decision","state_directory":state,
+                    "link_source":link_source,"caller_source":caller_source,"caller_inputs":[],"caller_args":[],
+                    "linker":{"path":linker,"sha256":link_hash},"caller":{"path":python,"sha256":python_hash},
+                    "verus_support_directory":support
+                 }}
+            ]
+        }),
+    ];
+    let check = |receipt: Option<&Value>, include_proof: bool| {
+        let original = receipt.map(|r| json!({
+            "operation":"caller","argv":["/mock/chrono-harness","compiler-output-v1","run-linked",request_path],
+            "stdout":serde_json::to_vec(r).unwrap(),"exit":0,"failed":false
+        }));
+        let query = json!({"op":"bind-operation-output","state":"passed","operation":"caller","original":original});
+        let frames: Vec<u8> = opening
+            .iter()
+            .chain(include_proof.then_some(&proof))
+            .chain([&query])
+            .flat_map(|frame| {
+                let mut bytes = serde_json::to_vec(frame).unwrap();
+                bytes.push(b'\n');
+                bytes
+            })
+            .collect();
+        let mut output = Vec::new();
+        chrono_harness::git_facts_session::serve(&root, frames.as_slice(), &mut output).unwrap();
+        let mut rows: Vec<Result<Value, String>> = serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let result = rows.pop().unwrap();
+        assert!(rows.iter().all(Result::is_ok), "{rows:?}");
+        result
+    };
+
+    assert_eq!(check(Some(&receipt), true), Ok(Value::Null));
+    assert!(
+        check(None, true)
+            .unwrap_err()
+            .contains("missing original caller")
+    );
+    assert!(
+        check(Some(&receipt), false)
+            .unwrap_err()
+            .contains("no admitted library")
+    );
+
+    for (pointer, replacement, message) in [
+        ("/invocations", json!([]), "did not invoke"),
+        (
+            "/invocations/0/sha256",
+            json!(sha256(b"replacement")),
+            "registered launch",
+        ),
+        (
+            "/library/path",
+            json!(b"state/previous/libdecision.rlib"),
+            "stale or mismatched",
+        ),
+        ("/candidate", json!("b".repeat(40)), "stale or mismatched"),
+        (
+            "/dependency",
+            json!(dependency(&program, link_source, b"stale")),
+            "link compiler dependencies",
+        ),
+        (
+            "/caller_sources/0/sha256",
+            json!(sha256(b"other caller")),
+            "caller source",
+        ),
+    ] {
+        let mut changed = receipt.clone();
+        *changed.pointer_mut(pointer).unwrap() = replacement;
+        let error = check(Some(&changed), true).unwrap_err();
+        assert!(
+            error.starts_with("E_LINKED_ARTIFACT:") && error.contains(message),
+            "{error}"
         );
     }
 }

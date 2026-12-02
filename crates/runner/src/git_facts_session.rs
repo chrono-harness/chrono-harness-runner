@@ -412,7 +412,7 @@ impl Session {
             } => {
                 let binding = self
                     .output_binding
-                    .as_ref()
+                    .as_mut()
                     .ok_or("E_PROTOCOL: no registered CI output binding")?;
                 let modes = self
                     .candidate_modes

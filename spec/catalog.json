@@ -260,6 +260,23 @@
       ]
     },
     {
+      "id": "runner/linked-artifact-evidence",
+      "title": "绑定已验证库、链接产物和实际调用",
+      "behavior": "固定候选的原件核验使用同一轮已准入的 Verus 库、原链接输入和编译器依赖，并核验已登记调用方实际请求执行的二进制身份。",
+      "acceptance": [
+        "观察发布目标判定调用，核对已准入库、实际链接所得的可执行文件和固定候选中的调用方。",
+        "替换可执行文件、调用方未请求执行、前轮回执或缺少回执时拒绝绑定。"
+      ],
+      "details": "原始链接、调用方和子进程输出可由 CI 判官和离线收集器交给同一核验入口。核验范围是实际请求执行的链接二进制及其登记输入。",
+      "requires": [
+        "runner/immutable-check",
+        "runner/judge-wire-protocol"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/275"
+      ]
+    },
+    {
       "id": "runner/open-input-domains",
       "title": "处理开放类型的输入与错误",
       "behavior": "按输入类型、结构和协议不变量处理未见过的合法组合。传播未知异常时保留原始类型和上下文。",

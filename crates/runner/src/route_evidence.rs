@@ -134,6 +134,8 @@ pub fn cargo_bin<'a>(rows: &[CargoBinRow<'a>], manifest: &str, source: Option<&s
 #[cfg(not(verus_keep_ghost))]
 use crate::{observation, verified_verifier as verifier};
 #[cfg(not(verus_keep_ghost))]
+pub(crate) mod linked;
+#[cfg(not(verus_keep_ghost))]
 use serde::Deserialize;
 #[cfg(not(verus_keep_ghost))]
 use std::{
