@@ -49,7 +49,7 @@ fn directory(path: &str) -> Result<(), String> {
     }
     Ok(())
 }
-/// Resolve the declared CI action's existing provider selection, never a host-wide upload fallback.
+/// Public upload lookup for consumers that do not need the selected profile.
 #[cfg(not(verus_keep_ghost))]
 pub fn native_artifacts(
     root: &Path,
@@ -60,7 +60,20 @@ pub fn native_artifacts(
     if source == "local" {
         return Ok(None);
     }
-    let c = declaration(cfg)?;
+    native_policy(root, cfg, &declaration(cfg)?, source, selection).map(|(_, artifacts)| artifacts)
+}
+/// Resolve the declared CI action's existing provider selection, never a host-wide upload fallback.
+#[cfg(not(verus_keep_ghost))]
+pub(super) fn native_policy(
+    root: &Path,
+    cfg: &Value,
+    c: &Canonical,
+    source: &str,
+    selection: &Selection,
+) -> Result<(String, Option<NativeArtifacts>), String> {
+    if source == "local" {
+        return Ok((c.profile.clone(), None));
+    }
     let action = c.inputs.ci.as_ref().ok_or("native input binding missing")?;
     let paths: Vec<_> = action
         .argv
@@ -104,11 +117,26 @@ pub fn native_artifacts(
     {
         return Err("native upload directory lacks declared artifact ownership".into());
     }
-    Ok(Some(NativeArtifacts {
-        config_path: path.into(),
-        config_sha256: sha256(&raw),
-        directory: dir.into(),
-    }))
+    let mut profile = c.profile.clone();
+    if provider["schema"] == "chrono-github-units/v2"
+        && *selection == Selection::All
+        && let Some(standalone) = provider.get("standalone_profile")
+    {
+        let path = standalone.as_str().ok_or("invalid standalone_profile")?;
+        relative_path(path)?;
+        if !path.starts_with(".chrono-harness/") || path.starts_with(".chrono-harness/state/") {
+            return Err("standalone profile must be a host policy".into());
+        }
+        profile = path.to_owned();
+    }
+    Ok((
+        profile,
+        Some(NativeArtifacts {
+            config_path: path.into(),
+            config_sha256: sha256(&raw),
+            directory: dir.into(),
+        }),
+    ))
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn retention_directory(req: &InputRequest) -> String {
@@ -345,12 +373,13 @@ pub fn validate_portable_binding_with_reader(
         serde_json::from_value(binding["result"].clone()).map_err(|e| e.to_string())?;
     let (_, _, cfg, _) = crate::facts_configs::load(root, &req.host_config)?;
     let c = declaration(&cfg)?;
-    if req.profile != c.profile
+    let (profile, artifacts) = native_policy(root, &cfg, &c, &req.source, &req.selection)?;
+    if req.profile != profile
         || req.initial_profile.as_ref().map(|p| p.path.as_str()) != c.initial_profile.as_deref()
     {
         return Err("portable preparation profile binding mismatch".into());
     }
-    if native_artifacts(root, &cfg, &req.source, &req.selection)? != req.native_artifacts {
+    if artifacts != req.native_artifacts {
         return Err("producer/upload contract mismatch".into());
     }
     if let Some(t) = transport {

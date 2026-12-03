@@ -279,8 +279,10 @@ impl InputRequest {
                 .map_err(|e| e.to_string())?,
         )?;
         let c = declaration(&cfg)?;
+        let (profile, artifacts) =
+            native_policy(&self.host_root, &cfg, &c, &self.source, &self.selection)?;
         policy::request_profiles(
-            &c.profile,
+            &profile,
             &self.profile,
             c.initial_profile.as_deref(),
             self.initial_profile.as_ref().map(|p| p.path.as_str()),
@@ -292,14 +294,7 @@ impl InputRequest {
             ) {
                 return Err("initial profile identity drift".into());
             }
-            let profile: crate::initial::Profile = decode(
-                &fs::read(no_symlink_parents(&self.host_root, &p.path)?)
-                    .map_err(|e| e.to_string())?,
-            )?;
-            profile.validate()?;
-            if !crate::verified_identifiers::equal_text(&profile.host_config, &self.host_config) {
-                return Err("initial profile host binding mismatch".into());
-            }
+            validate_bound_inventory(&self.host_root, &p.path, &self.host_config)?;
         }
         let dir = retention_directory(self);
         if !cfg["artifacts"]
@@ -312,9 +307,7 @@ impl InputRequest {
         {
             return Err("short retention directory lacks declared artifact ownership".into());
         }
-        if native_artifacts(&self.host_root, &cfg, &self.source, &self.selection)?
-            != self.native_artifacts
-        {
+        if artifacts != self.native_artifacts {
             return Err("check input producer/upload contract mismatch".into());
         }
         if let Selection::Unit { unit } = &self.selection {
@@ -903,13 +896,40 @@ pub fn validate_result(req: &InputRequest, p: &PreparedCheck) -> Result<(), Stri
     }
     Ok(())
 }
+/// An explicit inventory profile binds either its initial judge or its scoped
+/// file and project inventory to this host's registered fact source.
+#[cfg(not(verus_keep_ghost))]
+fn validate_bound_inventory(root: &Path, path: &str, host_config: &str) -> Result<(), String> {
+    let path = no_symlink_parents(root, path)?;
+    let value = crate::json(&fs::read(&path).map_err(|e| e.to_string())?)?;
+    if value["schema"] == units::PROFILE {
+        let profile = crate::scoped_config(value)?;
+        if profile.policy["units"]
+            .as_object()
+            .is_none_or(|units| units.is_empty())
+            || profile.policy["facts_config"] != host_config
+            || profile.policy["registration_config"] != host_config
+        {
+            return Err(
+                "scoped inventory requires nonempty units and matching host bindings".into(),
+            );
+        }
+    } else {
+        let profile: crate::initial::Profile =
+            serde_json::from_value(value).map_err(|e| e.to_string())?;
+        profile.validate()?;
+        if !crate::verified_identifiers::equal_text(&profile.host_config, host_config) {
+            return Err("initial profile host binding mismatch".into());
+        }
+    }
+    Ok(())
+}
 /// Existing scoped unit inventory remains explicit in its nonempty unit policy.
 /// Standalone inventory requires the separate initial judge/profile binding.
 #[cfg(not(verus_keep_ghost))]
 pub fn validate_initial_contract(root: &Path, req: &InputRequest) -> Result<(), String> {
     if req.initial_profile.is_some() {
-        req.profile_for(true)?;
-        return Ok(());
+        return validate_bound_inventory(root, req.profile_for(true)?, &req.host_config);
     }
     let profile = crate::load_config(&no_symlink_parents(root, &req.profile)?)?;
     if profile.schema != units::PROFILE
@@ -935,6 +955,7 @@ pub fn prepare(
     if !matches!(source, "local" | "ci") {
         return Err("CHRONO_CHECK_SOURCE must be local or ci".into());
     }
+    let (profile, native_artifacts) = native_policy(root, &cfg, &c, source, &selection)?;
     let mut req = InputRequest {
         schema: REQUEST.into(),
         host_root: root.into(),
@@ -947,8 +968,8 @@ pub fn prepare(
         .0,
         effective_config: effective,
         effective_config_sha256: sha256(&bytes),
-        profile: c.profile.clone(),
-        profile_sha256: file_identity(&no_symlink_parents(root, &c.profile)?)?.0,
+        profile_sha256: file_identity(&no_symlink_parents(root, &profile)?)?.0,
+        profile,
         initial_profile: c
             .initial_profile
             .as_ref()
@@ -959,7 +980,7 @@ pub fn prepare(
                 })
             })
             .transpose()?,
-        native_artifacts: native_artifacts(root, &cfg, source, &selection)?,
+        native_artifacts,
         selection,
         prepared: None,
     };
