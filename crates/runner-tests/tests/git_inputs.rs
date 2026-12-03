@@ -864,6 +864,95 @@ fn fixed_selector_data_does_not_require_the_retired_executable() {
     assert!(chrono_harness::facts::registry_identity(&inconsistent, SELECTOR).is_err());
 }
 
+#[test]
+fn unit_registry_uses_the_producing_platform_at_both_endpoints() {
+    if !git_fixture::isolated("unit_registry_uses_the_producing_platform_at_both_endpoints") {
+        return;
+    }
+    let mut h = Host::new(json!({"mode":"repository"}));
+    empty_registries(&mut h);
+    h.config["tools"][0]["program"] = json!(h.tool);
+    h.save();
+    fs::write(
+        h.root.join(SELECTOR),
+        serde_json::to_vec(&h.config).unwrap(),
+    )
+    .unwrap();
+    let base = commit(&h);
+    let source_path = ".chrono-harness/foreign.json";
+    let program = "/foreign/registered/git";
+    let digest = "a".repeat(64);
+    let mut selector = identity_selection(&h);
+    selector["platforms"]["foreign-native"] = json!({"program":program,
+        "configurations":[{"sha256":digest,"path":source_path}]});
+    select(&h, &selector);
+    let mut foreign = h.config.clone();
+    foreign["tools"][0]["program"] = json!(program);
+    foreign["environment"]["inputs"][0]["location"] = json!(program);
+    foreign["environment"]["inputs"][0]["sha256"] = json!(digest);
+    fs::write(
+        h.root.join(source_path),
+        serde_json::to_vec(&foreign).unwrap(),
+    )
+    .unwrap();
+    let candidate = commit(&h);
+    let selection = json!({"schema":"chrono-git-config-selection/v1",
+        "path":SELECTOR,"platform":"foreign-native","config_path":source_path,
+        "sha256":sha256(&fs::read(h.root.join(SELECTOR)).unwrap())});
+    let operation = json!({"op":"unit-registry-snapshot","endpoint":"candidate",
+        "source_selection":selection,"source_binding":{"program":program,"sha256":digest}});
+    let mut base_read = operation.clone();
+    base_read["endpoint"] = json!("base");
+    let mut bad_binding = operation.clone();
+    bad_binding["source_binding"]["sha256"] = json!("c".repeat(64));
+    let mut bad_selector = operation.clone();
+    bad_selector["source_selection"]["sha256"] = json!("b".repeat(64));
+    let mut frames = Vec::new();
+    for request in [
+        json!({"mode":"config","config":SELECTOR,"base":base,"candidate":candidate}),
+        operation,
+        base_read,
+        bad_binding,
+        bad_selector,
+    ] {
+        serde_json::to_writer(&mut frames, &request).unwrap();
+        frames.push(b'\n');
+    }
+    let mut output = Vec::new();
+    chrono_harness::git_facts_session::serve(&h.root, frames.as_slice(), &mut output).unwrap();
+    let replies: Vec<Result<Value, String>> = std::str::from_utf8(&output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let native = replies[1].as_ref().unwrap();
+    assert_eq!(native["effective_path"], source_path);
+    assert_eq!(native["values"][source_path], foreign);
+    assert_eq!(native["selection"]["platform"], "foreign-native");
+    let direct = replies[2].as_ref().unwrap();
+    assert_eq!(direct["effective_path"], SELECTOR);
+    assert_eq!(direct["selection"], Value::Null);
+    assert!(replies[3].is_err() && replies[4].is_err());
+    for (snap, valid) in [(native, true), (direct, true), (native, false)] {
+        let mut source = snap["selection"].clone();
+        if !valid {
+            source["platform"] = json!(platform());
+        }
+        let frame = json!({"operation":"registry-identity","entry":SELECTOR,
+            "documents":snap["values"],"source_selection":source})
+        .to_string()
+            + "\n";
+        let mut output = Vec::new();
+        chrono_harness::judge_evidence::serve(frame.as_bytes(), &mut output).unwrap();
+        let answer: Result<Value, String> = serde_json::from_slice(&output).unwrap();
+        if valid {
+            assert_eq!(answer.unwrap()["selection"], snap["selection"]);
+        } else {
+            assert!(answer.is_err());
+        }
+    }
+}
+
 #[cfg(test)]
 fn empty_registries(h: &mut Host) {
     let mut registries = serde_json::Map::new();
