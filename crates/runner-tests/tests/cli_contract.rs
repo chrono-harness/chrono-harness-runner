@@ -1637,11 +1637,69 @@ fn prepared_request_preserves_first_policy_failure_and_both_profiles() {
     });
     request.validate().unwrap();
     assert_eq!(request.profile_for(true).unwrap(), initial);
+    let mut scoped = json!({
+        "schema": "chrono-ci-check/v3",
+        "judge": {"program": "chrono-judge-ci", "args": [], "timeout_seconds": 10, "output_limit_bytes": 1024},
+        "report_path": ".chrono-harness/state/check.json",
+        "policy": {"units": {"setup": {"tests": ["test:setup"], "report_path": ".chrono-harness/state/setup.json"}},
+                   "facts_config": entry, "registration_config": entry}
+    });
+    request.initial_profile.as_mut().unwrap().sha256 = write(initial, &scoped);
+    request.validate().unwrap();
+    for field in ["facts_config", "registration_config", "units"] {
+        let original = scoped["policy"][field].take();
+        request.initial_profile.as_mut().unwrap().sha256 = write(initial, &scoped);
+        assert!(request.validate().is_err(), "unbound {field}");
+        scoped["policy"][field] = original;
+    }
     request.initial_profile.as_mut().unwrap().sha256.clear();
     assert_eq!(
         request.validate().unwrap_err(),
         "initial profile identity drift"
     );
+    // An explicitly bound v2 provider routes only its standalone job to the scoped recipe.
+    request.initial_profile.as_mut().unwrap().sha256 = write(initial, &scoped);
+    let provider = ".chrono-harness/github.json";
+    config["canonical_check"]["inputs"]["ci"] = json!({
+        "operation": "prepare.ci", "tool": "producer", "argv": ["check-inputs", "--config", provider]
+    });
+    let digest = write(entry, &config);
+    request.host_config_sha256 = digest.clone();
+    request.effective_config_sha256 = digest;
+    let upload = json!({"artifact_directory":".chrono-harness/state/setup/"});
+    let provider_config = json!({
+        "schema":"chrono-github-units/v2", "standalone_profile": initial,
+        "units":{"setup":upload}, "collection":upload
+    });
+    write(provider, &provider_config);
+    request.source = "ci".into();
+    for selection in [
+        Selection::All,
+        Selection::Unit {
+            unit: "setup".into(),
+        },
+        Selection::Collect,
+    ] {
+        request.selection = selection;
+        request.native_artifacts =
+            chrono_harness::prepared::native_artifacts(root, &config, "ci", &request.selection)
+                .unwrap();
+        let (selected, other) = if request.selection == Selection::All {
+            (initial, regular)
+        } else {
+            (regular, initial)
+        };
+        for (path, valid) in [(selected, true), (other, false)] {
+            request.profile = path.into();
+            request.profile_sha256 = chrono_harness::sha256(&fs::read(root.join(path)).unwrap());
+            assert_eq!(
+                request.validate().is_ok(),
+                valid,
+                "{:?} {path}",
+                request.selection
+            );
+        }
+    }
 }
 
 #[test]

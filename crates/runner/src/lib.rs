@@ -686,7 +686,12 @@ pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String>
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn load_config(path: &Path) -> Result<CheckConfig, String> {
-    let c: CheckConfig = decode(&fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)?;
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    scoped_config(json(&bytes)?)
+}
+#[cfg(not(verus_keep_ghost))]
+fn scoped_config(value: Value) -> Result<CheckConfig, String> {
+    let c: CheckConfig = serde_json::from_value(value).map_err(|e| e.to_string())?;
     if !matches!(
         c.schema.as_str(),
         "chrono-ci-check/v1" | "chrono-ci-check/v2" | "chrono-ci-check/v3"
