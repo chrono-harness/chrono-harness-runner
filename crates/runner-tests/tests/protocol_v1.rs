@@ -4342,3 +4342,58 @@ fn registry_finding_uses_the_selected_fixed_git_blob_and_its_recorded_bytes() {
         );
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn scoped_report_roundtrips_only_the_fields_proven_by_originals() {
+    use chrono_harness::full::{
+        compact_process, compact_scoped_report, expand_scoped_report, report_transport_bytes,
+    };
+    let response = value!({"status":"warn","outputs":{"impact":{"tests":["test:a"]},"costs":null}});
+    let stdout = serde_json::to_vec_pretty(&response).unwrap();
+    let process = compact_process(
+        &value!({"stdout_bytes":stdout,"stdout":std::str::from_utf8(&stdout).unwrap(),
+        "stdout_sha256":sha256(&stdout),"stderr_bytes":[],"stderr":"","stderr_sha256":sha256(b"")}),
+    )
+    .unwrap();
+    let original = value!({"request":{"observations":{"git_facts":{"a":1}}},"git_facts":{"a":1},
+        "judges":[{"id":"a","response":response,"process":process},{"id":"b","state":"blocked"}],
+        "costs":null,"impact":response["outputs"]["impact"],"tests":["independent"]});
+    assert_eq!(expand_scoped_report(original.clone()).unwrap(), original);
+    let mut encoded = original.clone();
+    compact_scoped_report(&mut encoded).unwrap();
+    assert!(encoded.get("impact").is_none() && encoded.get("git_facts").is_none());
+    assert!(encoded["judges"][0].get("response").is_none());
+    assert_eq!(encoded["judges"][0]["response_from_stdout"], "warn");
+    assert_eq!(encoded["tests"], original["tests"]);
+    assert_eq!(
+        report_transport_bytes(&encoded, 123).unwrap(),
+        123 + stdout.len() as u64
+    );
+    assert_eq!(expand_scoped_report(encoded.clone()).unwrap(), original);
+    for (pointer, value) in [
+        ("/judges/0/process/stdout_sha256", value!("00")),
+        ("/judges/0/process/stdout_zlib_hex", value!("00")),
+        ("/judges/0/response_from_stdout", value!("pass")),
+        ("/report_encoding", value!("unknown")),
+        ("/derived_fields", value!(["impact", "impact"])),
+    ] {
+        let mut corrupt = encoded.clone();
+        *corrupt.pointer_mut(pointer).unwrap() = value;
+        assert!(expand_scoped_report(corrupt).is_err(), "{pointer}");
+    }
+    let mut conflict = encoded;
+    conflict["judges"][0]["response"] = response;
+    assert!(expand_scoped_report(conflict).is_err());
+    let mut independent = original.clone();
+    independent["judges"][0]["response"]["status"] = value!("error");
+    independent["git_facts"] = value!({"a":2});
+    let expected = independent.clone();
+    compact_scoped_report(&mut independent).unwrap();
+    assert_eq!(independent["git_facts"], expected["git_facts"]);
+    assert_eq!(
+        independent["judges"][0]["response"],
+        expected["judges"][0]["response"]
+    );
+    assert_eq!(expand_scoped_report(independent).unwrap(), expected);
+}

@@ -159,7 +159,7 @@ pub(crate) fn recover(root: &Path, original: &prepared::Original) -> Result<Valu
                 .into(),
         );
     }
-    let report: Value = crate::json(&raw)?;
+    let report = crate::full::expand_scoped_report(crate::json(&raw)?)?;
     let publication: Publication = serde_json::from_value(report["publication"].clone())
         .map_err(|e| format!("original report publication obligation: {e}"))?;
     if !policy::report_publication(&publication.schema, publication.exit_code) {

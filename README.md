@@ -153,3 +153,10 @@ CI 的编译器输出由固定候选的 `git-facts-v1` 会话核验。候选 `tr
 `chrono-harness compiler-output-v1 select-cargo-bin MANIFEST [SOURCE]` 从 stdin 读取同一次成功 Cargo build 的 JSON 输出，按原文匹配 manifest 和可选 source。只有唯一的 `compiler-artifact`、恰为 `["bin"]` 且给出 executable 时，stdout 才返回该路径的原字节。输入解码失败、缺失或重复退出 5，唯一记录的 executable 缺失退出 1，参数或输出写入错误退出 2。已经读取到匹配项时仍先核对完整输入。调用方检查 Cargo 的实际退出，按自身用途判断执行权限。
 
 在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list runner` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+
+
+带执行单元的完整报告超过登记预算时，Runner 使用 `chrono-scoped-report/v1`。收集方先核对物理文件的摘要，
+并用登记的 `report-transport-bytes` 核对文件字节和各判官原始输出的总量。
+`judge-evidence-v1` 的 `expand-scoped-report` 操作接受 `report`，从保留的进程标准输出恢复判官响应，
+并按 `derived_fields` 恢复重复的汇总字段。随后用 `retained-judges` 验证原始请求和进程。
+已发布的内联报告也可以读入。归档、传输和恢复使用原始物理文件的摘要。

@@ -190,6 +190,50 @@ fn request_from_observations(
     req.impact = impacts.first().map(|v| (*v).clone()).unwrap_or(Value::Null);
     Ok(req)
 }
+/// Read one v2 stream without materializing JSON byte arrays for an entire process.
+#[cfg(not(verus_keep_ghost))]
+fn original_stream(value: &Value, field: &str) -> Result<Vec<u8>, String> {
+    if [
+        field.to_owned(),
+        format!("{field}_bytes"),
+        format!("{field}_hex"),
+    ]
+    .iter()
+    .any(|key| value.get(key).is_some())
+    {
+        return Err("retained process has conflicting stream aliases".into());
+    }
+    let packed_key = format!("{field}_zlib_hex");
+    let length_key = format!("{field}_length");
+    let digest_key = format!("{field}_sha256");
+    let packed = decode_hex(value[&packed_key].as_str().ok_or("process encoding")?)?;
+    let length = value[&length_key]
+        .as_u64()
+        .filter(|n| *n <= 64 * 1024 * 1024)
+        .ok_or("process original stream bound/length")? as usize;
+    // One extra byte detects a false length without unbounded inflation.
+    let mut bytes = vec![0; length + 1];
+    let mut state =
+        miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Zlib);
+    let result = miniz_oxide::inflate::stream::inflate(
+        &mut state,
+        &packed,
+        &mut bytes,
+        miniz_oxide::MZFlush::Finish,
+    );
+    if result.status != Ok(miniz_oxide::MZStatus::StreamEnd)
+        || result.bytes_consumed != packed.len()
+        || result.bytes_written != length
+    {
+        return Err("process compressed stream/length differs".into());
+    }
+    bytes.truncate(length);
+    if value[&digest_key] != sha256(&bytes) {
+        return Err("process original stream digest differs".into());
+    }
+    Ok(bytes)
+}
+
 /// Lossless process encoding shared by Git evidence and scoped DAG records.
 /// Legacy inline records remain readable without rewriting their originals.
 #[cfg(not(verus_keep_ghost))]
@@ -218,32 +262,7 @@ pub fn expand_process(value: &Value) -> Result<Value, String> {
             if value.get(&key).is_some() {
                 return Err("retained process has conflicting encodings".into());
             }
-            let packed = decode_hex(value[&packed_key].as_str().ok_or("process encoding")?)?;
-            let length = value[&length_key]
-                .as_u64()
-                .filter(|n| *n <= 64 * 1024 * 1024)
-                .ok_or("process original stream bound/length")? as usize;
-            // One extra byte detects a false length without unbounded inflation.
-            let mut bytes = vec![0; length + 1];
-            let mut state = miniz_oxide::inflate::stream::InflateState::new_boxed(
-                miniz_oxide::DataFormat::Zlib,
-            );
-            let result = miniz_oxide::inflate::stream::inflate(
-                &mut state,
-                &packed,
-                &mut bytes,
-                miniz_oxide::MZFlush::Finish,
-            );
-            if result.status != Ok(miniz_oxide::MZStatus::StreamEnd)
-                || result.bytes_consumed != packed.len()
-                || result.bytes_written != length
-            {
-                return Err("process compressed stream/length differs".into());
-            }
-            bytes.truncate(length);
-            if value[&digest_key] != sha256(&bytes) {
-                return Err("process original stream digest differs".into());
-            }
+            let bytes = original_stream(&value, field)?;
             value.as_object_mut().unwrap().remove(&packed_key);
             value.as_object_mut().unwrap().remove(&length_key);
             bytes
@@ -273,6 +292,111 @@ pub fn expand_record(record: &Value) -> Result<Value, String> {
     }
     Ok(record)
 }
+#[cfg(not(verus_keep_ghost))]
+const SUMMARIES: [&str; 5] = ["tools", "effective_inputs", "impact", "tests", "costs"];
+
+#[cfg(not(verus_keep_ghost))]
+fn summary_source<'a>(report: &'a Value, key: &str) -> Option<&'a Value> {
+    let mut outputs = report["judges"]
+        .as_array()?
+        .iter()
+        .filter_map(|row| row["response"]["outputs"].get(key));
+    let first = outputs.next()?;
+    (!first.is_null() && outputs.all(|value| value == first)).then_some(first)
+}
+
+/// Scoped publication retains one authoritative copy whenever the physical process
+/// bytes and the materialized JSON agree. Independent or unavailable evidence stays inline.
+#[cfg(not(verus_keep_ghost))]
+pub fn compact_scoped_report(report: &mut Value) -> Result<(), String> {
+    let mut derived = Vec::new();
+    for key in SUMMARIES {
+        if summary_source(report, key).is_some_and(|source| report.get(key) == Some(source)) {
+            derived.push(key);
+        }
+    }
+    if report["request"]["observations"]
+        .get("git_facts")
+        .is_some_and(|source| report.get("git_facts") == Some(source))
+    {
+        derived.push("git_facts");
+    }
+    for key in &derived {
+        report.as_object_mut().ok_or("report object")?.remove(*key);
+    }
+    for row in report["judges"].as_array_mut().ok_or("report judges")? {
+        if let Some(status) = row["response"]["status"].as_str().map(str::to_owned)
+            && row["process"]["encoding"] == "chrono-retained-process/v2"
+        {
+            let bytes = original_stream(&row["process"], "stdout")?;
+            if json(&bytes).ok().as_ref() == row.get("response") {
+                row.as_object_mut()
+                    .ok_or("judge record")?
+                    .remove("response");
+                row["response_from_stdout"] = Value::String(status);
+            }
+        }
+    }
+    report["report_encoding"] = value!("chrono-scoped-report/v1");
+    report["derived_fields"] = value!(derived);
+    Ok(())
+}
+
+/// Restore the original logical report, keeping its retained process encoding.
+/// No reported identity or success state is manufactured by this projection.
+#[cfg(not(verus_keep_ghost))]
+pub fn expand_scoped_report(mut report: Value) -> Result<Value, String> {
+    match report.get("report_encoding").and_then(Value::as_str) {
+        None if report.get("report_encoding").is_none() => return Ok(report),
+        Some("chrono-scoped-report/v1") => {}
+        _ => return Err("unsupported scoped report encoding".into()),
+    }
+    for row in report["judges"].as_array_mut().ok_or("report judges")? {
+        if let Some(marker) = row
+            .as_object_mut()
+            .ok_or("judge record")?
+            .remove("response_from_stdout")
+        {
+            if !marker.is_string()
+                || row.get("response").is_some()
+                || row["process"]["encoding"] != "chrono-retained-process/v2"
+            {
+                return Err("conflicting scoped judge response source".into());
+            }
+            let response = json(&original_stream(&row["process"], "stdout")?)?;
+            if marker != response["status"] {
+                return Err("scoped judge response status differs from stdout".into());
+            }
+            row["response"] = response;
+        }
+    }
+    let derived: Vec<String> = serde_json::from_value(
+        report
+            .as_object_mut()
+            .ok_or("report object")?
+            .remove("derived_fields")
+            .ok_or("missing scoped report field sources")?,
+    )
+    .map_err(|e| e.to_string())?;
+    for key in derived {
+        if report.get(&key).is_some() {
+            return Err("conflicting scoped report field sources".into());
+        }
+        let source = if key == "git_facts" {
+            report["request"]["observations"].get(&key)
+        } else if SUMMARIES.contains(&key.as_str()) {
+            summary_source(&report, &key)
+        } else {
+            None
+        };
+        report[&key] = source
+            .ok_or("missing or conflicting scoped report source")?
+            .clone();
+    }
+    report.as_object_mut().unwrap().remove("report_encoding");
+    Ok(report)
+}
+
 /// Current compressed reports charge metadata plus their original judge streams.
 /// Historical inline/v1 reports retain their existing serialized-byte contract.
 /// This preflight never replaces subsequent original-byte/digest validation.
@@ -1732,14 +1856,26 @@ pub fn check_prepared(
     );
     let mut handoff_error = publication.failure().map(str::to_owned);
     report["publication"] = serde_json::to_value(publication).map_err(|e| e.to_string())?;
-    let text = serde_json::to_string(&report).map_err(|e| e.to_string())? + "\n";
-    if scope.is_some()
-        && report_transport_bytes(&report, text.len() as u64)?
-            > req.observations["execution_units"]["collection_limits"]["report_bytes"]
-                .as_u64()
-                .ok_or("full report bound")?
-    {
-        return Err("full execution evidence exceeds registered report bound".into());
+    let serialize = |report: &Value| {
+        serde_json::to_string(report)
+            .map(|mut text| {
+                text.push('\n');
+                text
+            })
+            .map_err(|e| e.to_string())
+    };
+    let mut text = serialize(&report)?;
+    if scope.is_some() {
+        let bound = req.observations["execution_units"]["collection_limits"]["report_bytes"]
+            .as_u64()
+            .ok_or("full report bound")?;
+        if report_transport_bytes(&report, text.len() as u64)? > bound {
+            compact_scoped_report(&mut report)?;
+            text = serialize(&report)?;
+            if report_transport_bytes(&report, text.len() as u64)? > bound {
+                return Err("full execution evidence exceeds registered report bound".into());
+            }
+        }
     }
     // This exact destination was admitted before execution. Observe current
     // path failures only after retaining the completed result below.
