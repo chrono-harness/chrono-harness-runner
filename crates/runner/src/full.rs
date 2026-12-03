@@ -257,6 +257,114 @@ fn original_stream(value: &Value, field: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Original compressed Git stdout from the sealed scoped request. A new process
+/// always keeps its own execution receipt, including its independently observed digest.
+#[derive(Default)]
+#[cfg(not(verus_keep_ghost))]
+pub struct RequestGitStdout(BTreeMap<String, (usize, u64, String)>);
+
+#[cfg(not(verus_keep_ghost))]
+impl RequestGitStdout {
+    pub fn new(facts: &Value) -> Self {
+        let mut streams = BTreeMap::new();
+        for (index, process) in facts["processes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if process["encoding"] == "chrono-retained-process/v2"
+                && let Some(length) = process["stdout_length"].as_u64().filter(|size| *size > 0)
+                && let (Some(digest), Some(packed)) = (
+                    process["stdout_sha256"].as_str(),
+                    process["stdout_zlib_hex"].as_str(),
+                )
+            {
+                streams
+                    .entry(digest.to_owned())
+                    .or_insert_with(|| (index, length, packed.to_owned()));
+            }
+        }
+        Self(streams)
+    }
+    pub fn share(&self, process: &mut Value) {
+        if let Some((index, length, packed)) = process["stdout_sha256"]
+            .as_str()
+            .and_then(|digest| self.0.get(digest))
+            && process["stdout_length"].as_u64() == Some(*length)
+            && process["stdout_zlib_hex"].as_str() == Some(packed)
+        {
+            process.as_object_mut().unwrap().remove("stdout_zlib_hex");
+            process["stdout_from_request"] = value!(index);
+            process["encoding"] = value!(crate::full::REQUEST_GIT_PROCESS);
+        }
+    }
+}
+#[cfg(not(verus_keep_ghost))]
+pub const REQUEST_GIT_PROCESS: &str = "chrono-request-git-process/v1";
+
+/// Restore only the referenced stdout. The new Git invocation keeps its own argv,
+/// environment, stderr, execution outcome and stdout digest.
+#[cfg(not(verus_keep_ghost))]
+pub fn resolve_git_process(mut process: Value, facts: &Value) -> Result<Value, String> {
+    let source = process
+        .as_object_mut()
+        .and_then(|object| object.remove("stdout_from_request"));
+    if process["encoding"] != REQUEST_GIT_PROCESS {
+        return if source.is_none() {
+            Ok(process)
+        } else {
+            Err("unexpected Git stdout source".into())
+        };
+    }
+    let index = source
+        .and_then(|source| source.as_u64())
+        .and_then(|index| usize::try_from(index).ok())
+        .ok_or("missing request Git stdout source")?;
+    let original = facts["processes"]
+        .get(index)
+        .ok_or("unknown request Git stdout source")?;
+    if process.get("stdout_zlib_hex").is_some()
+        || original["encoding"] != "chrono-retained-process/v2"
+        || original.get("stdout_from_request").is_some()
+        || original["stdout_sha256"] != process["stdout_sha256"]
+        || original["stdout_length"] != process["stdout_length"]
+        || ["stdout", "stdout_bytes", "stdout_hex"]
+            .iter()
+            .any(|key| process.get(*key).is_some())
+    {
+        return Err("conflicting request Git stdout source".into());
+    }
+    // Verify the bound bytes before admitting a reference, including strict
+    // digest, length, stream end and compressed-input consumption.
+    original_stream(original, "stdout")?;
+    process["stdout_zlib_hex"] = original["stdout_zlib_hex"].clone();
+    process["encoding"] = value!("chrono-retained-process/v2");
+    Ok(process)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn validate_git_stream_sources(
+    req: &Request,
+    response: &Response,
+) -> Result<(), String> {
+    if let Some(processes) = response
+        .outputs
+        .get("git_facts")
+        .and_then(|facts| facts["processes"].as_array())
+    {
+        for process in processes.iter().filter(|p| {
+            p.get("stdout_from_request").is_some() || p["encoding"] == REQUEST_GIT_PROCESS
+        }) {
+            if req.observations["git_process_encoding"] != REQUEST_GIT_PROCESS {
+                return Err("Git process refers outside the admitted request".into());
+            }
+            resolve_git_process(process.clone(), &req.observations["git_facts"])?;
+        }
+    }
+    Ok(())
+}
+
 /// Lossless process encoding shared by Git evidence and scoped DAG records.
 /// Legacy inline records remain readable without rewriting their originals.
 #[cfg(not(verus_keep_ghost))]
@@ -1481,7 +1589,7 @@ pub(crate) fn prepare_request_with_snapshot(
     if cfg["schema_version"] == 4 {
         environment["omitted_credentials"] = value!(credentials);
     }
-    let req = Request {
+    let mut req = Request {
         scope: scope.clone(),
         observations: value!({"process_encoding":"chrono-retained-process/v2","git_facts":reader.observation(),"entry":entry,"preparation":preparation,"run":run,"report_path":report_path,"environment":environment,"retained":retained,
             "execution_units":cfg.get("execution_units"),"registry_bindings":{"base":{"entry_path":base_identity.entry_path,"effective_path":base_identity.effective_path,"selection":base_identity.selection},"candidate":{"entry_path":candidate_identity.entry_path,"effective_path":candidate_identity.effective_path,"selection":candidate_identity.selection}}}),
@@ -1515,6 +1623,9 @@ pub(crate) fn prepare_request_with_snapshot(
         checkout,
         runner: runner.clone(),
     };
+    if scope.is_some() {
+        req.observations["git_process_encoding"] = value!(REQUEST_GIT_PROCESS);
+    }
     Ok((req, bindings, reader, cfg.clone()))
 }
 #[allow(clippy::too_many_arguments)]
@@ -1920,8 +2031,17 @@ pub fn check_prepared(
         if report_transport_bytes(&report, text.len() as u64)? > bound {
             compact_scoped_report(&mut report)?;
             text = serialize(&report)?;
-            if report_transport_bytes(&report, text.len() as u64)? > bound {
-                return Err("full execution evidence exceeds registered report bound".into());
+            let metadata = text.len() as u64;
+            let total = report_transport_bytes(&report, metadata)?;
+            if total > bound {
+                let streams: Vec<_> = report["judges"].as_array().ok_or("report judges")?.iter()
+                    .filter(|row| row["process"]["encoding"] == "chrono-retained-process/v2")
+                    .map(|row| value!({"judge":row["id"],"stdout":row["process"]["stdout_length"],"stderr":row["process"]["stderr_length"]}))
+                    .collect();
+                return Err(format!(
+                    "full execution evidence exceeds registered report bound: bytes={total} bound={bound} metadata={metadata} judge_streams={}",
+                    value!(streams)
+                ));
             }
         }
     }

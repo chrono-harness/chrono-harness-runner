@@ -4485,3 +4485,58 @@ fn scoped_report_roundtrips_only_the_fields_proven_by_originals() {
     );
     assert_eq!(expand_scoped_report(independent).unwrap(), expected);
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn scoped_git_stdout_uses_exact_request_bytes_and_preserves_each_execution() {
+    use chrono_harness::full::{
+        RequestGitStdout, compact_process, expand_process, resolve_git_process,
+    };
+    let bytes = b"fixed tree output";
+    let first = compact_process(&value!({"argv":["git","ls-tree","A"],"child_pid":10,
+        "stdout":"fixed tree output","stdout_bytes":bytes,"stdout_sha256":sha256(bytes),
+        "stderr":"","stderr_bytes":[],"stderr_sha256":sha256(b"")}))
+    .unwrap();
+    let mut second = first.clone();
+    second["argv"] = value!(["git", "ls-tree", "B"]);
+    second["child_pid"] = value!(24);
+    let facts = value!({"processes":[first]});
+    let prior = RequestGitStdout::new(&facts);
+    let mut encoded = second.clone();
+    prior.share(&mut encoded);
+    assert!(encoded.get("stdout_zlib_hex").is_none());
+    assert_eq!(encoded["stdout_from_request"], 0);
+    let restored = resolve_git_process(encoded.clone(), &facts).unwrap();
+    assert_eq!(restored, second);
+    assert_eq!(
+        expand_process(&restored).unwrap()["stdout_bytes"],
+        value!(bytes)
+    );
+    for (field, wrong) in [
+        ("stdout_sha256", value!(sha256(b"replacement"))),
+        ("stdout_length", value!(0)),
+        ("stdout_zlib_hex", value!("00")),
+        ("stdout_bytes", value!([])),
+        ("stdout_from_request", value!(1)),
+    ] {
+        let mut changed = encoded.clone();
+        changed[field] = wrong;
+        assert!(resolve_git_process(changed, &facts).is_err(), "{field}");
+    }
+    for field in ["stdout_sha256", "stdout_zlib_hex", "encoding"] {
+        let mut changed = facts.clone();
+        changed["processes"][0][field] = value!("00");
+        assert!(
+            resolve_git_process(encoded.clone(), &changed).is_err(),
+            "{field}"
+        );
+    }
+    let mut different = second.clone();
+    different["stdout_zlib_hex"] = value!("changed packed bytes");
+    let original = different.clone();
+    prior.share(&mut different);
+    assert_eq!(different, original);
+    let mut standalone = second.clone();
+    RequestGitStdout::default().share(&mut standalone);
+    assert_eq!(standalone, second);
+}

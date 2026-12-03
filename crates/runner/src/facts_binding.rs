@@ -85,6 +85,8 @@ pub fn ordered_acquired_blobs(paths: &[String], bytes: &BTreeMap<String, Vec<u8>
 }
 
 #[cfg(not(verus_keep_ghost))]
+use crate::full::RequestGitStdout;
+#[cfg(not(verus_keep_ghost))]
 use crate::{
     CommandSpec, ProcessResult, facts, no_symlink_parents, resolve_program, run_process_observed,
     sha256, verified_git_binding, wire,
@@ -106,6 +108,7 @@ pub const OBSERVATION_SCHEMA: &str = "chrono-git-facts/v2";
 pub struct Reader {
     bound: Option<Bound>,
     processes: RefCell<Vec<ProcessResult>>,
+    request_stdout: RequestGitStdout,
     // Exact immutable endpoint/path -> range of an original successful process. The root,
     // tool and environment belong to this Reader's binding, never a global cache.
     blobs: RefCell<BTreeMap<(String, String), BlobReceipt>>,
@@ -521,6 +524,7 @@ impl Reader {
         Self {
             bound: None,
             processes: RefCell::new(vec![]),
+            request_stdout: RequestGitStdout::default(),
             blobs: RefCell::new(BTreeMap::new()),
             trees: RefCell::new(BTreeMap::new()),
             verified_oids: RefCell::new(BTreeSet::new()),
@@ -553,13 +557,16 @@ impl Reader {
         candidate: &str,
         observations: &Value,
     ) -> Result<Self, String> {
-        let reader = Self::open(
+        let mut reader = Self::open(
             root,
             config,
             Some(&observations["environment"]),
             Some(&observations["git_facts"]),
             None,
         )?;
+        if observations["git_process_encoding"] == crate::full::REQUEST_GIT_PROCESS {
+            reader.request_stdout = RequestGitStdout::new(&observations["git_facts"]);
+        }
         reader.verify_config(root, candidate)?;
         Ok(reader)
     }
@@ -699,6 +706,7 @@ impl Reader {
                     selection,
                 }),
                 processes: RefCell::new(vec![]),
+                request_stdout: RequestGitStdout::default(),
                 blobs: RefCell::new(BTreeMap::new()),
                 trees: RefCell::new(BTreeMap::new()),
                 verified_oids: RefCell::new(BTreeSet::new()),
@@ -759,8 +767,10 @@ impl Reader {
                     .borrow()
                     .iter()
                     .map(|process| {
-                        crate::full::compact_process(&value!(process))
-                            .expect("process engine preserves original stream identities")
+                        let mut receipt = crate::full::compact_process(&value!(process))
+                            .expect("process engine preserves original stream identities");
+                        self.request_stdout.share(&mut receipt);
+                        receipt
                     })
                     .collect();
                 let mut observed = value!({"schema":OBSERVATION_SCHEMA,"config_path":b.config_path,
