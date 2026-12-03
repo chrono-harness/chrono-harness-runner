@@ -155,6 +155,20 @@ fn judge_request_from_observations(
     req.seal()?;
     Ok(req)
 }
+/// A full unit's registered test membership can be expanded by the registration
+/// judge. Direct hosts use the original profile when no producer declares it.
+#[cfg(not(verus_keep_ghost))]
+fn agreed_execution_units<'a>(
+    mut admitted: impl Iterator<Item = &'a Value>,
+) -> Result<Option<&'a Value>, String> {
+    let Some(first) = admitted.next() else {
+        return Ok(None);
+    };
+    if !first.is_object() || admitted.any(|other| other != first) {
+        return Err("invalid or conflicting execution_units outputs".into());
+    }
+    Ok(Some(first))
+}
 #[cfg(not(verus_keep_ghost))]
 fn request_from_observations(
     template: &Request,
@@ -178,6 +192,15 @@ fn request_from_observations(
             Ok(response)
         })
         .collect::<Result<_, String>>()?;
+    if req.scope.is_some() {
+        let projections = req
+            .prior_results
+            .iter()
+            .filter_map(|r| r.outputs.get("execution_units"));
+        if let Some(units) = agreed_execution_units(projections)? {
+            req.observations["execution_units"] = units.clone();
+        }
+    }
     req.observations["judges"] = Value::Array(observations.to_vec());
     let impacts: Vec<_> = req
         .prior_results
@@ -1742,7 +1765,14 @@ pub fn check_prepared(
             })
             .map(|selected| selected.keys().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
-        let all_tests: BTreeSet<String> = req.observations["execution_units"]["units"]
+        let projections = judges
+            .iter()
+            .map(|judge| &judge["response"])
+            .filter(|response| response["status"] == "pass" || response["status"] == "warn")
+            .filter_map(|response| response["outputs"].get("execution_units"));
+        let execution_units =
+            agreed_execution_units(projections)?.unwrap_or(&req.observations["execution_units"]);
+        let all_tests: BTreeSet<String> = execution_units["units"]
             .as_object()
             .into_iter()
             .flat_map(|units| units.values())
@@ -1756,7 +1786,7 @@ pub fn check_prepared(
             .map(str::to_owned)
             .collect();
         let units: BTreeMap<String, crate::units::Unit> =
-            serde_json::from_value(req.observations["execution_units"]["units"].clone())
+            serde_json::from_value(execution_units["units"].clone())
                 .map_err(|e| format!("invalid execution units: {e}"))?;
         let required_units = crate::units::required(&units, &global_set);
         report["execution_scope"] = value!(scope);

@@ -1642,6 +1642,61 @@ fn dag_blocks_dependents_and_continues_independent_branch() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn scoped_requests_seal_admitted_unit_assignments() {
+    let mut request = fixture_request(std::path::Path::new("/host"));
+    request.scope = Some(chrono_harness::units::Scope::Unit {
+        unit: "book".into(),
+    });
+    let direct = value!({"units":{"book":{"tests":["publisher"],"report_path":"book.json"}}});
+    let derived =
+        value!({"units":{"book":{"tests":["publisher","rotor"],"report_path":"book.json"}}});
+    request.observations = value!({"execution_units": direct});
+    let mut binding = wire::Binding {
+        id: "routes".into(),
+        executable: "routes".into(),
+        version: "fixture".into(),
+        sha256: None,
+        argv: vec![],
+        selector: "every-delta".into(),
+        after: vec![],
+        modes: vec!["evaluate".into()],
+    };
+    let record = |id: &str, units: &serde_json::Value| {
+        let mut response = request.response(wire::Status::Pass);
+        response.judge_id = id.into();
+        response
+            .outputs
+            .insert("execution_units".into(), units.clone());
+        value!({"id":id,"response":response})
+    };
+    let original = chrono_harness::full::judge_request(&request, &binding, &[]).unwrap();
+    assert_eq!(original.observations["execution_units"], direct);
+    binding.after.push("registration".into());
+    let admitted = record("registration", &derived);
+    let resolved =
+        chrono_harness::full::judge_request(&request, &binding, std::slice::from_ref(&admitted))
+            .unwrap();
+    assert_eq!(resolved.observations["execution_units"], derived);
+    assert_eq!(
+        resolved.request_id,
+        chrono_harness::full::judge_request(&request, &binding, std::slice::from_ref(&admitted))
+            .unwrap()
+            .request_id
+    );
+    binding.after.push("second".into());
+    assert!(
+        chrono_harness::full::judge_request(
+            &request,
+            &binding,
+            &[admitted, record("second", &direct)]
+        )
+        .unwrap_err()
+        .contains("conflicting execution_units")
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn execution_self_diagnostic_preserves_conflicting_predecessor_failure() {
     let (_dir, request, binding) = fixture(value!({"kind":"distinct-impacts"}));
     let plan: Vec<_> = [("a", vec![]), ("b", vec![]), ("c", vec!["a", "b"])]
