@@ -1396,6 +1396,10 @@ fn snapshot_export_batches_literal_blobs_and_preserves_original_bytes() {
     // Already observed paths share their original receipt with the export.
     let first = originals.keys().next().unwrap();
     reader.blob(&h.root, &oid, first).unwrap();
+    // The checkout is merely a candidate source. Missing and changed bytes
+    // must still be fetched from the fixed Git revision.
+    fs::write(h.root.join("objects/01 café\t:key"), b"changed").unwrap();
+    fs::remove_file(h.root.join("objects/02 café\t:key")).unwrap();
     let before = processes(&reader);
     let dest = tempfile::tempdir().unwrap();
     reader
@@ -1425,6 +1429,15 @@ fn snapshot_export_batches_literal_blobs_and_preserves_original_bytes() {
         "small immutable blobs must not launch one Git process per file: {acquired}"
     );
     let observed = expanded_observation(&reader);
+    let fetched: Vec<_> = observed["processes"].as_array().unwrap()[before..]
+        .iter()
+        .filter(|process| process["argv"].as_array().unwrap().last() == Some(&json!("--batch")))
+        .map(|process| process["stdout_bytes"].as_array().unwrap().len())
+        .collect();
+    assert!(
+        !fetched.is_empty() && fetched.iter().sum::<usize>() < 500,
+        "the snapshot fetched unchanged checkout bodies: {fetched:?}"
+    );
     for process in observed["processes"].as_array().unwrap() {
         let process: chrono_harness::ProcessResult =
             serde_json::from_value(process.clone()).unwrap();
@@ -1462,6 +1475,9 @@ fn snapshot_export_retains_failed_batch_and_reacquires_on_retry() {
     let reader = h.open().unwrap();
     reader.verify_oid(&h.root, &oid).unwrap();
     let tree = reader.tree(&h.root, &oid).unwrap();
+    for path in originals.keys() {
+        fs::remove_file(h.root.join(path)).unwrap();
+    }
     let dest = tempfile::tempdir().unwrap();
     let error = reader
         .export_limited(&h.root, &oid, &tree, dest.path(), u64::MAX)
