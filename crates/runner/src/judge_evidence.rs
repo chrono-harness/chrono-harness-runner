@@ -127,6 +127,9 @@ enum Operation {
     CheckProcess {
         process: Box<crate::ProcessResult>,
     },
+    ExpandScopedReport {
+        report: Value,
+    },
     ReportTransportBytes {
         report: Value,
         metadata_bytes: u64,
@@ -233,6 +236,7 @@ impl Operation {
                 crate::observation::process_success(&process)?;
                 Ok(Value::Null)
             }
+            Operation::ExpandScopedReport { report } => crate::full::expand_scoped_report(report),
             Operation::ReportTransportBytes {
                 report,
                 metadata_bytes,

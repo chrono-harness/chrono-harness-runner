@@ -74,6 +74,7 @@ struct Judge {
     transport_failure: Option<String>,
     blocked_by: Option<Vec<String>>,
     response: Option<Response>,
+    response_from_stdout: Option<String>,
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -207,8 +208,11 @@ pub(crate) fn completed(code: u8, text: &str) -> Result<String, String> {
                 cause.push_str(&format!(" [+{} blockers in original]", ids.len() - 3));
             }
             row(&["blocked", &judge.id, &cause]);
-        } else if let Some(status @ ("warn" | "fail" | "error")) =
-            judge.response.as_ref().and_then(|r| r.status.as_deref())
+        } else if let Some(status @ ("warn" | "fail" | "error")) = judge
+            .response
+            .as_ref()
+            .and_then(|r| r.status.as_deref())
+            .or(judge.response_from_stdout.as_deref())
         {
             row(&["judge", &judge.id, status]);
         }
