@@ -1040,6 +1040,7 @@ impl Reader {
         (selected.path == entry).then_some(crate::facts_configs::RegistryTarget {
             path: &selected.registry_path,
             sha256: bound.binding["sha256"].as_str(),
+            platform: None,
         })
     }
     pub fn git(&self, root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {

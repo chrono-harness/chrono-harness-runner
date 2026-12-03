@@ -159,6 +159,7 @@ enum Operation {
     RegistryIdentity {
         entry: String,
         documents: BTreeMap<String, Value>,
+        source_selection: Option<Value>,
     },
     ReportPaths {
         profile: Value,
@@ -288,9 +289,15 @@ impl Operation {
                     .map_err(|error| error.to_string())?;
                 Ok(json!(path.to_str().ok_or("non UTF-8 executable")?))
             }
-            Operation::RegistryIdentity { entry, documents } => {
-                Ok(json!(crate::facts::registry_identity(&documents, &entry)?))
-            }
+            Operation::RegistryIdentity {
+                entry,
+                documents,
+                source_selection,
+            } => Ok(json!(crate::facts_configs::identity_for_selection(
+                &documents,
+                &entry,
+                source_selection.as_ref()
+            )?)),
             Operation::ReportPaths { profile, evidence } => {
                 crate::units::report_paths(&profile, evidence.as_deref())?;
                 Ok(Value::Null)

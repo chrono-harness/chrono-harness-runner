@@ -154,6 +154,11 @@ enum Operation {
     RegistrySnapshot {
         endpoint: Endpoint,
     },
+    UnitRegistrySnapshot {
+        endpoint: Endpoint,
+        source_selection: Value,
+        source_binding: Value,
+    },
     CheckedOutSnapshot {
         endpoint: Endpoint,
     },
@@ -370,6 +375,9 @@ impl Session {
     fn registry_at(&self, commit: &str, config: &str) -> Result<Value, String> {
         crate::relative_path(config)?;
         let snap = self.reader.registry_snapshot(&self.root, commit, config)?;
+        Self::snapshot_response(snap)
+    }
+    fn snapshot_response(snap: facts::RegistrySnapshot) -> Result<Value, String> {
         let mut response = Self::snapshot_documents(snap.bytes, snap.values)?;
         response["effective_path"] = json!(snap.effective_path);
         response["selection"] = json!(snap.selection);
@@ -477,6 +485,39 @@ impl Session {
                 )?))
             }
             Operation::RegistrySnapshot { endpoint } => self.snapshot(endpoint, false),
+            Operation::UnitRegistrySnapshot {
+                endpoint,
+                source_selection,
+                source_binding,
+            } => {
+                if self.config.is_empty() || !self.reader.is_bound() {
+                    return Err("unit registry requires a bound Git facts reader".into());
+                }
+                let bytes = self
+                    .reader
+                    .blob(&self.root, &self.candidate, &self.config)?;
+                let target = crate::facts_configs::unit_target(
+                    &self.config,
+                    &bytes,
+                    &source_selection,
+                    &source_binding,
+                )?;
+                if matches!(endpoint, Endpoint::Base) {
+                    crate::facts_configs::resolve_target(
+                        &self.config,
+                        bytes,
+                        Some(target),
+                        |path| self.reader.blob(&self.root, &self.candidate, path),
+                    )?;
+                }
+                let snap = self.reader.registry_snapshot_for(
+                    &self.root,
+                    self.commit(endpoint)?,
+                    &self.config,
+                    Some(target),
+                )?;
+                Self::snapshot_response(snap)
+            }
             Operation::CheckedOutSnapshot { endpoint } => self.snapshot(endpoint, true),
             Operation::CheckoutExcluding { artifacts } => {
                 let paths: Vec<_> = artifacts.iter().map(String::as_str).collect();

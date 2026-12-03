@@ -69,6 +69,7 @@ pub(crate) struct Selection {
 pub(crate) struct RegistryTarget<'a> {
     pub path: &'a str,
     pub sha256: Option<&'a str>,
+    pub platform: Option<&'a str>,
 }
 
 /// The identity of the configuration used by a fixed endpoint.  `entry_path`
@@ -149,9 +150,12 @@ pub(crate) fn resolve_target(
             host_path(target, Some(path))?;
         }
     }
-    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let native_platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let platform = target
+        .and_then(|target| target.platform)
+        .unwrap_or(&native_platform);
     let host = platforms
-        .get(&platform)
+        .get(platform)
         .ok_or_else(|| format!("Git config selector has no registered platform {platform}"))?;
     let mut identity = None;
     let mut registry_path = None;
@@ -232,9 +236,21 @@ pub fn identity(
     values: &std::collections::BTreeMap<String, Value>,
     path: &str,
 ) -> Result<Identity, String> {
+    identity_for_selection(values, path, None)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn identity_for_selection(
+    values: &std::collections::BTreeMap<String, Value>,
+    path: &str,
+    source: Option<&Value>,
+) -> Result<Identity, String> {
     let entry = values.get(path).ok_or("missing configuration entry")?;
     let schema = config_schema(entry);
     if !schema.admit_selector()? {
+        if source.is_some() {
+            return Err("direct registry has no platform selection".into());
+        }
         return Ok(Identity {
             entry_path: path.into(),
             effective_path: path.into(),
@@ -243,7 +259,13 @@ pub fn identity(
     }
     // A captured value map contains exactly one effective policy. Reconstruct
     // its declared identity from that data, without consulting today's Git.
-    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let local = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let platform = match source {
+        Some(selection) => selection["platform"]
+            .as_str()
+            .ok_or("source registry platform missing")?,
+        None => &local,
+    };
     let target = if schema.has_identity() {
         let host = &entry["platforms"][&platform];
         let targets = identity_targets(host, schema.has_registry_path())?;
@@ -253,9 +275,14 @@ pub fn identity(
                 &CapturedRegistry(values),
             )?,
             sha256: None,
+            platform: Some(platform),
         })
     } else {
-        None
+        source.map(|_| RegistryTarget {
+            path,
+            sha256: None,
+            platform: Some(platform),
+        })
     };
     let bytes = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
     let (effective_path, _, _, selection) = resolve_target(path, bytes, target, |target| {
@@ -267,10 +294,65 @@ pub fn identity(
     // 原始 selector 字节保留在 snapshot 中；值身份只保留结构化绑定字段，
     // 不为 JSON 重新排版后的字节虚构摘要。
     let selection = selection.map(|s| registry_selection_observation(s.observation));
+    if source.is_some() && selection.as_ref() != source {
+        return Err("captured registry differs from supplied source selection".into());
+    }
     Ok(Identity {
         entry_path: path.into(),
         effective_path,
         selection,
+    })
+}
+
+/// Bind the source job's Git identity to the original candidate selector before
+/// allowing its declared registry path to select historical data.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn unit_target<'a>(
+    entry: &str,
+    selector_bytes: &[u8],
+    selection: &'a Value,
+    binding: &'a Value,
+) -> Result<RegistryTarget<'a>, String> {
+    let config = json(selector_bytes)?;
+    let schema = config_schema(&config);
+    let platform = selection["platform"]
+        .as_str()
+        .ok_or("unit selector platform missing")?;
+    let digest = binding["sha256"]
+        .as_str()
+        .ok_or("unit Git digest missing")?;
+    let selected = selection["config_path"]
+        .as_str()
+        .ok_or("unit configuration path missing")?;
+    let host = &config["platforms"][platform];
+    let program = binding["program"]
+        .as_str()
+        .ok_or("unit Git program missing")?;
+    if !schema.has_identity()
+        || selection["schema"] != "chrono-git-config-selection/v1"
+        || selection["path"] != entry
+        || selection["sha256"] != sha256(selector_bytes)
+        || host["program"] != program
+    {
+        return Err("unit Git binding differs from the fixed candidate selector".into());
+    }
+    identity_targets(host, schema.has_registry_path())?;
+    let mut rows = host["configurations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["sha256"] == digest);
+    let row = rows.next().ok_or("unit Git digest is not registered")?;
+    if rows.next().is_some()
+        || row["path"] != selected
+        || row.get("registry_path") != selection.get("registry_path")
+    {
+        return Err("unit Git digest or configuration path differs from its candidate row".into());
+    }
+    Ok(RegistryTarget {
+        path: selection["registry_path"].as_str().unwrap_or(selected),
+        platform: Some(platform),
+        sha256: Some(digest),
     })
 }
 
