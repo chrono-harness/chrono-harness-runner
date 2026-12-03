@@ -1223,6 +1223,28 @@ fn independent_schedule(bindings: &[Binding]) -> Result<Vec<Binding>, String> {
     Ok(ordered)
 }
 
+/// Bind a full check to the OS-reported image and its independently observed
+/// target. The invocation's resolved path alone cannot identify the running process.
+#[cfg(not(verus_keep_ghost))]
+pub fn observe_runner_image(entry: &mut Value, running: &Path) -> Result<Executable, String> {
+    let target = fs::canonicalize(running).map_err(|e| e.to_string())?;
+    if let Some(invocation) = entry
+        .pointer_mut("/resolved_paths/paths/0")
+        .and_then(Value::as_object_mut)
+    {
+        // Input for this live observation may only come from the running image.
+        invocation.remove("executable");
+        if target != running {
+            invocation.insert("executable".into(), value!(&target));
+        }
+    }
+    Ok(Executable {
+        path: running.to_str().ok_or("non UTF-8 runner path")?.into(),
+        sha256: sha256(&fs::read(target).map_err(|e| e.to_string())?),
+        version: env!("CARGO_PKG_VERSION").into(),
+    })
+}
+
 /// Build fixed full inputs without executing judges or business tools.
 #[allow(clippy::too_many_arguments)]
 #[cfg(not(verus_keep_ghost))]
@@ -1257,7 +1279,7 @@ pub(crate) fn prepare_request_with_snapshot(
     base: &str,
     candidate: &str,
     context: &Path,
-    entry: Value,
+    mut entry: Value,
     scope: Option<crate::units::Scope>,
     preparation: Option<Value>,
     mut collection_temp: Option<&mut Option<tempfile::TempDir>>,
@@ -1425,11 +1447,7 @@ pub(crate) fn prepare_request_with_snapshot(
         None => Value::Null,
     };
     let runner = std::env::current_exe().map_err(|e| e.to_string())?;
-    let runner = Executable {
-        path: runner.to_str().ok_or("non UTF-8 runner path")?.into(),
-        sha256: sha256(&fs::read(&runner).map_err(|e| e.to_string())?),
-        version: env!("CARGO_PKG_VERSION").into(),
-    };
+    let runner = observe_runner_image(&mut entry, &runner)?;
     let run = format!("{}:{:?}", std::process::id(), std::time::SystemTime::now());
     let report_directory = preparation
         .as_ref()
