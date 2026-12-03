@@ -117,6 +117,7 @@ enum Operation {
     },
     ExpandProcess {
         process: Value,
+        request_git_facts: Option<Value>,
     },
     ExpandRecord {
         record: Value,
@@ -214,7 +215,14 @@ impl Operation {
             Operation::RequiredUnits { units, selected } => {
                 Ok(json!(crate::units::required(&units, &selected)))
             }
-            Operation::ExpandProcess { process } => {
+            Operation::ExpandProcess {
+                process,
+                request_git_facts,
+            } => {
+                let process = crate::full::resolve_git_process(
+                    process,
+                    request_git_facts.as_ref().unwrap_or(&Value::Null),
+                )?;
                 let process: crate::ProcessResult =
                     serde_json::from_value(crate::full::expand_process(&process)?)
                         .map_err(|e| e.to_string())?;

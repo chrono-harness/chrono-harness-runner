@@ -745,6 +745,7 @@ pub(crate) fn validate_recorded_findings(
     if !crate::verified_status::valid_response_findings(&response.findings, Some(&request.delta)) {
         return Err("invalid finding".into());
     }
+    crate::full::validate_git_stream_sources(request, response)?;
     validate_request_pointers(request, response)
 }
 
