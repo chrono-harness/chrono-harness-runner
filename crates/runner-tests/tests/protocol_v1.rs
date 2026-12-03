@@ -31,6 +31,39 @@ use serde_json::json as value;
 #[cfg(not(verus_keep_ghost))]
 use std::fs;
 
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn full_runner_image_observes_the_process_symlink_independently_of_argv() {
+    use chrono_harness::full::observe_runner_image;
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let actual = root.join("installed");
+    let launcher = root.join("launcher");
+    fs::write(&actual, b"installed bytes").unwrap();
+    symlink(&actual, &launcher).unwrap();
+    let mut entry = value!({"resolved_paths":{"paths":[{"actual":"unrelated argv target","expected":"other declaration","executable":"untrusted"}]}});
+    let image = observe_runner_image(&mut entry, &launcher).unwrap();
+    assert_eq!(image.path, launcher.to_str().unwrap());
+    assert_eq!(image.sha256, sha256(b"installed bytes"));
+    assert_eq!(
+        entry.pointer("/resolved_paths/paths/0/executable"),
+        Some(&value!(actual))
+    );
+    assert_eq!(
+        entry.pointer("/resolved_paths/paths/0/actual"),
+        Some(&value!("unrelated argv target"))
+    );
+    observe_runner_image(&mut entry, &actual).unwrap();
+    assert!(
+        entry
+            .pointer("/resolved_paths/paths/0/executable")
+            .is_none()
+    );
+    fs::remove_file(actual).unwrap();
+    assert!(observe_runner_image(&mut entry, &launcher).is_err());
+}
+
 // Isolated launch helpers reject allocator use between fork and exec, including
 // error paths. This observes real child execution, independent of its diagnostics.
 #[cfg(not(verus_keep_ghost))]
@@ -4341,37 +4374,4 @@ fn registry_finding_uses_the_selected_fixed_git_blob_and_its_recorded_bytes() {
             "{index}/{field}"
         );
     }
-}
-
-#[cfg(all(unix, not(verus_keep_ghost)))]
-#[test]
-fn full_runner_image_observes_the_process_symlink_independently_of_argv() {
-    use chrono_harness::full::observe_runner_image;
-    use std::os::unix::fs::symlink;
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let actual = root.join("installed");
-    let launcher = root.join("launcher");
-    fs::write(&actual, b"installed bytes").unwrap();
-    symlink(&actual, &launcher).unwrap();
-    let mut entry = value!({"resolved_paths":{"paths":[{"actual":"unrelated argv target","expected":"other declaration","executable":"untrusted"}]}});
-    let image = observe_runner_image(&mut entry, &launcher).unwrap();
-    assert_eq!(image.path, launcher.to_str().unwrap());
-    assert_eq!(image.sha256, sha256(b"installed bytes"));
-    assert_eq!(
-        entry.pointer("/resolved_paths/paths/0/executable"),
-        Some(&value!(actual))
-    );
-    assert_eq!(
-        entry.pointer("/resolved_paths/paths/0/actual"),
-        Some(&value!("unrelated argv target"))
-    );
-    observe_runner_image(&mut entry, &actual).unwrap();
-    assert!(
-        entry
-            .pointer("/resolved_paths/paths/0/executable")
-            .is_none()
-    );
-    fs::remove_file(actual).unwrap();
-    assert!(observe_runner_image(&mut entry, &launcher).is_err());
 }
