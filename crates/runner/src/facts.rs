@@ -155,6 +155,38 @@ fn paths(raw: Vec<u8>) -> Result<Vec<String>, String> {
 pub fn checkout(root: &Path, candidate: &str) -> Result<Checkout, String> {
     Reader::legacy().checkout(root, candidate)
 }
+/// Return exact fixed blob bytes from a regular checkout file when available.
+/// An unreadable, changed or filtered checkout falls back to the bound Git reader.
+#[cfg(not(verus_keep_ghost))]
+fn checkout_blob(root: &Path, path: &str, entry: &Entry, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if entry.kind != "blob" || !matches!(entry.mode.as_str(), "100644" | "100755") {
+        return None;
+    }
+    let path = no_symlink_parents(root, path).ok()?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(metadata.len().saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 != metadata.len()
+        || !crate::facts_binding::matches_blob_oid(&entry.oid, &bytes)
+    {
+        return None;
+    }
+    Some(bytes)
+}
 #[cfg(not(verus_keep_ghost))]
 pub fn registry_paths(config: &Value, path: &str) -> Result<Vec<String>, String> {
     let paths = [
@@ -499,16 +531,33 @@ impl Reader {
     ) -> Result<(), String> {
         use crate::verified_status::snapshot_export::{self, SnapshotExportIo};
         snapshot_export::snapshot(
-            self,
+            BTreeMap::<String, Vec<u8>>::new(),
             t,
             self.can_reuse_oid(oid),
             max_bytes,
             cfg!(unix),
             &SnapshotExportIo {
-                prefetch: |reader, paths: &Vec<String>| {
+                prefetch: |mut checkout: BTreeMap<String, Vec<u8>>, paths: &Vec<String>| {
+                    let fixed_tree = match self.tree(root, oid) {
+                        Ok(tree) => tree,
+                        Err(error) => return (checkout, Err(error)),
+                    };
+                    let mut remaining = max_bytes;
+                    let mut missing = Vec::new();
+                    for path in paths {
+                        let entry = fixed_tree.get(&TreePath::from_text(path));
+                        if let Some(bytes) =
+                            entry.and_then(|entry| checkout_blob(root, path, entry, remaining))
+                        {
+                            remaining -= bytes.len() as u64;
+                            checkout.insert(path.clone(), bytes);
+                        } else {
+                            missing.push(path.clone());
+                        }
+                    }
                     (
-                        reader,
-                        self.acquire_missing_blobs(root, oid, paths).map(|_| ()),
+                        checkout,
+                        self.acquire_missing_blobs(root, oid, &missing).map(|_| ()),
                     )
                 },
                 locate: |reader, path: &String| (reader, no_symlink_parents(dest, path)),
@@ -521,7 +570,12 @@ impl Reader {
                         fs::create_dir_all(parent).map_err(|error| error.to_string()),
                     )
                 },
-                read: |reader, path: &String| (reader, self.blob(root, oid, path)),
+                read: |mut checkout: BTreeMap<String, Vec<u8>>, path: &String| {
+                    let bytes = checkout
+                        .remove(path)
+                        .map_or_else(|| self.blob(root, oid, path), Ok);
+                    (checkout, bytes)
+                },
                 decode: |reader, bytes| (reader, utf8(bytes)),
                 symlink: |reader, path: &std::path::PathBuf, target: String| {
                     #[cfg(unix)]
