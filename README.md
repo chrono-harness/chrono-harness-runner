@@ -160,6 +160,8 @@ CI 的编译器输出由固定候选的 `git-facts-v1` 会话核验。候选 `tr
 
 带执行单元的完整报告超过登记预算时，Runner 使用 `chrono-scoped-report/v1`。收集方先核对物理文件的摘要，
 并用登记的 `report-transport-bytes` 核对文件字节和各判官原始输出的总量。
+压缩后仍超限时，错误给出请求、Git 观察、内嵌压缩流和判官输出字段各占的字节数。
+其中 `other_metadata` 加 `judge_stored_hex` 等于物理报告大小，物理报告大小加各判官原始 stdout、stderr 长度等于计费总量。
 `judge-evidence-v1` 的 `expand-scoped-report` 操作接受 `report`，从保留的进程标准输出恢复判官响应，
 并按 `derived_fields` 恢复重复的汇总字段。随后用 `retained-judges` 验证原始请求和进程。
 已发布的内联报告也可以读入。归档、传输和恢复使用原始物理文件的摘要。
