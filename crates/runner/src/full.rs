@@ -551,6 +551,96 @@ pub fn report_transport_bytes(report: &Value, metadata_bytes: u64) -> Result<u64
     }
     Ok(total)
 }
+/// Enforce the registered limit after compaction. The error reports only byte counts,
+/// so the same retained failure can identify which source needs investigation.
+#[cfg(not(verus_keep_ghost))]
+pub fn check_report_bound(
+    report: &Value,
+    judges: &[Value],
+    metadata: u64,
+    bound: u64,
+) -> Result<(), String> {
+    let total = report_transport_bytes(report, metadata)?;
+    if total <= bound {
+        return Ok(());
+    }
+
+    // Count the same compact JSON representation used by the publisher without
+    // allocating another copy of the report in an oversized run.
+    struct JsonSize(u64);
+    impl std::io::Write for JsonSize {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len() as u64;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let size = |value: &Value| {
+        let mut counter = JsonSize(0);
+        serde_json::to_writer(&mut counter, value).expect("JSON value written to byte counter");
+        counter.0
+    };
+    let stored_streams = |process: &Value| -> u64 {
+        ["stdout_zlib_hex", "stderr_zlib_hex"]
+            .iter()
+            .filter_map(|key| process[*key].as_str())
+            .map(|hex| hex.len() as u64)
+            .sum()
+    };
+    let physical = report["judges"].as_array().ok_or("report judges")?;
+    let mut streams = Vec::new();
+    let mut embedded = 0;
+    if physical.len() != judges.len() {
+        return Err("physical and original judge counts differ".into());
+    }
+    for (record, logical) in physical.iter().zip(judges) {
+        let process = &record["process"];
+        if process["encoding"] != "chrono-retained-process/v2" {
+            continue;
+        }
+        let stored = stored_streams(process);
+        embedded += stored;
+        let outputs = &logical["response"]["outputs"];
+        let mut fields = serde_json::Map::new();
+        for field in [
+            "git_facts",
+            "registration_view",
+            "impact",
+            "effective_inputs",
+            "tests",
+            "workflow",
+        ] {
+            if let Some(value) = outputs.get(field) {
+                fields.insert(field.into(), value!(size(value)));
+            }
+        }
+        streams.push(
+            value!({"judge":record["id"], "stdout":process["stdout_length"],
+            "stderr":process["stderr_length"], "stored_hex":stored, "output_fields":fields}),
+        );
+    }
+
+    let request = &report["request"];
+    let git = &request["observations"]["git_facts"];
+    let git_hex: u64 = git["processes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(stored_streams)
+        .sum();
+    let other = metadata
+        .checked_sub(embedded)
+        .ok_or("encoded judge streams exceed physical metadata")?;
+    let sizes = value!({"judges":size(&report["judges"]), "request":size(request),
+        "request_git_facts":size(git), "request_git_stored_hex":git_hex,
+        "judge_stored_hex":embedded, "other_metadata":other});
+    Err(format!(
+        "full execution evidence exceeds registered report bound: bytes={total} bound={bound} metadata={metadata} judge_streams={} metadata_fields={sizes}",
+        value!(streams)
+    ))
+}
 /// Pure original DAG/process validation, shared by unit admission and collected proof consumption.
 #[cfg(not(verus_keep_ghost))]
 pub fn retained_judges(
@@ -2032,17 +2122,7 @@ pub fn check_prepared(
             compact_scoped_report(&mut report)?;
             text = serialize(&report)?;
             let metadata = text.len() as u64;
-            let total = report_transport_bytes(&report, metadata)?;
-            if total > bound {
-                let streams: Vec<_> = report["judges"].as_array().ok_or("report judges")?.iter()
-                    .filter(|row| row["process"]["encoding"] == "chrono-retained-process/v2")
-                    .map(|row| value!({"judge":row["id"],"stdout":row["process"]["stdout_length"],"stderr":row["process"]["stderr_length"]}))
-                    .collect();
-                return Err(format!(
-                    "full execution evidence exceeds registered report bound: bytes={total} bound={bound} metadata={metadata} judge_streams={}",
-                    value!(streams)
-                ));
-            }
+            check_report_bound(&report, &judges, metadata, bound)?;
         }
     }
     // This exact destination was admitted before execution. Observe current

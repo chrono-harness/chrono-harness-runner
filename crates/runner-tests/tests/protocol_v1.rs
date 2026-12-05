@@ -4488,6 +4488,54 @@ fn scoped_report_roundtrips_only_the_fields_proven_by_originals() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn scoped_bound_reports_sizes_and_keeps_the_exact_limit() {
+    use chrono_harness::full::{check_report_bound, compact_process};
+    let response = value!({"status":"pass","outputs":{"impact":{"secret":"private value"}}});
+    let stdout = serde_json::to_vec(&response).unwrap();
+    let stderr = b"private stderr";
+    let process = compact_process(
+        &value!({"stdout":String::from_utf8(stdout.clone()).unwrap(),
+        "stdout_bytes":stdout, "stdout_sha256":sha256(&stdout), "stderr":"private stderr",
+        "stderr_bytes":stderr, "stderr_sha256":sha256(stderr)}),
+    )
+    .unwrap();
+    let original = value!({"id":"filemap","response":response});
+    let report = value!({"judges":[{"id":"filemap","process":process}],
+        "request":{"observations":{"git_facts":{"processes":[process]}}}});
+    let metadata = serde_json::to_vec(&report).unwrap().len() as u64 + 1;
+    let total = metadata + (stdout.len() + stderr.len()) as u64;
+    assert!(check_report_bound(&report, std::slice::from_ref(&original), metadata, total).is_ok());
+    let error = check_report_bound(&report, &[original], metadata, total - 1).unwrap_err();
+    assert!(!error.contains("private"));
+    assert!(error.contains(&format!(
+        "bytes={total} bound={} metadata={metadata}",
+        total - 1
+    )));
+    let (streams, fields) = error
+        .split_once(" judge_streams=")
+        .unwrap()
+        .1
+        .split_once(" metadata_fields=")
+        .unwrap();
+    let rows: serde_json::Value = serde_json::from_str(streams).unwrap();
+    let fields: serde_json::Value = serde_json::from_str(fields).unwrap();
+    let hex = (process["stdout_zlib_hex"].as_str().unwrap().len()
+        + process["stderr_zlib_hex"].as_str().unwrap().len()) as u64;
+    assert_eq!(rows[0]["stdout"], stdout.len());
+    assert_eq!(rows[0]["stderr"], stderr.len());
+    assert_eq!(
+        rows[0]["output_fields"]["impact"],
+        serde_json::to_vec(&response["outputs"]["impact"])
+            .unwrap()
+            .len()
+    );
+    assert_eq!(fields["request_git_stored_hex"], hex);
+    assert_eq!(fields["judge_stored_hex"], hex);
+    assert_eq!(fields["other_metadata"], metadata - hex);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn scoped_git_stdout_uses_exact_request_bytes_and_preserves_each_execution() {
     use chrono_harness::full::{
         RequestGitStdout, compact_process, expand_process, resolve_git_process,
