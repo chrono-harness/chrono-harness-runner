@@ -257,16 +257,19 @@ fn original_stream(value: &Value, field: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Original compressed Git stdout from the sealed scoped request. A new process
-/// always keeps its own execution receipt, including its independently observed digest.
+/// Index original stdout and environments in the sealed request. Each later Git
+/// invocation keeps its own identity, result and independently observed digests.
 #[derive(Default)]
 #[cfg(not(verus_keep_ghost))]
-pub struct RequestGitStdout(BTreeMap<String, (usize, u64, String)>);
+pub struct RequestGitSources {
+    streams: BTreeMap<String, (usize, u64, String)>,
+    environments: BTreeMap<String, (usize, Value)>,
+}
 
 #[cfg(not(verus_keep_ghost))]
-impl RequestGitStdout {
-    pub fn new(facts: &Value) -> Self {
-        let mut streams = BTreeMap::new();
+impl RequestGitSources {
+    pub fn new(facts: &Value, share_environments: bool) -> Self {
+        let mut sources = Self::default();
         for (index, process) in facts["processes"]
             .as_array()
             .into_iter()
@@ -280,17 +283,35 @@ impl RequestGitStdout {
                     process["stdout_zlib_hex"].as_str(),
                 )
             {
-                streams
+                sources
+                    .streams
                     .entry(digest.to_owned())
                     .or_insert_with(|| (index, length, packed.to_owned()));
             }
+            if share_environments
+                && process["environment"].is_object()
+                && let Some(digest) = process["environment_digest"].as_str()
+            {
+                sources
+                    .environments
+                    .entry(digest.to_owned())
+                    .or_insert_with(|| (index, process["environment"].clone()));
+            }
         }
-        Self(streams)
+        sources
     }
     pub fn share(&self, process: &mut Value) {
+        if let Some((index, environment)) = process["environment_digest"]
+            .as_str()
+            .and_then(|digest| self.environments.get(digest))
+            && process.get("environment") == Some(environment)
+        {
+            process.as_object_mut().unwrap().remove("environment");
+            process["environment_from_request"] = value!(index);
+        }
         if let Some((index, length, packed)) = process["stdout_sha256"]
             .as_str()
-            .and_then(|digest| self.0.get(digest))
+            .and_then(|digest| self.streams.get(digest))
             && process["stdout_length"].as_u64() == Some(*length)
             && process["stdout_zlib_hex"].as_str() == Some(packed)
         {
@@ -303,10 +324,33 @@ impl RequestGitStdout {
 #[cfg(not(verus_keep_ghost))]
 pub const REQUEST_GIT_PROCESS: &str = "chrono-request-git-process/v1";
 
-/// Restore only the referenced stdout. The new Git invocation keeps its own argv,
-/// environment, stderr, execution outcome and stdout digest.
+/// Restore only data whose identity agrees with this independently recorded process.
 #[cfg(not(verus_keep_ghost))]
 pub fn resolve_git_process(mut process: Value, facts: &Value) -> Result<Value, String> {
+    if let Some(index) = process
+        .as_object_mut()
+        .and_then(|p| p.remove("environment_from_request"))
+    {
+        let index = index
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or("invalid request Git environment source")?;
+        let source = facts["processes"]
+            .get(index)
+            .ok_or("unknown request Git environment source")?;
+        let environment = source
+            .get("environment")
+            .filter(|v| v.is_object())
+            .ok_or("missing request Git environment")?;
+        if process.get("environment").is_some()
+            || source.get("environment_from_request").is_some()
+            || source["environment_digest"] != process["environment_digest"]
+            || Some(wire::digest(environment)?.as_str()) != process["environment_digest"].as_str()
+        {
+            return Err("conflicting request Git environment source".into());
+        }
+        process["environment"] = environment.clone();
+    }
     let source = process
         .as_object_mut()
         .and_then(|object| object.remove("stdout_from_request"));
@@ -354,9 +398,14 @@ pub(crate) fn validate_git_stream_sources(
         .and_then(|facts| facts["processes"].as_array())
     {
         for process in processes.iter().filter(|p| {
-            p.get("stdout_from_request").is_some() || p["encoding"] == REQUEST_GIT_PROCESS
+            p.get("stdout_from_request").is_some()
+                || p.get("environment_from_request").is_some()
+                || p["encoding"] == REQUEST_GIT_PROCESS
         }) {
-            if req.observations["git_process_encoding"] != REQUEST_GIT_PROCESS {
+            if req.observations["git_process_encoding"] != REQUEST_GIT_PROCESS
+                || (process.get("environment_from_request").is_some()
+                    && req.observations["git_environment_from_request"] != true)
+            {
                 return Err("Git process refers outside the admitted request".into());
             }
             resolve_git_process(process.clone(), &req.observations["git_facts"])?;
@@ -1715,6 +1764,7 @@ pub(crate) fn prepare_request_with_snapshot(
     };
     if scope.is_some() {
         req.observations["git_process_encoding"] = value!(REQUEST_GIT_PROCESS);
+        req.observations["git_environment_from_request"] = value!(true);
     }
     Ok((req, bindings, reader, cfg.clone()))
 }
