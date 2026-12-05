@@ -168,4 +168,4 @@ CI 的编译器输出由固定候选的 `git-facts-v1` 会话核验。候选 `tr
 并按 `derived_fields` 恢复重复的汇总字段。随后用 `retained-judges` 验证原始请求和进程。
 已发布的内联报告也可以读入。归档、传输和恢复使用原始物理文件的摘要。
 
-在执行单元的判官响应中，Git 进程记录可用 `chrono-request-git-process/v1` 将本次观测的 stdout 绑定到同一请求的 `observations.git_facts.processes[stdout_from_request]`。每次调用保留自己的参数、退出、stderr、stdout 长度和摘要。调用 `judge-evidence-v1` 的 `expand-process` 时传入这条 `process` 和原请求的 `request_git_facts` 即可读取原始字节。超限错误显示报告元数据字节和各判官实际 stdout、stderr 的长度。
+在执行单元的判官响应中，Git 进程记录可用 `chrono-request-git-process/v1` 将本次观测的 stdout 绑定到同一请求的 `observations.git_facts.processes[stdout_from_request]`。每次调用保留自己的参数、退出、stderr、stdout 长度和摘要。调用 `judge-evidence-v1` 的 `expand-process` 时传入这条 `process` 和原请求的 `request_git_facts` 即可读取原始字节。请求选择 `git_environment_from_request` 时，后续 Git 进程用 `environment_from_request` 标记与它环境完全相同的原请求进程。重放时对照该进程的环境摘要，并保留本次进程的独立身份。超限错误显示报告元数据字节和各判官实际 stdout、stderr 的长度。

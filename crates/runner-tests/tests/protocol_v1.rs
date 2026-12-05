@@ -4536,9 +4536,46 @@ fn scoped_bound_reports_sizes_and_keeps_the_exact_limit() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn scoped_git_environment_replays_only_equal_observed_values() {
+    use chrono_harness::full::{RequestGitSources, resolve_git_process};
+    let env = value!({"PATH":"/usr/bin", "CI": "test"});
+    let digest = chrono_harness::wire::digest(&env).unwrap();
+    let original = value!({"encoding":"chrono-retained-process/v2","environment":env,
+        "environment_digest":digest,"argv":["git","status"],"child_pid":23});
+    let source = value!({"processes":[original]});
+    let mut later = original.clone();
+    later["child_pid"] = value!(37);
+    later["argv"] = value!(["git", "show"]);
+    let mut compact = later.clone();
+    RequestGitSources::new(&source, true).share(&mut compact);
+    assert_eq!(compact["environment_from_request"], 0);
+    assert!(compact.get("environment").is_none());
+    assert_eq!(
+        resolve_git_process(compact.clone(), &source).unwrap(),
+        later
+    );
+    let mut altered_source = source.clone();
+    altered_source["processes"][0]["environment"]["CI"] = value!("changed");
+    assert!(resolve_git_process(compact.clone(), &altered_source).is_err());
+    assert!(resolve_git_process(compact.clone(), &value!({"processes":[]})).is_err());
+    let mut conflict = compact;
+    conflict["environment"] = env;
+    assert!(resolve_git_process(conflict, &source).is_err());
+    let mut legacy = later.clone();
+    RequestGitSources::new(&source, false).share(&mut legacy);
+    assert_eq!(legacy, later);
+    let mut different = later.clone();
+    different["environment"]["CI"] = value!("changed");
+    let mut delta = different.clone();
+    RequestGitSources::new(&source, true).share(&mut delta);
+    assert_eq!(delta, different);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn scoped_git_stdout_uses_exact_request_bytes_and_preserves_each_execution() {
     use chrono_harness::full::{
-        RequestGitStdout, compact_process, expand_process, resolve_git_process,
+        RequestGitSources, compact_process, expand_process, resolve_git_process,
     };
     let bytes = b"fixed tree output";
     let first = compact_process(&value!({"argv":["git","ls-tree","A"],"child_pid":10,
@@ -4549,7 +4586,7 @@ fn scoped_git_stdout_uses_exact_request_bytes_and_preserves_each_execution() {
     second["argv"] = value!(["git", "ls-tree", "B"]);
     second["child_pid"] = value!(24);
     let facts = value!({"processes":[first]});
-    let prior = RequestGitStdout::new(&facts);
+    let prior = RequestGitSources::new(&facts, false);
     let mut encoded = second.clone();
     prior.share(&mut encoded);
     assert!(encoded.get("stdout_zlib_hex").is_none());
@@ -4585,6 +4622,6 @@ fn scoped_git_stdout_uses_exact_request_bytes_and_preserves_each_execution() {
     prior.share(&mut different);
     assert_eq!(different, original);
     let mut standalone = second.clone();
-    RequestGitStdout::default().share(&mut standalone);
+    RequestGitSources::default().share(&mut standalone);
     assert_eq!(standalone, second);
 }
