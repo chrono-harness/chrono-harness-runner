@@ -63,6 +63,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Count commits reachable from include and absent from exclude using a single
+/// invocation of the session's Git reader. The reader owns the process receipt.
+#[cfg(not(verus_keep_ghost))]
+pub fn reachable_difference_count(
+    include: &str,
+    exclude: &str,
+    git: impl FnOnce(&[&str]) -> Result<Vec<u8>, String>,
+) -> Result<u64, String> {
+    facts::full_oid(include)?;
+    facts::full_oid(exclude)?;
+    let output = facts::utf8(git(&["rev-list", "--count", include, "--not", exclude])?)?;
+    output
+        .strip_suffix('\n')
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| "invalid Git revision count".into())
+}
+
 #[cfg(not(verus_keep_ghost))]
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
@@ -129,6 +147,10 @@ enum Operation {
     },
     Ancestors {
         commit: String,
+    },
+    ReachableDifferenceCount {
+        include: String,
+        exclude: String,
     },
     ShallowBoundaries,
     Delta,
@@ -401,6 +423,7 @@ impl Session {
                 Operation::VerifyCommit { .. }
                     | Operation::BlobBytes { .. }
                     | Operation::Ancestors { .. }
+                    | Operation::ReachableDifferenceCount { .. }
                     | Operation::ShallowBoundaries
                     | Operation::CheckBranchName { .. }
                     | Operation::Observation
@@ -543,6 +566,12 @@ impl Session {
                 facts::full_oid(&commit)?;
                 let list = facts::utf8(self.reader.git(&self.root, &["rev-list", &commit])?)?;
                 Ok(json!(list.lines().collect::<Vec<_>>()))
+            }
+            Operation::ReachableDifferenceCount { include, exclude } => {
+                let count = reachable_difference_count(&include, &exclude, |args| {
+                    self.reader.git(&self.root, args)
+                })?;
+                Ok(json!(count))
             }
             Operation::ShallowBoundaries => {
                 let path = facts::utf8(

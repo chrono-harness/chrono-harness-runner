@@ -193,3 +193,41 @@ fn checkout_requires_declared_gitlink_and_clean_fixed_child() {
     fs::write(child.join("payload"), b"dirty child").unwrap();
     assert_eq!(observe(declared, child_oid, child_oid), [path]);
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn reachable_difference_counts_one_fixed_git_range() {
+    use chrono_harness::git_facts_session::reachable_difference_count;
+    for width in [40, 64] {
+        let include = "a".repeat(width);
+        let exclude = "b".repeat(width);
+        for (output, count) in [(b"0\n".as_slice(), 0), (b"1723\n", 1723)] {
+            let result = reachable_difference_count(&include, &exclude, |args| {
+                assert_eq!(args, ["rev-list", "--count", &include, "--not", &exclude]);
+                Ok(output.to_vec())
+            });
+            assert_eq!(result, Ok(count));
+        }
+        for output in [
+            b"".as_slice(),
+            b"1",
+            b"+1\n",
+            b"1\n2\n",
+            b"-1\n",
+            b"18446744073709551616\n",
+        ] {
+            assert!(
+                reachable_difference_count(&include, &exclude, |_| Ok(output.to_vec())).is_err()
+            );
+        }
+        let error =
+            reachable_difference_count(&include, &exclude, |_| Err("cannot read commit".into()));
+        assert_eq!(error, Err("cannot read commit".into()));
+        for (first, second) in [(include.as_str(), "HEAD"), ("--all", exclude.as_str())] {
+            assert!(
+                reachable_difference_count(first, second, |_| panic!("Git received a non-OID"))
+                    .is_err()
+            );
+        }
+    }
+}
