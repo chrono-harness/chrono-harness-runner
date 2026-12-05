@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - uses: chrono-harness/chrono-harness-runner@14bb35a89640309cc9d2a36606cbbd7c6155b0c8
         id: released-runner
-      - uses: chrono-harness/chrono-harness-host-bootstrap@f636fead5772c7e6afc5e5a796a3bdcf58497020
+      - uses: chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2
         with:
           add-to-path: true
       - uses: chrono-harness/chrono-harness-test-git@6495eda35f54716677312bb216d23d3337afd615
