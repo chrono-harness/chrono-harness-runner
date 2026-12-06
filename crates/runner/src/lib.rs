@@ -80,6 +80,8 @@ mod invocation_query;
 #[cfg(not(verus_keep_ghost))]
 pub mod maintenance_signal;
 #[cfg(not(verus_keep_ghost))]
+mod native_source;
+#[cfg(not(verus_keep_ghost))]
 pub mod observation;
 #[cfg(not(verus_keep_ghost))]
 pub mod observed_command;
@@ -2859,6 +2861,27 @@ pub fn cli_main() -> std::process::ExitCode {
         let error = command.exec();
         eprintln!("{error}");
         return 2.into();
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("native-source-v1")) {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        let fields: Vec<_> = args.iter().map(|a| a.to_str()).collect();
+        let [Some(kind), Some(source), Some(consumer)] = fields.as_slice() else {
+            eprintln!("E_USAGE: native-source-v1 KIND SOURCE CONSUMER");
+            return 2.into();
+        };
+        let result = std::env::current_dir()
+            .map_err(|e| e.to_string())
+            .and_then(|root| native_source::execute(&root, kind, source, consumer))
+            .and_then(|receipt| {
+                serde_json::to_writer(std::io::stdout().lock(), &receipt).map_err(|e| e.to_string())
+            });
+        return match result {
+            Ok(()) => 0.into(),
+            Err(error) => {
+                eprintln!("E_NATIVE_SOURCE: {error}");
+                2.into()
+            }
+        };
     }
     if let Some(
         operation @ ("observed-tool-v1"

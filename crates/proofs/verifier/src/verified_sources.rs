@@ -716,6 +716,7 @@ pub struct SourceFile {
 #[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case"))]
 pub enum SourceRole {
     Program,
+    NativeProgram,
     Specification,
     Data,
 }
@@ -762,7 +763,7 @@ pub open spec fn source_declaration_valid(file: &SourceFile) -> bool {
         None => true,
         Some(declaration) => match &declaration.role {
             SourceRole::Data => declaration.roots.len() == 0,
-            SourceRole::Program | SourceRole::Specification => declaration.roots.len() > 0
+            SourceRole::Program | SourceRole::NativeProgram | SourceRole::Specification => declaration.roots.len() > 0
                 && forall|i: int| 0 <= i < declaration.roots.len() ==>
                     proof_root_declaration_valid(#[trigger] &declaration.roots[i])
                         && distinct_proof_root(declaration.roots@, i),
@@ -795,7 +796,7 @@ pub fn valid_source_declaration(file: &SourceFile) -> (valid: bool)
     let declaration = match &file.verification { None => { return true; }, Some(value) => value };
     match &declaration.role {
         SourceRole::Data => { return declaration.roots.len() == 0; },
-        SourceRole::Program | SourceRole::Specification => {},
+        SourceRole::Program | SourceRole::NativeProgram | SourceRole::Specification => {},
     }
     if declaration.roots.len() == 0 { return false; }
     let mut i = 0;
@@ -1041,26 +1042,32 @@ pub open spec fn data_classification(file: &SourceFile) -> bool {
     }
 }
 
-pub open spec fn previously_proof_bearing(files: Seq<SourceFile>, path: Seq<char>) -> bool {
+pub open spec fn native_program(file: &SourceFile) -> bool {
+    match &file.verification {
+        Some(declaration) => matches!(declaration.role, SourceRole::NativeProgram),
+        None => false,
+    }
+}
+pub open spec fn previous_obligation(files: Seq<SourceFile>, path: Seq<char>, native: bool) -> bool {
     exists|i: int| 0 <= i < files.len() && (#[trigger] files[i]).path@ == path
-        && proof_bearing(&files[i])
+        && (if native { native_program(&files[i]) } else { proof_bearing(&files[i]) })
 }
 
-fn had_proof_obligation(files: &Vec<SourceFile>, path: &str) -> (found: bool)
-    ensures found == previously_proof_bearing(files@, path@),
+fn had_source_obligation(files: &Vec<SourceFile>, path: &str, native: bool) -> (found: bool)
+    ensures found == previous_obligation(files@, path@, native),
 {
     let mut i = 0;
     while i < files.len()
         invariant 0 <= i <= files.len(),
             forall|j: int| 0 <= j < i ==> (#[trigger] files[j]).path@ != path@
-                || !proof_bearing(&files[j]),
+                || !(if native { native_program(&files[j]) } else { proof_bearing(&files[j]) }),
         decreases files.len() - i,
     {
         let file = &files[i];
         if super::equal_text(file.path.as_str(), path) {
             if let Some(declaration) = &file.verification {
-                if matches!(declaration.role, SourceRole::Program | SourceRole::Specification) {
-                    assert(proof_bearing(&files@[i as int]));
+                if (native && matches!(declaration.role, SourceRole::NativeProgram))
+                    || (!native && matches!(declaration.role, SourceRole::Program | SourceRole::Specification)) {
                     return true;
                 }
             }
@@ -1100,9 +1107,12 @@ pub open spec fn classification_file_error(
     file: &SourceFile, previous: Seq<SourceFile>, evidence: &continuity::Continuity,
 ) -> Option<Seq<char>> {
     let origin = history_path(file, evidence);
-    if data_classification(file) && (previously_proof_bearing(previous, file.path@)
-        || previously_proof_bearing(previous, origin)) {
+    if data_classification(file) && (previous_obligation(previous, file.path@, false) || previous_obligation(previous, origin, false)
+        || previous_obligation(previous, file.path@, true) || previous_obligation(previous, origin, true)) {
         Some("E_VERUS_COVERAGE: proof-bearing file was reclassified as data: "@)
+    } else if native_program(file) && (previous_obligation(previous, file.path@, false)
+        || previous_obligation(previous, origin, false)) {
+        Some("E_VERUS_COVERAGE: formal source was reclassified as native: "@)
     } else if file.verification.is_none() {
         if !previous_file(previous, file.path@, previous.len() as int) && !evidence.preserves(file.path@) {
             Some("E_VERUS_COVERAGE: new file lacks explicit verification classification: "@)
@@ -1131,9 +1141,17 @@ fn validate_file_classification<'a>(
     };
     if let Some(declaration) = &file.verification {
         if matches!(declaration.role, SourceRole::Data)
-            && (had_proof_obligation(previous, file.path.as_str()) || had_proof_obligation(previous, origin)) {
+            && (had_source_obligation(previous, file.path.as_str(), false) || had_source_obligation(previous, origin, false)
+                || had_source_obligation(previous, file.path.as_str(), true) || had_source_obligation(previous, origin, true)) {
             return Err(CoverageError {
                 message: "E_VERUS_COVERAGE: proof-bearing file was reclassified as data: ",
+                path: file.path.as_str(),
+            });
+        }
+        if matches!(declaration.role, SourceRole::NativeProgram)
+            && (had_source_obligation(previous, file.path.as_str(), false) || had_source_obligation(previous, origin, false)) {
+            return Err(CoverageError {
+                message: "E_VERUS_COVERAGE: formal source was reclassified as native: ",
                 path: file.path.as_str(),
             });
         }
@@ -1507,6 +1525,97 @@ fn planned_root(root: &SourceProofRoot, methods: &Vec<super::ProofInvocation>) -
     }
 }
 
+pub open spec fn path_suffix(text: Seq<u8>, suffix: Seq<u8>) -> bool {
+    text.len() >= suffix.len() && prefix_at(text, text.len() - suffix.len(), suffix)
+}
+
+fn has_path_suffix(text: &str, suffix: &str) -> (matched: bool)
+    ensures matched == path_suffix(vstd::utf8::encode_utf8(text@), vstd::utf8::encode_utf8(suffix@)),
+{
+    let value = text.as_bytes();
+    let end = suffix.as_bytes();
+    value.len() >= end.len() && matches_at(value, value.len() - end.len(), end)
+}
+
+pub open spec fn native_arguments(args: Seq<String>, file: Seq<char>, consumer: Seq<char>) -> bool {
+    args.len() == 4 && args[0]@ == "native-source-v1"@
+        && args[2]@ == file && args[3]@ == consumer && file != consumer
+        && ((args[1]@ == "python-unittest"@
+                && path_suffix(vstd::utf8::encode_utf8(file), vstd::utf8::encode_utf8(".py"@))
+                && path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".py"@)))
+            || (args[1]@ == "lean-check"@
+                && path_suffix(vstd::utf8::encode_utf8(file), vstd::utf8::encode_utf8(".lean"@))
+                && path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".json"@))))
+}
+
+pub fn valid_native_arguments(args: &Vec<String>, file: &str, consumer: &str) -> (valid: bool)
+    ensures valid == native_arguments(args@, file@, consumer@),
+{
+    args.len() == 4 && super::equal_text(args[0].as_str(), "native-source-v1")
+        && super::equal_text(args[2].as_str(), file) && super::equal_text(args[3].as_str(), consumer)
+        && !super::equal_text(file, consumer)
+        && ((super::equal_text(args[1].as_str(), "python-unittest")
+                && has_path_suffix(file, ".py") && has_path_suffix(consumer, ".py"))
+            || (super::equal_text(args[1].as_str(), "lean-check")
+                && has_path_suffix(file, ".lean") && has_path_suffix(consumer, ".json")))
+}
+
+pub open spec fn native_owner(scopes: Seq<SourceMethodScope>, op: Seq<char>, i: int, found: bool) -> bool
+    decreases scopes.len() - i,
+{
+    if i < 0 || i >= scopes.len() { found }
+    else if scopes[i].operation@ != op { native_owner(scopes,op,i+1,found) }
+    else { !found && scopes[i].tool@ == "chrono-harness"@ && scopes[i].owner@.len() > 0
+        && native_owner(scopes,op,i+1,true) }
+}
+
+fn unique_native_owner(scopes: &Vec<SourceMethodScope>, operation: &str) -> (valid: bool)
+    ensures valid == native_owner(scopes@,operation@,0,false),
+{
+    let mut found = false;
+    let mut i = 0usize;
+    while i < scopes.len()
+        invariant i <= scopes.len(),
+            native_owner(scopes@,operation@,0,false) == native_owner(scopes@,operation@,i as int,found),
+        decreases scopes.len() - i,
+    {
+        reveal_with_fuel(native_owner,2);
+        let scope = &scopes[i];
+        if super::equal_text(scope.operation, operation) {
+            if found || !super::equal_text(scope.tool,"chrono-harness") || scope.owner.is_empty() { return false; }
+            found = true;
+        }
+        i += 1;
+    }
+    found
+}
+
+pub open spec fn native_root_planned(file: Seq<char>, root: &SourceProofRoot,
+    methods: Seq<super::ProofInvocation>, scopes: Seq<SourceMethodScope>) -> bool {
+    native_owner(scopes,root.operation@,0,false) && exists|i: int|
+        super::unique_proof_invocation(methods,root.operation@,i)
+        && methods[i].output_contract.is_none() && native_arguments(methods[i].argv@, file, root.path@)
+}
+
+fn planned_native_root(file: &str, root: &SourceProofRoot, methods: &Vec<super::ProofInvocation>,
+    scopes: &Vec<SourceMethodScope>) -> (valid: bool)
+    ensures valid == native_root_planned(file@,root,methods@,scopes@),
+{
+    if !unique_native_owner(scopes,root.operation.as_str()) { return false; }
+    let i = match super::find_proof_invocation(methods,root.operation.as_str()) {
+        Ok(index) => index, Err(_) => { return false; },
+    };
+    proof {
+        if native_root_planned(file@,root,methods@,scopes@) {
+            let j = choose|j:int| super::unique_proof_invocation(methods@,root.operation@,j)
+                && methods@[j].output_contract.is_none()
+                && native_arguments(methods@[j].argv@,file@,root.path@);
+            assert(j == i as int);
+        }
+    }
+    methods[i].output_contract.is_none() && valid_native_arguments(methods[i].argv,file,root.path.as_str())
+}
+
 pub open spec fn file_plan_error(
     file: &SourceFile, nodes: Seq<String>, methods: Seq<super::ProofInvocation>,
     scopes: Seq<SourceMethodScope>, require_classification: bool, evidence: &continuity::Continuity, index: int,
@@ -1524,8 +1633,14 @@ pub open spec fn file_plan_error(
         let declaration = file.verification.unwrap();
         if index < 0 || index >= declaration.roots.len() { None }
         else if (file_affected(file, nodes) || root_affected(&declaration.roots[index], nodes, scopes))
-            && !root_planned(&declaration.roots[index], methods) {
-            Some(("E_VERUS_COVERAGE: declared root lacks a unique strict Verus invocation in the selected plan: "@, file.path@))
+            && !(if matches!(declaration.role, SourceRole::NativeProgram) {
+                native_root_planned(file.path@,&declaration.roots[index],methods,scopes)
+            } else { root_planned(&declaration.roots[index], methods) }) {
+            if matches!(declaration.role, SourceRole::NativeProgram) {
+                Some(("E_NATIVE_SOURCE: declared source lacks a selected native check: "@, file.path@))
+            } else {
+                Some(("E_VERUS_COVERAGE: declared root lacks a unique strict Verus invocation in the selected plan: "@, file.path@))
+            }
         } else { file_plan_error(file, nodes, methods, scopes, require_classification, evidence, index + 1) }
     }
 }
@@ -1566,9 +1681,16 @@ fn validate_file_plan<'a>(
     {
         if (affected_node("file:", file.path.as_str(), nodes)
             || affected_root(&declaration.roots[i], nodes, scopes))
-            && !planned_root(&declaration.roots[i], methods) {
-            return Err(CoverageError { message: "E_VERUS_COVERAGE: declared root lacks a unique strict Verus invocation in the selected plan: ",
-                path: file.path.as_str() });
+        {
+            if matches!(declaration.role,SourceRole::NativeProgram) {
+                if !planned_native_root(file.path.as_str(),&declaration.roots[i],methods,scopes) {
+                    return Err(CoverageError { message: "E_NATIVE_SOURCE: declared source lacks a selected native check: ",
+                        path: file.path.as_str() });
+                }
+            } else if !planned_root(&declaration.roots[i], methods) {
+                return Err(CoverageError { message: "E_VERUS_COVERAGE: declared root lacks a unique strict Verus invocation in the selected plan: ",
+                    path: file.path.as_str() });
+            }
         }
         i += 1;
     }
@@ -1891,7 +2013,7 @@ pub open spec fn proof_roots_use_registered_operations(
         None => true,
         Some(declaration) => match &declaration.role {
             SourceRole::Data => declaration.roots.len() == 0,
-            SourceRole::Program | SourceRole::Specification =>
+            SourceRole::Program | SourceRole::NativeProgram | SourceRole::Specification =>
                 forall|i: int| 0 <= i < declaration.roots.len() ==>
                     proof_root_operation_registered(
                         #[trigger] &declaration.roots[i], operations),
@@ -1996,7 +2118,7 @@ pub fn proof_roots_have_registered_operations(
     };
     match &declaration.role {
         SourceRole::Data => { return declaration.roots.len() == 0; },
-        SourceRole::Program | SourceRole::Specification => {},
+        SourceRole::Program | SourceRole::NativeProgram | SourceRole::Specification => {},
     }
     let mut i = 0;
     let mut valid = true;

@@ -1188,6 +1188,7 @@ fn proof_roots_must_name_registered_execution_operations() {
 
 fn planned_source() -> (file: policy::sources::SourceFile)
     ensures file.path@ == "file"@, file.verification.is_some(),
+        matches!(file.verification.unwrap().role, SourceRole::Program),
         file.verification.unwrap().roots.len() == 1,
         file.verification.unwrap().roots[0].path@ == "root"@,
         file.verification.unwrap().roots[0].operation@ == "proof"@,
@@ -1347,6 +1348,7 @@ fn proof_impact_uses_complete_nodes_and_the_matching_registered_operation() {
 
 fn planned_pair() -> (file: policy::sources::SourceFile)
     ensures file.path@ == "file"@, file.verification.is_some(),
+        matches!(file.verification.unwrap().role, SourceRole::Program),
         file.verification.unwrap().roots.len() == 2,
         file.verification.unwrap().roots[0].path@ == "r"@,
         file.verification.unwrap().roots[0].operation@ == "proof"@,
@@ -2690,4 +2692,25 @@ fn compiler_records_without_blank_lines_preserve_exact_source_bindings() {
     let wrong = b"o.d: a\no: a\na:\n# checksum:sha256=e file_len:1 a\n";
     assert!(!matches_cargo_dependency(wrong, &targets, &sources));
     assert!(!matches_dependency_content(wrong, b"o", &sources));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn only_the_selected_native_source_and_consumer_form_a_native_operation() {
+    use policy::sources::valid_native_arguments;
+    let fixture = "tools/known.json";
+    let source = "tools/fingerprint.lean";
+    let args: Vec<String> = ["native-source-v1", "lean-check", source, fixture]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert!(valid_native_arguments(&args, source, fixture));
+    assert!(!valid_native_arguments(&args, source, "tools/other.json"));
+    assert!(!valid_native_arguments(&args, "tools/other.lean", fixture));
+    assert!(!valid_native_arguments(&args, source, source));
+    let rust: Vec<String> = ["native-source-v1", "lean-check", "policy.rs", fixture]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert!(!valid_native_arguments(&rust, "policy.rs", fixture));
 }

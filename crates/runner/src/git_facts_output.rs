@@ -79,11 +79,106 @@ impl Binding {
             })
             .collect();
         if state == "passed" {
+            let native_required = self.registry.as_ref().is_ok_and(|registry| {
+                registry.files.entries.iter().any(|file| {
+                    file.verification.as_ref().is_some_and(|d| {
+                        matches!(d.role, verifier::sources::SourceRole::NativeProgram)
+                            && d.roots.iter().any(|root| root.operation == operation)
+                    })
+                })
+            });
             let mut matching = self
                 .methods
                 .iter()
                 .filter(|method| method.operation == operation);
-            if let (Some(method), None) = (matching.next(), matching.next()) {
+            let selected = match (matching.next(), matching.next()) {
+                (Some(m), None) => Some(m),
+                _ => None,
+            };
+            if native_required
+                && !selected
+                    .is_some_and(|m| m.argv.first().is_some_and(|a| a == "native-source-v1"))
+            {
+                return Err("native source requires its uniquely registered method".into());
+            }
+            if let Some(method) = selected {
+                if method
+                    .argv
+                    .first()
+                    .is_some_and(|arg| arg == "native-source-v1")
+                {
+                    let receipt = original
+                        .as_ref()
+                        .ok_or("missing native operation original")?;
+                    let [_, _, source, consumer] = method.argv.as_slice() else {
+                        return Err("invalid registered native arguments".into());
+                    };
+                    let runner = receipt.argv.first().map(Path::new);
+                    if method.output_contract.is_some()
+                        || receipt.operation != operation
+                        || receipt.argv.get(1..) != Some(method.argv.as_slice())
+                        || !runner.is_some_and(|p| {
+                            p.is_absolute()
+                                && p.file_name().and_then(|s| s.to_str()) == Some("chrono-harness")
+                        })
+                        || !crate::route_evidence::successful_group(
+                            receipt.exit,
+                            receipt.failed,
+                            receipt.dependency.is_some(),
+                            receipt.artifact.is_some(),
+                        )
+                    {
+                        return Err(
+                            "native operation does not match its registered runner and plan".into(),
+                        );
+                    }
+                    let files = &self.registry.as_ref().map_err(|e| e.clone())?.files.entries;
+                    let mut found = false;
+                    for file in files {
+                        let Some(declaration) = &file.verification else {
+                            continue;
+                        };
+                        for root in declaration
+                            .roots
+                            .iter()
+                            .filter(|r| r.operation == operation)
+                        {
+                            if found
+                                || !matches!(
+                                    declaration.role,
+                                    verifier::sources::SourceRole::NativeProgram
+                                )
+                                || &file.path != source
+                                || &root.path != consumer
+                            {
+                                return Err("native operation must cover its one registered source and check".into());
+                            }
+                            found = true;
+                        }
+                    }
+                    let paths = vec![source.clone(), consumer.clone()];
+                    if !found
+                        || paths
+                            .iter()
+                            .any(|p| !matches!(input.mode(p).as_deref(), Some("100644" | "100755")))
+                    {
+                        return Err(
+                            "native execution lacks regular candidate source and consumer".into(),
+                        );
+                    }
+                    let bytes = input.blobs(&paths)?;
+                    let [code, test] = bytes.as_slice() else {
+                        return Err("missing native candidate inputs".into());
+                    };
+                    return crate::native_source::bind(
+                        input.commit,
+                        &method.argv,
+                        code,
+                        test,
+                        &receipt.stdout,
+                        method.output_limit_bytes,
+                    );
+                }
                 if let Some(roots) = crate::route_evidence::cargo_roots(&method.argv) {
                     let receipt = original.as_ref().ok_or("missing Cargo proof operation")?;
                     let contract = method
