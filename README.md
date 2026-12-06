@@ -93,6 +93,8 @@ workflow 判官通过同一会话的 `shallow-boundaries` 读取 Git 报出的�
 候选树的 gitlink 必须与父仓 stage 0 索引一致，并在同一提交的普通 `.gitmodules` blob 中声明。空的未初始化目录只验证父仓 gitlink。已初始化的子模块还须在固定提交上，索引和实际文件须匹配子树，且不能有未跟踪文件，包括忽略文件。缺失、索引或提交变动、隐藏索引条目及嵌套 gitlink 均按父仓路径报告。`tree-entries` 保留父树的 `160000`、`commit` 和原 OID。读取子文件的操作另需登记其输入。
 
 
+`chrono-harness native-source-v1 lean-check SOURCE CONSUMER` 在仓库根目录读取 HEAD 中登记的两个文件。若 CONSUMER 是 Lean 文件，它的前两个非空行依次为 `import Project.Module` 和 `#check Project.declaration`。SOURCE 的路径以 `Project/Module.lean` 结尾。命令在独立目录编译 SOURCE，再用 Lean 检查 CONSUMER 中的类型断言和例子。请通过项目的 Lake 环境提供导入依赖。检查会核实声明属于登记模块、实际导入的对象来自本次编译，警告或类型错误使操作失败。成功回执包含两个 Git 文件的摘要、编译与检查进程以及压缩的 `.olean`。检查 `ByteArray → String` 的固定输入输出时，CONSUMER 可用已有 JSON 格式，包含 `symbol`、`input` 和 `expected_utf8`。
+
 独立 routes 通过 `source-coverage-v1` 提交两个固定端点、受影响节点、登记方法的 owner/tool/operation 与选中证明调用的 argv、输出合同和输出上限。runner 返回两端提交、实际 Git 观察及首个验证错误。Git 来源支持原判官封存请求、已有观察和旧式未绑定读取。完整库存与选中根使用同一份连续性证据。
 
 `check-invocation-v1` 在 `template` 模式核对原始入口、参数模板和绑定，在 `request` 模式核对封存请求、宿主配置的规范入口和短式准备原件。成功输出 JSON null，失败返回 2 并写明原因。
