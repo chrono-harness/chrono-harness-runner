@@ -2863,15 +2863,30 @@ pub fn cli_main() -> std::process::ExitCode {
         return 2.into();
     }
     if mode.as_deref() == Some(std::ffi::OsStr::new("native-source-v1")) {
-        let args: Vec<_> = std::env::args_os().skip(2).collect();
-        let fields: Vec<_> = args.iter().map(|a| a.to_str()).collect();
-        let [Some(kind), Some(source), Some(consumer)] = fields.as_slice() else {
-            eprintln!("E_USAGE: native-source-v1 KIND SOURCE CONSUMER");
+        let args: Option<Vec<_>> = std::env::args_os()
+            .skip(2)
+            .map(|arg| arg.into_string().ok())
+            .collect();
+        let Some(request) = args
+            .as_deref()
+            .and_then(|args| native_source::Invocation::parse(args).ok())
+        else {
+            if args
+                .as_ref()
+                .and_then(|args| args.first())
+                .is_some_and(|kind| kind == "lean-import")
+            {
+                eprintln!(
+                    "E_USAGE: native-source-v1 lean-import SOURCE CONSUMER SOURCE_MODULE CONSUMER_MODULE"
+                );
+            } else {
+                eprintln!("E_USAGE: native-source-v1 KIND SOURCE CONSUMER");
+            }
             return 2.into();
         };
         let result = std::env::current_dir()
             .map_err(|e| e.to_string())
-            .and_then(|root| native_source::execute(&root, kind, source, consumer))
+            .and_then(|root| native_source::execute(&root, request))
             .and_then(|receipt| {
                 serde_json::to_writer(std::io::stdout().lock(), &receipt).map_err(|e| e.to_string())
             });

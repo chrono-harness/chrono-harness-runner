@@ -2755,6 +2755,53 @@ fn only_the_selected_native_source_and_consumer_form_a_native_operation() {
         assert_eq!(valid_native_arguments(&typed, source, consumer), accepted);
         assert!(!valid_native_arguments(&typed, consumer, source));
     }
+    let module_pair = [
+        "native-source-v1",
+        "lean-import",
+        "pkg/A.lean",
+        "pkg/B.lean",
+        "A",
+        "B",
+    ];
+    let mut module_pair: Vec<String> = module_pair.into_iter().map(str::to_owned).collect();
+    assert!(valid_native_arguments(
+        &module_pair,
+        "pkg/A.lean",
+        "pkg/B.lean"
+    ));
+    assert!(!valid_native_arguments(
+        &module_pair,
+        "pkg/B.lean",
+        "pkg/A.lean"
+    ));
+    module_pair[5] = "A".into();
+    assert!(!valid_native_arguments(
+        &module_pair,
+        "pkg/A.lean",
+        "pkg/B.lean"
+    ));
+    module_pair.pop();
+    assert!(!valid_native_arguments(
+        &module_pair,
+        "pkg/A.lean",
+        "pkg/B.lean"
+    ));
+    let imports = vec![
+        "/compiled/Source.olean".to_owned(),
+        "/other/Consumer.olean".to_owned(),
+    ];
+    assert!(policy::sources::direct_lean_import(
+        &imports,
+        "/compiled/Source.olean"
+    ));
+    assert!(!policy::sources::direct_lean_import(
+        &imports,
+        "/other/Source.olean"
+    ));
+    assert!(!policy::sources::direct_lean_import(
+        &vec![String::new()],
+        ""
+    ));
     let rust: Vec<String> = ["native-source-v1", "lean-check", "policy.rs", fixture]
         .into_iter()
         .map(str::to_owned)

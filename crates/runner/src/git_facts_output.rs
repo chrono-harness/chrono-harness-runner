@@ -113,9 +113,8 @@ impl Binding {
                     let receipt = original
                         .as_ref()
                         .ok_or("missing native operation original")?;
-                    let [_, _, source, consumer] = method.argv.as_slice() else {
-                        return Err("invalid registered native arguments".into());
-                    };
+                    let request = crate::native_source::Invocation::parse(&method.argv[1..])?;
+                    let (source, consumer) = (request.source, request.consumer);
                     let runner = receipt.argv.first().map(Path::new);
                     if method.output_contract.is_some()
                         || receipt.operation != operation
@@ -149,17 +148,17 @@ impl Binding {
                         {
                             use verifier::sources::SourceRole;
                             match declaration.role {
-                                SourceRole::NativeProgram if !found_source && &file.path == source && &root.path == consumer => {
+                                SourceRole::NativeProgram if !found_source && file.path == source && root.path == consumer => {
                                     found_source = true;
                                 }
-                                SourceRole::NativeTest if !found_test && &file.path == consumer && &root.path == source => {
+                                SourceRole::NativeTest if !found_test && file.path == consumer && root.path == source => {
                                     found_test = true;
                                 }
                                 _ => return Err("native operation must cover its one registered source and check".into()),
                             }
                         }
                     }
-                    let paths = vec![source.clone(), consumer.clone()];
+                    let paths = vec![source.to_owned(), consumer.to_owned()];
                     if !found_source
                         || paths
                             .iter()
