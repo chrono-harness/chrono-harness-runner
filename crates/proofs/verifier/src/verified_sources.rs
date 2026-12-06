@@ -1538,6 +1538,13 @@ fn has_path_suffix(text: &str, suffix: &str) -> (matched: bool)
     value.len() >= end.len() && matches_at(value, value.len() - end.len(), end)
 }
 
+/// Only dependency entries may be supplied from a host's existing Lean package.
+pub fn reuse_lean_dependency(private_entry_exists: bool, selected_module_artifact: bool) -> (reuse: bool)
+    ensures reuse == (!private_entry_exists && !selected_module_artifact),
+{
+    !private_entry_exists && !selected_module_artifact
+}
+
 pub open spec fn native_arguments(args: Seq<String>, file: Seq<char>, consumer: Seq<char>) -> bool {
     args.len() == 4 && args[0]@ == "native-source-v1"@
         && args[2]@ == file && args[3]@ == consumer && file != consumer

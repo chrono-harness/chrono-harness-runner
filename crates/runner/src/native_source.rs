@@ -308,6 +308,53 @@ run_cmd do
         }
     }
 
+    // Lean chooses the first search root owning a package, even for a sibling
+    // absent there. Reuse the active Lake package along the chosen module path.
+    fn link_lean_dependencies(
+        root: &Path,
+        private: &Path,
+        module: &LeanModule<'_>,
+        search: &[PathBuf],
+    ) -> Result<(), String> {
+        let parts: Vec<_> = module.name.split('.').collect();
+        let package = parts[0];
+        let Some(base) = search.iter().map(|path| root.join(path)).find(|path| {
+            path.join(package).is_dir() || path.join(package).with_extension("olean").exists()
+        }) else {
+            return Ok(());
+        };
+
+        let mut original = base;
+        let mut overlay = private.to_path_buf();
+        for (index, part) in parts.iter().enumerate() {
+            if !original.is_dir() {
+                break;
+            }
+            let prefix = format!("{part}.");
+            let is_module = index + 1 == parts.len();
+            for entry in fs::read_dir(&original).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let name = entry.file_name();
+                let is_stem = name == *part;
+                let same_artifact = name.as_encoded_bytes().starts_with(prefix.as_bytes());
+                // Other top-level packages already retain their original search order.
+                if index == 0 && !is_stem && !same_artifact {
+                    continue;
+                }
+                let dest = overlay.join(&name);
+                if crate::verified_verifier::sources::reuse_lean_dependency(
+                    dest.symlink_metadata().is_ok(),
+                    is_module && same_artifact,
+                ) {
+                    std::os::unix::fs::symlink(entry.path(), dest).map_err(|e| e.to_string())?;
+                }
+            }
+            original.push(part);
+            overlay.push(part);
+        }
+        Ok(())
+    }
+
     fn compile_lean(
         root: &Path,
         directory: &Path,
@@ -342,7 +389,11 @@ run_cmd do
         let bytes = fs::read(&object).map_err(|e| e.to_string())?;
         let mut paths = vec![directory.to_path_buf()];
         if let Some(env) = std::env::var_os("LEAN_PATH") {
-            paths.extend(std::env::split_paths(&env));
+            let search: Vec<_> = std::env::split_paths(&env).collect();
+            if module.declaration.is_some() {
+                link_lean_dependencies(root, directory, module, &search)?;
+            }
+            paths.extend(search);
         }
         let search = std::env::join_paths(paths).map_err(|e| e.to_string())?;
         spec.env.insert(
