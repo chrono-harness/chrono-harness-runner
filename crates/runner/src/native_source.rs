@@ -24,13 +24,15 @@ mod runtime {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    const PYTHON_TEST: &str = r#"import json, pathlib, sys, types, unittest
-source, check = (pathlib.Path(name).resolve() for name in sys.argv[1:])
-program, tests = json.load(sys.stdin)
+    const PYTHON_HEADER: &str = "import json, pathlib, sys, types, unittest\n";
+    const PYTHON_INPUT: &str = r#"source, check = (pathlib.Path(name).resolve() for name in sys.argv[1:])
+"#;
+    const PYTHON_PATH: &str = r#"program, tests = json.load(sys.stdin)
 sys.path[:0] = [str(source.parent), str(check.parent)]
-def load(path, content):
-    module = types.ModuleType(path.stem)
-    module.__file__ = str(path)
+"#;
+    const PYTHON_MODULE: &str =
+        "def load(path, content):\n    module = types.ModuleType(path.stem)\n";
+    const PYTHON_LOADER: &str = r#"    module.__file__ = str(path)
     sys.modules[module.__name__] = module
     code = compile(content, str(path), "exec", dont_inherit=True)
     exec(code, module.__dict__)
@@ -46,17 +48,67 @@ codes = {id(code) for code in functions(original) if code is not original}
 def observe(frame, event, arg):
     if event == "call" and id(frame.f_code) in codes:
         exercised.add(frame.f_code.co_name)
-fixture, _ = load(check, bytes(tests))
-suite = unittest.defaultTestLoader.loadTestsFromModule(fixture)
-sys.setprofile(observe)
+"#;
+    const PYTHON_SUITE: &str = "fixture, _ = load(check, bytes(tests))\nsuite = unittest.defaultTestLoader.loadTestsFromModule(fixture)\n";
+    const PYTHON_RUN: &str = r#"sys.setprofile(observe)
 try:
     result = unittest.TextTestRunner(stream=sys.stderr).run(suite)
 finally:
     sys.setprofile(None)
 if not result.wasSuccessful() or not exercised or result.testsRun <= len(result.skipped):
     raise SystemExit("native source or its registered test was not exercised successfully")
-print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
 "#;
+    const PYTHON_RESULT: &str =
+        "print(json.dumps({\"tests\": result.testsRun, \"calls\": sorted(exercised)}))\n";
+
+    fn python_test(case: Option<&str>) -> String {
+        if case.is_some() {
+            let input =
+                "source, check = (pathlib.Path(name).resolve() for name in sys.argv[1:3])\n";
+            let module = r#"def load(path, content):
+    name = path.stem
+    if path.is_relative_to(check.parent):
+        name = ".".join(path.relative_to(check.parent).with_suffix("").parts)
+    module = types.ModuleType(name)
+    module.__package__ = name.rpartition(".")[0]
+"#;
+            let suite = r#"fixture, _ = load(check, bytes(tests))
+case = sys.argv[3]
+class_name, method = case.split(".")
+owner = getattr(fixture, class_name)
+if not isinstance(owner, type) or not issubclass(owner, unittest.TestCase):
+    raise SystemExit("expected a registered unittest.TestCase")
+suite = unittest.TestSuite([owner(method)])
+if suite.countTestCases() != 1:
+    raise SystemExit("expected one registered unittest method")
+"#;
+            let report = r#"print(json.dumps({"case": case, "tests": result.testsRun, "calls": sorted(exercised)}))
+"#;
+            [
+                PYTHON_HEADER,
+                input,
+                PYTHON_PATH,
+                module,
+                PYTHON_LOADER,
+                suite,
+                PYTHON_RUN,
+                report,
+            ]
+            .concat()
+        } else {
+            [
+                PYTHON_HEADER,
+                PYTHON_INPUT,
+                PYTHON_PATH,
+                PYTHON_MODULE,
+                PYTHON_LOADER,
+                PYTHON_SUITE,
+                PYTHON_RUN,
+                PYTHON_RESULT,
+            ]
+            .concat()
+        }
+    }
 
     #[derive(Debug, Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
@@ -80,6 +132,8 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
     #[serde(deny_unknown_fields)]
     pub(crate) struct LeanCompilation {
         process: ProcessResult,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lake_prefix: Option<ProcessResult>,
         olean_sha256: String,
         olean_bytes: usize,
         olean_zlib: Vec<u8>,
@@ -90,12 +144,15 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
     struct PythonResult {
         tests: usize,
         calls: Vec<String>,
+        #[serde(default)]
+        case: Option<String>,
     }
 
     pub(crate) struct Invocation<'a> {
         pub kind: &'a str,
         pub source: &'a str,
         pub consumer: &'a str,
+        case: Option<&'a str>,
         module: Option<&'a str>,
         consumer_module: Option<&'a str>,
     }
@@ -103,13 +160,49 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
     impl<'a> Invocation<'a> {
         pub(crate) fn parse(args: &'a [String]) -> Result<Self, String> {
             match args {
-                [kind, source, consumer] if kind != "lean-import" => Ok(Self {
-                    kind,
-                    source,
-                    consumer,
-                    module: None,
-                    consumer_module: None,
-                }),
+                [kind, source, consumer]
+                    if kind != "lean-import" && kind != "lake-config" && kind != "python-case" =>
+                {
+                    Ok(Self {
+                        kind,
+                        source,
+                        consumer,
+                        module: None,
+                        consumer_module: None,
+                        case: None,
+                    })
+                }
+                [kind, source, consumer, case]
+                    if kind == "python-case"
+                        && case.split_once('.').is_some_and(|(class, method)| {
+                            qualified(class) && qualified(method) && !method.contains('.')
+                        }) =>
+                {
+                    Ok(Self {
+                        kind,
+                        source,
+                        consumer,
+                        case: Some(case),
+                        module: None,
+                        consumer_module: None,
+                    })
+                }
+                [kind, source, consumer, name]
+                    if kind == "lake-config"
+                        && Path::new(source).ends_with("lakefile.lean")
+                        && qualified(name)
+                        && name != "lakefile"
+                        && Path::new(consumer).ends_with(module_source(name)) =>
+                {
+                    Ok(Self {
+                        kind,
+                        source,
+                        consumer,
+                        case: None,
+                        module: Some("lakefile"),
+                        consumer_module: Some(name),
+                    })
+                }
                 [kind, source, consumer, module, name]
                     if kind == "lean-import"
                         && qualified(module)
@@ -121,13 +214,12 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
                         kind,
                         source,
                         consumer,
+                        case: None,
                         module: Some(module),
                         consumer_module: Some(name),
                     })
                 }
-                _ => Err(
-                    "expected KIND SOURCE CONSUMER, plus both module names for lean-import".into(),
-                ),
+                _ => Err("unsupported native invocation or missing registration arguments".into()),
             }
         }
     }
@@ -144,12 +236,14 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
             consumer_module,
             ..
         } = *invocation;
+        let python = python_test(invocation.case);
         let (program, args) = match kind {
-            "python-unittest" if source.ends_with(".py") && consumer.ends_with(".py") => (
-                "python3",
-                vec!["-I", "-B", "-c", PYTHON_TEST, source, consumer],
-            ),
-            "lean-check" | "lean-import"
+            "python-unittest" | "python-case"
+                if source.ends_with(".py") && consumer.ends_with(".py") =>
+            {
+                ("python3", vec!["-I", "-B", "-c", &python, source, consumer])
+            }
+            "lean-check" | "lean-import" | "lake-config"
                 if source.ends_with(".lean")
                     && consumer.ends_with(".lean")
                     && source != consumer =>
@@ -162,6 +256,9 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
             _ => return Err("unsupported native source/check pair".into()),
         };
         let mut args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        if let Some(case) = invocation.case {
+            args.push(case.to_string());
+        }
         if let Some(name) = consumer_module {
             let file = root.join(consumer);
             let base = file
@@ -304,8 +401,10 @@ run_cmd do
         module: Option<&LeanModule<'_>>,
     ) -> Result<Vec<u8>, String> {
         match kind {
-            "python-unittest" => serde_json::to_vec(&(source, consumer)).map_err(|e| e.to_string()),
-            "lean-import" => {
+            "python-unittest" | "python-case" => {
+                serde_json::to_vec(&(source, consumer)).map_err(|e| e.to_string())
+            }
+            "lean-import" | "lake-config" => {
                 let build = compilation.ok_or("missing compiled Lean module")?;
                 if !crate::verified_identifiers::valid_digest_text(&build.olean_sha256) {
                     return Err("invalid compiled Lean object digest".into());
@@ -374,13 +473,13 @@ run_cmd do
     }
 
     fn successful(
-        kind: &str,
+        request: &Invocation<'_>,
         p: &ProcessResult,
         compilation: Option<&LeanCompilation>,
     ) -> Result<(), String> {
         complete(p)?;
-        match kind {
-            "lean-check" | "lean-import"
+        match request.kind {
+            "lean-check" | "lean-import" | "lake-config"
                 if compilation.is_some_and(|build| {
                     p.stdout.lines().last()
                         == Some(format!("chrono:lean-check:{}", build.olean_sha256).as_str())
@@ -388,10 +487,14 @@ run_cmd do
             {
                 Ok(())
             }
-            "python-unittest" => {
+            "python-unittest" | "python-case" => {
                 let last = p.stdout.lines().last().unwrap_or("");
                 let report: PythonResult = serde_json::from_str(last).map_err(|e| e.to_string())?;
-                if report.tests > 0 && !report.calls.is_empty() {
+                if report.tests > 0
+                    && !report.calls.is_empty()
+                    && report.case.as_deref() == request.case
+                    && (request.case.is_none() || report.tests == 1)
+                {
                     Ok(())
                 } else {
                     Err("native Python test did not exercise the declared source".into())
@@ -455,6 +558,7 @@ run_cmd do
         spec: &mut CommandSpec,
         module: &LeanModule<'_>,
         named_import: bool,
+        lake_prefix: Option<ProcessResult>,
     ) -> Result<LeanCompilation, String> {
         let unit = directory.join(module.relative_source());
         fs::create_dir_all(unit.parent().ok_or("missing Lean module directory")?)
@@ -474,6 +578,11 @@ run_cmd do
             to_arg(&object)?,
             to_arg(&unit)?,
         ];
+        if let Some(prefix) = &lake_prefix {
+            let flag = lake_plugin(prefix, std::env::consts::DLL_EXTENSION)?;
+            compiler.args.push(flag.clone());
+            spec.args.push(flag);
+        }
         let process = run_process(root, &compiler, &[])?;
         complete(&process)?;
         let metadata = fs::symlink_metadata(&object).map_err(|e| e.to_string())?;
@@ -499,6 +608,7 @@ run_cmd do
         );
         Ok(LeanCompilation {
             process: crate::prepared::process_identities(process),
+            lake_prefix: lake_prefix.map(crate::prepared::process_identities),
             olean_sha256: sha256(&bytes),
             olean_bytes: bytes.len(),
             olean_zlib: miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 1),
@@ -529,6 +639,24 @@ run_cmd do
             return Err("native interpreter process disagrees with its registered command or original streams".into());
         }
         Ok(())
+    }
+
+    fn prefix_command(spec: &CommandSpec) -> CommandSpec {
+        let mut prefix = spec.clone();
+        prefix.args = vec!["--print-prefix".into()];
+        prefix
+    }
+
+    fn lake_plugin(prefix: &ProcessResult, extension: &str) -> Result<String, String> {
+        let mut lines = prefix.stdout.lines();
+        let path = Path::new(lines.next().unwrap_or(""));
+        if !path.is_absolute() || lines.next().is_some() || !matches!(extension, "dylib" | "so") {
+            return Err("unsupported Lake compiler prefix or library".into());
+        }
+        let library = path
+            .join("lib/lean")
+            .join(format!("libLake_shared.{extension}"));
+        Ok(format!("--plugin={}", library.display()))
     }
 
     fn import_command(spec: &CommandSpec) -> CommandSpec {
@@ -593,22 +721,51 @@ run_cmd do
                 "native receipt does not bind the selected candidate source and consumer".into(),
             );
         }
-        let spec = command(&r.process.cwd, &request)?;
+        let mut spec = command(&r.process.cwd, &request)?;
+        let prefix = r
+            .compilation
+            .as_ref()
+            .and_then(|build| build.lake_prefix.as_ref());
+        if (kind == "lake-config") != prefix.is_some() {
+            return Err("wrong Lake compiler evidence".into());
+        }
+        if let Some(prefix) = prefix {
+            original_process(prefix, &prefix_command(&spec), &[])?;
+            let flag = r.process.argv.last().ok_or("missing Lake plugin")?;
+            let extension = flag.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+            if prefix.cwd != r.process.cwd
+                || prefix.executable != r.process.executable
+                || prefix.sha256 != r.process.sha256
+                || *flag != lake_plugin(prefix, extension)?
+            {
+                return Err("Lake plugin disagrees with the selected compiler installation".into());
+            }
+            spec.args.push(flag.clone());
+        }
         let module = LeanModule::selected(kind, source, consumer, test, imported)?;
         original_process(
             &r.process,
             &spec,
             &interpreter_input(kind, code, test, r.compilation.as_ref(), module.as_ref())?,
         )?;
-        successful(kind, &r.process, r.compilation.as_ref())?;
-        if (kind == "lean-import") != r.direct_imports.is_some() {
+        successful(&request, &r.process, r.compilation.as_ref())?;
+        if imported.is_some() != r.direct_imports.is_some() {
             return Err("wrong Lean dependency evidence".into());
         }
         match (kind, r.compilation) {
-            ("python-unittest", None) => Ok(()),
-            ("lean-check" | "lean-import", Some(build)) => {
+            ("python-unittest" | "python-case", None) => Ok(()),
+            ("lean-check" | "lean-import" | "lake-config", Some(build)) => {
                 let p = &build.process;
-                let [_, flag, dir, out_flag, olean, unit] = p.argv.as_slice() else {
+                let args = if build.lake_prefix.is_some() {
+                    let (plugin, args) = p.argv.split_last().ok_or("missing Lake compilation")?;
+                    if Some(plugin) != spec.args.last() {
+                        return Err("wrong Lake compilation plugin".into());
+                    }
+                    args
+                } else {
+                    p.argv.as_slice()
+                };
+                let [_, flag, dir, out_flag, olean, unit] = args else {
                     return Err("missing Lean compilation command".into());
                 };
                 let d = Path::new(dir);
@@ -692,6 +849,13 @@ run_cmd do
             .map(|_| tempfile::tempdir())
             .transpose()
             .map_err(|e| e.to_string())?;
+        let lake_prefix = if kind == "lake-config" {
+            let prefix = run_process(root, &prefix_command(&spec), &[])?;
+            complete(&prefix)?;
+            Some(prefix)
+        } else {
+            None
+        };
         let compilation = scratch
             .as_ref()
             .zip(module.as_ref())
@@ -703,6 +867,7 @@ run_cmd do
                     &mut spec,
                     unit,
                     consumer.ends_with(".lean"),
+                    lake_prefix,
                 )
             })
             .transpose()?;
@@ -713,7 +878,7 @@ run_cmd do
         };
         let input = interpreter_input(kind, code, test, compilation.as_ref(), module.as_ref())?;
         let process = run_process(root, &spec, &input)?;
-        successful(kind, &process, compilation.as_ref())?;
+        successful(&request, &process, compilation.as_ref())?;
         if let (Some(deps), Some(build)) = (&direct_imports, &compilation) {
             let object = build.process.argv.get(4).ok_or("missing compiler object")?;
             check_import(deps, &process, object, &spec, test)?;

@@ -1548,13 +1548,17 @@ pub fn reuse_lean_dependency(private_entry_exists: bool, selected_module_artifac
 pub open spec fn native_arguments(args: Seq<String>, file: Seq<char>, consumer: Seq<char>) -> bool {
     args.len() >= 4 && args[0]@ == "native-source-v1"@
         && args[2]@ == file && args[3]@ == consumer && file != consumer
-        && ((args.len() == 4 && args[1]@ == "python-unittest"@
+        && (((args.len() == 4 && args[1]@ == "python-unittest"@
+                || args.len() == 5 && args[1]@ == "python-case"@ && args[4]@.len() > 0)
                 && path_suffix(vstd::utf8::encode_utf8(file), vstd::utf8::encode_utf8(".py"@))
                 && path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".py"@)))
             || (args.len() == 4 && args[1]@ == "lean-check"@
                 && path_suffix(vstd::utf8::encode_utf8(file), vstd::utf8::encode_utf8(".lean"@))
                 && (path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".json"@))
                     || path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".lean"@))))
+            || (args.len() == 5 && args[1]@ == "lake-config"@ && args[4]@.len() > 0
+                && (file == "lakefile.lean"@ || path_suffix(vstd::utf8::encode_utf8(file), vstd::utf8::encode_utf8("/lakefile.lean"@)))
+                && path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".lean"@)))
             || (args.len() == 6 && args[1]@ == "lean-import"@ && args[4]@.len() > 0 && args[5]@.len() > 0 && args[4]@ != args[5]@
                 && path_suffix(vstd::utf8::encode_utf8(file), vstd::utf8::encode_utf8(".lean"@))
                 && path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".lean"@))))
@@ -1566,10 +1570,13 @@ pub fn valid_native_arguments(args: &Vec<String>, file: &str, consumer: &str) ->
     args.len() >= 4 && super::equal_text(args[0].as_str(), "native-source-v1")
         && super::equal_text(args[2].as_str(), file) && super::equal_text(args[3].as_str(), consumer)
         && !super::equal_text(file, consumer)
-        && ((args.len() == 4 && super::equal_text(args[1].as_str(), "python-unittest")
+        && (((args.len() == 4 && super::equal_text(args[1].as_str(), "python-unittest")
+                || args.len() == 5 && super::equal_text(args[1].as_str(), "python-case") && !args[4].as_str().is_empty())
                 && has_path_suffix(file, ".py") && has_path_suffix(consumer, ".py"))
             || (args.len() == 4 && super::equal_text(args[1].as_str(), "lean-check")
                 && has_path_suffix(file, ".lean") && (has_path_suffix(consumer, ".json") || has_path_suffix(consumer, ".lean")))
+            || (args.len() == 5 && super::equal_text(args[1].as_str(), "lake-config") && !args[4].as_str().is_empty()
+                && (super::equal_text(file, "lakefile.lean") || has_path_suffix(file, "/lakefile.lean")) && has_path_suffix(consumer, ".lean"))
             || (args.len() == 6 && super::equal_text(args[1].as_str(), "lean-import")
                 && !args[4].as_str().is_empty() && !args[5].as_str().is_empty() && !super::equal_text(args[4].as_str(),args[5].as_str())
                 && has_path_suffix(file, ".lean") && has_path_suffix(consumer, ".lean")))
