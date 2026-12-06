@@ -43,6 +43,15 @@ fn typed_lean_selection_binds_the_source_and_the_consumer(
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn imported_siblings_cannot_replace_a_selected_lean_artifact() {
+    let sibling = policy::sources::reuse_lean_dependency(false, false);
+    let candidate = policy::sources::reuse_lean_dependency(true, false);
+    let missing_companion = policy::sources::reuse_lean_dependency(false, true);
+    let compiled = policy::sources::reuse_lean_dependency(true, true);
+    expect_verifier_true(sibling && !candidate && !missing_companion && !compiled);
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn cargo_root_selection_requires_the_registered_argument_and_root() {
     let args = vec!["check.sh".to_string(), "--cargo-verus-roots".to_string(),
         "production.rs".to_string(), "independent.rs".to_string()];
