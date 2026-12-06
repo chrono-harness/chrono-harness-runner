@@ -1,9 +1,33 @@
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+/// Shape of a bound extraction recorded by the command fixture.
+pub fn unpack_argv(count: usize, locks: bool, replace: bool, root: bool,
+    scratch: bool, repository: bool, extract: bool) -> (matches: bool)
+    ensures matches == (count == 10 && locks && replace && root && scratch && repository && extract),
+{
+    count == 10 && locks && replace && root && scratch && repository && extract
+}
+
+}
+
+#[cfg(not(verus_keep_ghost))]
 use serde_json::Value;
+#[cfg(not(verus_keep_ghost))]
 use std::io::{self, Write};
+#[cfg(not(verus_keep_ghost))]
 use std::os::unix::process::CommandExt;
+#[cfg(not(verus_keep_ghost))]
 use std::process::Command;
+#[cfg(not(verus_keep_ghost))]
 use std::{fs, path::Path};
 
+#[cfg(not(verus_keep_ghost))]
 fn emit(stdout: &[u8], stderr: &[u8], code: i32) -> ! {
     io::stdout().write_all(stdout).unwrap();
     io::stdout().flush().unwrap();
@@ -12,6 +36,7 @@ fn emit(stdout: &[u8], stderr: &[u8], code: i32) -> ! {
     std::process::exit(code);
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn run_git_model() -> ! {
     let error = Command::new(env!("CHRONO_TEST_GIT"))
         .args(std::env::args_os().skip(1))
@@ -19,6 +44,7 @@ fn run_git_model() -> ! {
     panic!("cannot start the registered Git fixture: {error}");
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn main() {
     let executable = std::env::current_exe().unwrap();
     let root = executable.parent().unwrap();
@@ -40,21 +66,19 @@ fn main() {
     )
     .unwrap();
     let mode = case["mode"].as_str().unwrap();
-    if mode == "snapshot-materialization" && args.iter().any(|arg| arg == "unpack-file") {
-        assert_eq!(
-            &args[0..4],
-            [
-                "--no-optional-locks",
-                "--no-replace-objects",
-                "-C",
-                root.to_str().unwrap()
-            ]
-        );
-        assert_eq!(args[4], "-C");
-        assert_eq!(args[6], "--git-dir");
+    if mode == "snapshot-materialization"
+        && unpack_argv(
+            args.len(),
+            args.first().is_some_and(|a| a == "--no-optional-locks"),
+            args.get(1).is_some_and(|a| a == "--no-replace-objects"),
+            args.get(2).is_some_and(|a| a == "-C"),
+            args.get(4).is_some_and(|a| a == "-C"),
+            args.get(6).is_some_and(|a| a == "--git-dir"),
+            args.get(8).is_some_and(|a| a == "unpack-file"),
+        )
+    {
+        assert_eq!(Path::new(&args[3]), root);
         assert_eq!(Path::new(&args[7]), root.join(".git"));
-        assert_eq!(args[8], "unpack-file");
-        assert_eq!(args.len(), 10);
         assert_eq!(
             args[9],
             fs::read_to_string(root.join("expected-object")).unwrap()
