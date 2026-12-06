@@ -1188,6 +1188,7 @@ fn proof_roots_must_name_registered_execution_operations() {
 
 fn planned_source() -> (file: policy::sources::SourceFile)
     ensures file.path@ == "file"@, file.verification.is_some(),
+        matches!(file.verification.unwrap().role, SourceRole::Program),
         file.verification.unwrap().roots.len() == 1,
         file.verification.unwrap().roots[0].path@ == "root"@,
         file.verification.unwrap().roots[0].operation@ == "proof"@,
@@ -1347,6 +1348,7 @@ fn proof_impact_uses_complete_nodes_and_the_matching_registered_operation() {
 
 fn planned_pair() -> (file: policy::sources::SourceFile)
     ensures file.path@ == "file"@, file.verification.is_some(),
+        matches!(file.verification.unwrap().role, SourceRole::Program),
         file.verification.unwrap().roots.len() == 2,
         file.verification.unwrap().roots[0].path@ == "r"@,
         file.verification.unwrap().roots[0].operation@ == "proof"@,
