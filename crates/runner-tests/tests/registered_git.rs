@@ -539,6 +539,61 @@ fn legacy_configs_reject_new_git_binding_without_changing_legacy_success() {
 }
 
 #[test]
+fn scoped_snapshot_verifies_endpoints_and_reuses_sealed_batch_stdout() {
+    let h = BoundHost::new(false, "pass");
+    let root = h.host.root();
+    let original = facts::Reader::for_config(root, CONFIG).unwrap();
+    let endpoints = [&h.host.base, &h.host.candidate];
+    let mut expected = Vec::new();
+    for commit in endpoints {
+        original.verify_oid(root, commit).unwrap();
+        expected.push(original.registry_snapshot(root, commit, CONFIG).unwrap());
+    }
+    let sealed = original.observation();
+    let mut observations = json!({
+        "git_facts":sealed, "environment":sealed["environment"],
+        "git_process_encoding":chrono_harness::full::REQUEST_GIT_PROCESS,
+    });
+    for use_batches in [false, true] {
+        if use_batches {
+            observations["verified_registry_batches"] = json!(true);
+        }
+        let reader =
+            facts::Reader::from_observations(root, CONFIG, &h.host.candidate, &observations)
+                .unwrap();
+        for (commit, expected) in endpoints.into_iter().zip(&expected) {
+            let observed = reader.registry_snapshot(root, commit, CONFIG).unwrap();
+            assert_eq!(observed.bytes, expected.bytes);
+            assert_eq!(observed.values, expected.values);
+        }
+        let evidence = reader.observation();
+        let processes = evidence["processes"].as_array().unwrap();
+        let batches: Vec<_> = processes
+            .iter()
+            .filter(|p| {
+                p["argv"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|arg| arg == "--batch")
+            })
+            .collect();
+        assert_eq!(!batches.is_empty(), use_batches);
+        for batch in batches {
+            assert!(batch["stdout_from_request"].is_u64());
+            let restored =
+                chrono_harness::full::resolve_git_process(batch.clone(), &sealed).unwrap();
+            assert_eq!(restored["stdout_sha256"], batch["stdout_sha256"]);
+        }
+        assert!(
+            reader
+                .registry_snapshot(root, &"f".repeat(40), CONFIG)
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn request_binding_and_environment_cannot_be_missing_or_substituted() {
     let h = BoundHost::new(false, "pass");
     let reader = facts::Reader::for_config(h.host.root(), CONFIG).unwrap();

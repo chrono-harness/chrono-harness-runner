@@ -109,6 +109,7 @@ pub struct Reader {
     bound: Option<Bound>,
     processes: RefCell<Vec<ProcessResult>>,
     request_sources: RequestGitSources,
+    pub(crate) verify_registry_batches: bool,
     // Exact immutable endpoint/path -> range of an original successful process. The root,
     // tool and environment belong to this Reader's binding, never a global cache.
     blobs: RefCell<BTreeMap<(String, String), BlobReceipt>>,
@@ -525,6 +526,7 @@ impl Reader {
             bound: None,
             processes: RefCell::new(vec![]),
             request_sources: RequestGitSources::default(),
+            verify_registry_batches: false,
             blobs: RefCell::new(BTreeMap::new()),
             trees: RefCell::new(BTreeMap::new()),
             verified_oids: RefCell::new(BTreeSet::new()),
@@ -565,6 +567,8 @@ impl Reader {
             None,
         )?;
         if observations["git_process_encoding"] == crate::full::REQUEST_GIT_PROCESS {
+            reader.verify_registry_batches =
+                reader.is_bound() && observations["verified_registry_batches"] == true;
             reader.request_sources = RequestGitSources::new(
                 &observations["git_facts"],
                 observations["git_environment_from_request"] == true,
@@ -710,6 +714,7 @@ impl Reader {
                 }),
                 processes: RefCell::new(vec![]),
                 request_sources: RequestGitSources::default(),
+                verify_registry_batches: false,
                 blobs: RefCell::new(BTreeMap::new()),
                 trees: RefCell::new(BTreeMap::new()),
                 verified_oids: RefCell::new(BTreeSet::new()),
