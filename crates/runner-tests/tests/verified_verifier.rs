@@ -2699,12 +2699,16 @@ fn only_the_selected_native_source_and_consumer_form_a_native_operation() {
     let fixture = "tools/known.json";
     let source = "tools/fingerprint.lean";
     let args: Vec<String> = ["native-source-v1", "lean-check", source, fixture]
-        .into_iter().map(str::to_owned).collect();
-    assert!(valid_native_arguments(&args,source,fixture));
-    assert!(!valid_native_arguments(&args,source,"tools/other.json"));
-    assert!(!valid_native_arguments(&args,"tools/other.lean",fixture));
-    assert!(!valid_native_arguments(&args,source,source));
-    let rust: Vec<String> = ["native-source-v1","lean-check","policy.rs",fixture]
-        .into_iter().map(str::to_owned).collect();
-    assert!(!valid_native_arguments(&rust,"policy.rs",fixture));
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert!(valid_native_arguments(&args, source, fixture));
+    assert!(!valid_native_arguments(&args, source, "tools/other.json"));
+    assert!(!valid_native_arguments(&args, "tools/other.lean", fixture));
+    assert!(!valid_native_arguments(&args, source, source));
+    let rust: Vec<String> = ["native-source-v1", "lean-check", "policy.rs", fixture]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert!(!valid_native_arguments(&rust, "policy.rs", fixture));
 }
