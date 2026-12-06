@@ -82,8 +82,11 @@ impl Binding {
             let native_required = self.registry.as_ref().is_ok_and(|registry| {
                 registry.files.entries.iter().any(|file| {
                     file.verification.as_ref().is_some_and(|d| {
-                        matches!(d.role, verifier::sources::SourceRole::NativeProgram)
-                            && d.roots.iter().any(|root| root.operation == operation)
+                        matches!(
+                            d.role,
+                            verifier::sources::SourceRole::NativeProgram
+                                | verifier::sources::SourceRole::NativeTest
+                        ) && d.roots.iter().any(|root| root.operation == operation)
                     })
                 })
             });
@@ -133,7 +136,8 @@ impl Binding {
                         );
                     }
                     let files = &self.registry.as_ref().map_err(|e| e.clone())?.files.entries;
-                    let mut found = false;
+                    let mut found_source = false;
+                    let mut found_test = false;
                     for file in files {
                         let Some(declaration) = &file.verification else {
                             continue;
@@ -143,21 +147,20 @@ impl Binding {
                             .iter()
                             .filter(|r| r.operation == operation)
                         {
-                            if found
-                                || !matches!(
-                                    declaration.role,
-                                    verifier::sources::SourceRole::NativeProgram
-                                )
-                                || &file.path != source
-                                || &root.path != consumer
-                            {
-                                return Err("native operation must cover its one registered source and check".into());
+                            use verifier::sources::SourceRole;
+                            match declaration.role {
+                                SourceRole::NativeProgram if !found_source && &file.path == source && &root.path == consumer => {
+                                    found_source = true;
+                                }
+                                SourceRole::NativeTest if !found_test && &file.path == consumer && &root.path == source => {
+                                    found_test = true;
+                                }
+                                _ => return Err("native operation must cover its one registered source and check".into()),
                             }
-                            found = true;
                         }
                     }
                     let paths = vec![source.clone(), consumer.clone()];
-                    if !found
+                    if !found_source
                         || paths
                             .iter()
                             .any(|p| !matches!(input.mode(p).as_deref(), Some("100644" | "100755")))

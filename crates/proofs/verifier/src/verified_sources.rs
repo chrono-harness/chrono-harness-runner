@@ -717,6 +717,7 @@ pub struct SourceFile {
 pub enum SourceRole {
     Program,
     NativeProgram,
+    NativeTest,
     Specification,
     Data,
 }
@@ -763,7 +764,7 @@ pub open spec fn source_declaration_valid(file: &SourceFile) -> bool {
         None => true,
         Some(declaration) => match &declaration.role {
             SourceRole::Data => declaration.roots.len() == 0,
-            SourceRole::Program | SourceRole::NativeProgram | SourceRole::Specification => declaration.roots.len() > 0
+            SourceRole::Program | SourceRole::NativeProgram | SourceRole::NativeTest | SourceRole::Specification => declaration.roots.len() > 0
                 && forall|i: int| 0 <= i < declaration.roots.len() ==>
                     proof_root_declaration_valid(#[trigger] &declaration.roots[i])
                         && distinct_proof_root(declaration.roots@, i),
@@ -796,7 +797,7 @@ pub fn valid_source_declaration(file: &SourceFile) -> (valid: bool)
     let declaration = match &file.verification { None => { return true; }, Some(value) => value };
     match &declaration.role {
         SourceRole::Data => { return declaration.roots.len() == 0; },
-        SourceRole::Program | SourceRole::NativeProgram | SourceRole::Specification => {},
+        SourceRole::Program | SourceRole::NativeProgram | SourceRole::NativeTest | SourceRole::Specification => {},
     }
     if declaration.roots.len() == 0 { return false; }
     let mut i = 0;
@@ -1044,7 +1045,7 @@ pub open spec fn data_classification(file: &SourceFile) -> bool {
 
 pub open spec fn native_program(file: &SourceFile) -> bool {
     match &file.verification {
-        Some(declaration) => matches!(declaration.role, SourceRole::NativeProgram),
+        Some(declaration) => matches!(declaration.role, SourceRole::NativeProgram | SourceRole::NativeTest),
         None => false,
     }
 }
@@ -1066,7 +1067,7 @@ fn had_source_obligation(files: &Vec<SourceFile>, path: &str, native: bool) -> (
         let file = &files[i];
         if super::equal_text(file.path.as_str(), path) {
             if let Some(declaration) = &file.verification {
-                if (native && matches!(declaration.role, SourceRole::NativeProgram))
+                if (native && matches!(declaration.role, SourceRole::NativeProgram | SourceRole::NativeTest))
                     || (!native && matches!(declaration.role, SourceRole::Program | SourceRole::Specification)) {
                     return true;
                 }
@@ -1148,7 +1149,7 @@ fn validate_file_classification<'a>(
                 path: file.path.as_str(),
             });
         }
-        if matches!(declaration.role, SourceRole::NativeProgram)
+        if matches!(declaration.role, SourceRole::NativeProgram | SourceRole::NativeTest)
             && (had_source_obligation(previous, file.path.as_str(), false) || had_source_obligation(previous, origin, false)) {
             return Err(CoverageError {
                 message: "E_VERUS_COVERAGE: formal source was reclassified as native: ",
@@ -1590,30 +1591,32 @@ fn unique_native_owner(scopes: &Vec<SourceMethodScope>, operation: &str) -> (val
     found
 }
 
-pub open spec fn native_root_planned(file: Seq<char>, root: &SourceProofRoot,
+pub open spec fn native_root_planned(file: Seq<char>, root: &SourceProofRoot, is_test: bool,
     methods: Seq<super::ProofInvocation>, scopes: Seq<SourceMethodScope>) -> bool {
     native_owner(scopes,root.operation@,0,false) && exists|i: int|
         super::unique_proof_invocation(methods,root.operation@,i)
-        && methods[i].output_contract.is_none() && native_arguments(methods[i].argv@, file, root.path@)
+        && methods[i].output_contract.is_none() && native_arguments(methods[i].argv@,
+            if is_test { root.path@ } else { file }, if is_test { file } else { root.path@ })
 }
 
-fn planned_native_root(file: &str, root: &SourceProofRoot, methods: &Vec<super::ProofInvocation>,
+fn planned_native_root(file: &str, root: &SourceProofRoot, is_test: bool, methods: &Vec<super::ProofInvocation>,
     scopes: &Vec<SourceMethodScope>) -> (valid: bool)
-    ensures valid == native_root_planned(file@,root,methods@,scopes@),
+    ensures valid == native_root_planned(file@,root,is_test,methods@,scopes@),
 {
     if !unique_native_owner(scopes,root.operation.as_str()) { return false; }
     let i = match super::find_proof_invocation(methods,root.operation.as_str()) {
         Ok(index) => index, Err(_) => { return false; },
     };
+    let (source, consumer) = if is_test { (root.path.as_str(), file) } else { (file, root.path.as_str()) };
     proof {
-        if native_root_planned(file@,root,methods@,scopes@) {
+        if native_root_planned(file@,root,is_test,methods@,scopes@) {
             let j = choose|j:int| super::unique_proof_invocation(methods@,root.operation@,j)
                 && methods@[j].output_contract.is_none()
-                && native_arguments(methods@[j].argv@,file@,root.path@);
+                && native_arguments(methods@[j].argv@,source@,consumer@);
             assert(j == i as int);
         }
     }
-    methods[i].output_contract.is_none() && valid_native_arguments(methods[i].argv,file,root.path.as_str())
+    methods[i].output_contract.is_none() && valid_native_arguments(methods[i].argv,source,consumer)
 }
 
 pub open spec fn file_plan_error(
@@ -1633,10 +1636,10 @@ pub open spec fn file_plan_error(
         let declaration = file.verification.unwrap();
         if index < 0 || index >= declaration.roots.len() { None }
         else if (file_affected(file, nodes) || root_affected(&declaration.roots[index], nodes, scopes))
-            && !(if matches!(declaration.role, SourceRole::NativeProgram) {
-                native_root_planned(file.path@,&declaration.roots[index],methods,scopes)
+            && !(if matches!(declaration.role, SourceRole::NativeProgram | SourceRole::NativeTest) {
+                native_root_planned(file.path@,&declaration.roots[index],matches!(declaration.role, SourceRole::NativeTest),methods,scopes)
             } else { root_planned(&declaration.roots[index], methods) }) {
-            if matches!(declaration.role, SourceRole::NativeProgram) {
+            if matches!(declaration.role, SourceRole::NativeProgram | SourceRole::NativeTest) {
                 Some(("E_NATIVE_SOURCE: declared source lacks a selected native check: "@, file.path@))
             } else {
                 Some(("E_VERUS_COVERAGE: declared root lacks a unique strict Verus invocation in the selected plan: "@, file.path@))
@@ -1682,8 +1685,8 @@ fn validate_file_plan<'a>(
         if (affected_node("file:", file.path.as_str(), nodes)
             || affected_root(&declaration.roots[i], nodes, scopes))
         {
-            if matches!(declaration.role,SourceRole::NativeProgram) {
-                if !planned_native_root(file.path.as_str(),&declaration.roots[i],methods,scopes) {
+            if matches!(declaration.role,SourceRole::NativeProgram | SourceRole::NativeTest) {
+                if !planned_native_root(file.path.as_str(),&declaration.roots[i],matches!(declaration.role,SourceRole::NativeTest),methods,scopes) {
                     return Err(CoverageError { message: "E_NATIVE_SOURCE: declared source lacks a selected native check: ",
                         path: file.path.as_str() });
                 }
@@ -2013,7 +2016,7 @@ pub open spec fn proof_roots_use_registered_operations(
         None => true,
         Some(declaration) => match &declaration.role {
             SourceRole::Data => declaration.roots.len() == 0,
-            SourceRole::Program | SourceRole::NativeProgram | SourceRole::Specification =>
+            SourceRole::Program | SourceRole::NativeProgram | SourceRole::NativeTest | SourceRole::Specification =>
                 forall|i: int| 0 <= i < declaration.roots.len() ==>
                     proof_root_operation_registered(
                         #[trigger] &declaration.roots[i], operations),
@@ -2118,7 +2121,7 @@ pub fn proof_roots_have_registered_operations(
     };
     match &declaration.role {
         SourceRole::Data => { return declaration.roots.len() == 0; },
-        SourceRole::Program | SourceRole::NativeProgram | SourceRole::Specification => {},
+        SourceRole::Program | SourceRole::NativeProgram | SourceRole::NativeTest | SourceRole::Specification => {},
     }
     let mut i = 0;
     let mut valid = true;
