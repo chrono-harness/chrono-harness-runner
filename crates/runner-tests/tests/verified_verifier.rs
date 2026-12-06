@@ -2691,3 +2691,20 @@ fn compiler_records_without_blank_lines_preserve_exact_source_bindings() {
     assert!(!matches_cargo_dependency(wrong, &targets, &sources));
     assert!(!matches_dependency_content(wrong, b"o", &sources));
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn only_the_selected_native_source_and_consumer_form_a_native_operation() {
+    use policy::sources::valid_native_arguments;
+    let fixture = "tools/known.json";
+    let source = "tools/fingerprint.lean";
+    let args: Vec<String> = ["native-source-v1", "lean-check", source, fixture]
+        .into_iter().map(str::to_owned).collect();
+    assert!(valid_native_arguments(&args,source,fixture));
+    assert!(!valid_native_arguments(&args,source,"tools/other.json"));
+    assert!(!valid_native_arguments(&args,"tools/other.lean",fixture));
+    assert!(!valid_native_arguments(&args,source,source));
+    let rust: Vec<String> = ["native-source-v1","lean-check","policy.rs",fixture]
+        .into_iter().map(str::to_owned).collect();
+    assert!(!valid_native_arguments(&rust,"policy.rs",fixture));
+}

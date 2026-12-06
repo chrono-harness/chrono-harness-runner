@@ -80,6 +80,7 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
         process: ProcessResult,
         olean_sha256: String,
         olean_bytes: usize,
+        olean_zlib: Vec<u8>,
     }
 
     #[derive(Deserialize)]
@@ -122,7 +123,10 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
         format!("(ByteArray.mk #[{}])", items.join(", "))
     }
 
-    fn lean_input(fixture: &[u8]) -> Result<Vec<u8>, String> {
+    fn lean_input(fixture: &[u8], object_sha: &str) -> Result<Vec<u8>, String> {
+        if !crate::verified_identifiers::valid_digest_text(object_sha) {
+            return Err("invalid compiled Lean object digest".into());
+        }
         let test: LeanCheck = serde_json::from_slice(fixture).map_err(|e| e.to_string())?;
         for part in test.symbol.split('.') {
             let mut bytes = part.bytes();
@@ -148,16 +152,26 @@ run_cmd do
   unless env.header.moduleNames[idx.toNat]! == `ChronoNativeInput do
     throwError "wrong definition module"
 #guard ({symbol} {input}).toUTF8 == {expected}
-#eval IO.println "chrono:lean-check:completed"
+#eval IO.println "chrono:lean-check:{object_sha}"
 "#
         )
         .into_bytes())
     }
 
-    fn interpreter_input(kind: &str, source: &[u8], consumer: &[u8]) -> Result<Vec<u8>, String> {
+    fn interpreter_input(
+        kind: &str,
+        source: &[u8],
+        consumer: &[u8],
+        compilation: Option<&LeanCompilation>,
+    ) -> Result<Vec<u8>, String> {
         match kind {
             "python-unittest" => serde_json::to_vec(&(source, consumer)).map_err(|e| e.to_string()),
-            "lean-check" => lean_input(consumer),
+            "lean-check" => lean_input(
+                consumer,
+                &compilation
+                    .ok_or("missing compiled Lean module")?
+                    .olean_sha256,
+            ),
             _ => Err("unsupported native source language".into()),
         }
     }
@@ -179,10 +193,19 @@ run_cmd do
         Ok(())
     }
 
-    fn successful(kind: &str, p: &ProcessResult) -> Result<(), String> {
+    fn successful(
+        kind: &str,
+        p: &ProcessResult,
+        compilation: Option<&LeanCompilation>,
+    ) -> Result<(), String> {
         complete(p)?;
         match kind {
-            "lean-check" if p.stdout.lines().last() == Some("chrono:lean-check:completed") => {
+            "lean-check"
+                if compilation.is_some_and(|build| {
+                    p.stdout.lines().last()
+                        == Some(format!("chrono:lean-check:{}", build.olean_sha256).as_str())
+                }) =>
+            {
                 Ok(())
             }
             "python-unittest" => {
@@ -223,7 +246,7 @@ run_cmd do
         let process = run_process(root, &compiler, &[])?;
         complete(&process)?;
         let metadata = fs::symlink_metadata(&object).map_err(|e| e.to_string())?;
-        if !metadata.is_file() || metadata.len() == 0 {
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 32 * 1024 * 1024 {
             return Err("Lean produced no regular compiled module".into());
         }
         let bytes = fs::read(&object).map_err(|e| e.to_string())?;
@@ -243,7 +266,107 @@ run_cmd do
             process: crate::prepared::process_identities(process),
             olean_sha256: sha256(&bytes),
             olean_bytes: bytes.len(),
+            olean_zlib: miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 1),
         })
+    }
+
+    fn original_process(p: &ProcessResult, spec: &CommandSpec, input: &[u8]) -> Result<(), String> {
+        complete(p)?;
+        let exe = p.executable.as_path();
+        if !p.cwd.is_absolute()
+            || !exe.is_absolute()
+            || exe.file_name().and_then(|s| s.to_str()) != Some(spec.program.as_str())
+            || p.argv.first().map(String::as_str) != exe.to_str()
+            || p.argv.get(1..) != Some(spec.args.as_slice())
+            || !crate::verified_identifiers::valid_digest_text(&p.sha256)
+            || p.stdin_sha256 != sha256(input)
+            || p.stdout_sha256 != sha256(&p.stdout_bytes)
+            || p.stderr_sha256 != sha256(&p.stderr_bytes)
+            || p.stdout != String::from_utf8_lossy(&p.stdout_bytes)
+            || p.stderr != String::from_utf8_lossy(&p.stderr_bytes)
+            || p.timeout_seconds != Some(spec.timeout_seconds)
+            || p.output_limit_bytes != Some(spec.output_limit_bytes)
+            || p.stdout_bytes.len() > spec.output_limit_bytes
+            || p.stderr_bytes.len() > spec.output_limit_bytes
+            || p.exit_signal.is_some()
+            || p.failure_record.is_some()
+        {
+            return Err("native interpreter process disagrees with its registered command or original streams".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind(
+        rev: &str,
+        args: &[String],
+        code: &[u8],
+        test: &[u8],
+        raw: &[u8],
+        limit: usize,
+    ) -> Result<(), String> {
+        let [mode, kind, source, consumer] = args else {
+            return Err("invalid registered native invocation".into());
+        };
+        if mode != "native-source-v1" || raw.is_empty() || raw.len() > limit {
+            return Err("missing or oversized native execution receipt".into());
+        }
+        let r: Receipt = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+        if r.schema != "chrono-native-source-execution/v1"
+            || r.revision != rev
+            || r.kind != *kind
+            || r.source != *source
+            || r.consumer != *consumer
+            || r.source_sha256 != sha256(code)
+            || r.consumer_sha256 != sha256(test)
+            || r.environment_representation != "sha256"
+        {
+            return Err(
+                "native receipt does not bind the selected candidate source and consumer".into(),
+            );
+        }
+        let spec = command(kind, source, consumer)?;
+        original_process(
+            &r.process,
+            &spec,
+            &interpreter_input(kind, code, test, r.compilation.as_ref())?,
+        )?;
+        successful(kind, &r.process, r.compilation.as_ref())?;
+        match (kind.as_str(), r.compilation) {
+            ("python-unittest", None) => Ok(()),
+            ("lean-check", Some(build)) => {
+                let p = &build.process;
+                let [_, flag, dir, out_flag, olean, unit] = p.argv.as_slice() else {
+                    return Err("missing Lean compilation command".into());
+                };
+                let d = Path::new(dir);
+                if flag != "-R"
+                    || out_flag != "-o"
+                    || !d.is_absolute()
+                    || Path::new(olean) != d.join("ChronoNativeInput.olean")
+                    || Path::new(unit) != d.join("ChronoNativeInput.lean")
+                    || p.cwd != r.process.cwd
+                    || p.executable != r.process.executable
+                    || p.sha256 != r.process.sha256
+                    || build.olean_bytes == 0
+                    || build.olean_bytes > 32 * 1024 * 1024
+                {
+                    return Err("native receipt disagrees with the independent Lean import".into());
+                }
+                let mut compiler = spec;
+                compiler.args = p.argv[1..].to_vec();
+                original_process(p, &compiler, &[])?;
+                let bytes = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
+                    &build.olean_zlib,
+                    build.olean_bytes,
+                )
+                .map_err(|_| "invalid compiled Lean object")?;
+                if bytes.len() != build.olean_bytes || sha256(&bytes) != build.olean_sha256 {
+                    return Err("substituted compiled Lean object".into());
+                }
+                Ok(())
+            }
+            _ => Err("wrong native evidence type".into()),
+        }
     }
 
     pub(crate) fn execute(
@@ -279,7 +402,6 @@ run_cmd do
         let [code, test] = blobs.as_slice() else {
             return Err("incomplete native source inputs".into());
         };
-        let input = interpreter_input(kind, code, test)?;
         // Keep the private object directory alive until the independent compiler exits.
         let scratch = if kind == "lean-check" {
             Some(tempfile::tempdir().map_err(|e| e.to_string())?)
@@ -290,8 +412,16 @@ run_cmd do
             .as_ref()
             .map(|dir| compile_lean(root, dir.path(), code, &mut spec))
             .transpose()?;
+        let input = interpreter_input(kind, code, test, compilation.as_ref())?;
         let process = run_process(root, &spec, &input)?;
-        successful(kind, &process)?;
+        successful(kind, &process, compilation.as_ref())?;
+        if let (Some(build), Some(directory)) = (&compilation, &scratch) {
+            let object = fs::read(directory.path().join("ChronoNativeInput.olean"))
+                .map_err(|e| e.to_string())?;
+            if sha256(&object) != build.olean_sha256 {
+                return Err("compiled Lean object changed during the independent check".into());
+            }
+        }
         Ok(Receipt {
             schema: "chrono-native-source-execution/v1".into(),
             revision: rev.into(),
