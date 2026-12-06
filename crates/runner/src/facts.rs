@@ -676,6 +676,9 @@ impl Reader {
         path: &str,
         target: Option<crate::facts_configs::RegistryTarget<'_>>,
     ) -> Result<RegistrySnapshot, String> {
+        if self.verify_registry_batches && full_oid(oid).is_ok() && !self.can_reuse_oid(oid) {
+            self.verify_oid(root, oid)?;
+        }
         let snapshot = if self.can_reuse_oid(oid) {
             registry_snapshot_with_batches_target(path, target, |paths| {
                 self.immutable_blobs(root, oid, paths)
