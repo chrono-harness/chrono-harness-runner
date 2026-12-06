@@ -95,6 +95,8 @@ workflow 判官通过同一会话的 `shallow-boundaries` 读取 Git 报出的�
 
 `chrono-harness native-source-v1 lean-check SOURCE CONSUMER` 在仓库根目录读取 HEAD 中登记的两个文件。若 CONSUMER 是 Lean 文件，它的前两个非空行依次为 `import Project.Module` 和 `#check Project.declaration`。SOURCE 的路径以 `Project/Module.lean` 结尾。命令在独立目录编译 SOURCE，再用 Lean 检查 CONSUMER 中的类型断言和例子。请通过项目的 Lake 环境提供导入依赖。检查会核实声明属于登记模块、实际导入的对象来自本次编译，警告或类型错误使操作失败。成功回执包含两个 Git 文件的摘要、编译与检查进程以及压缩的 `.olean`。检查 `ByteArray → String` 的固定输入输出时，CONSUMER 可用已有 JSON 格式，包含 `symbol`、`input` 和 `expected_utf8`。
 
+宿主可将实际运行的原生测试文件逐项登记为 `native-test`。它的根指向被测源文件，操作与该源的 `native-program` 声明相同。例如 `test_math.py` 的根是 `math_impl.py`，两者选中同一个 `native-source-v1 python-unittest math_impl.py test_math.py`。选择测试文件会执行登记操作，回执同时绑定两个文件的 Git 内容。重复声明和仅登记测试一端的回执会被拒绝。
+
 独立 routes 通过 `source-coverage-v1` 提交两个固定端点、受影响节点、登记方法的 owner/tool/operation 与选中证明调用的 argv、输出合同和输出上限。runner 返回两端提交、实际 Git 观察及首个验证错误。Git 来源支持原判官封存请求、已有观察和旧式未绑定读取。完整库存与选中根使用同一份连续性证据。
 
 `check-invocation-v1` 在 `template` 模式核对原始入口、参数模板和绑定，在 `request` 模式核对封存请求、宿主配置的规范入口和短式准备原件。成功输出 JSON null，失败返回 2 并写明原因。

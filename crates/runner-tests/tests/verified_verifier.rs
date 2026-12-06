@@ -1269,6 +1269,16 @@ fn selected_plan_requires_every_affected_declared_proof() {
     expect_verifier_true(admitted.is_ok());
 }
 
+#[cfg(verus_keep_ghost)]
+proof fn the_authored_native_test_and_its_source_select_the_same_operation(
+    source_root: &policy::sources::SourceProofRoot, fixture_root: &policy::sources::SourceProofRoot,
+    methods: Seq<policy::ProofInvocation>, scopes: Seq<policy::sources::SourceMethodScope>,
+)
+    requires source_root.operation@ == fixture_root.operation@,
+    ensures policy::sources::native_root_planned(fixture_root.path@, source_root, false, methods, scopes)
+        == policy::sources::native_root_planned(source_root.path@, fixture_root, true, methods, scopes),
+{}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn changed_declared_root_requires_its_proof_without_a_source_file_seed() {
     proof {
@@ -2741,4 +2751,55 @@ fn only_the_selected_native_source_and_consumer_form_a_native_operation() {
         .map(str::to_owned)
         .collect();
     assert!(!valid_native_arguments(&rust, "policy.rs", fixture));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn authored_native_test_requires_the_operation_that_executes_it() {
+    use policy::sources::{
+        SourceFile, SourceMethodScope, SourceProofRoot, SourceVerification, source_registry,
+    };
+    let registration = source_registry(
+        vec![SourceFile {
+            path: "test_math.py".into(),
+            verification: Some(SourceVerification {
+                role: SourceRole::NativeTest,
+                roots: vec![SourceProofRoot {
+                    path: "math_impl.py".into(),
+                    operation: "check.math".into(),
+                }],
+            }),
+        }],
+        Some(true),
+    );
+    let scopes = vec![SourceMethodScope {
+        operation: "check.math",
+        owner: "math",
+        tool: "chrono-harness",
+    }];
+    let affected = vec!["file:test_math.py".into()];
+    for (source, consumer, accepted) in [
+        ("math_impl.py", "test_math.py", true),
+        ("test_math.py", "math_impl.py", false),
+        ("another.py", "test_math.py", false),
+        ("math_impl.py", "another_test.py", false),
+    ] {
+        let argv = ["native-source-v1", "python-unittest", source, consumer]
+            .map(str::to_owned)
+            .to_vec();
+        let methods = vec![policy::ProofInvocation {
+            operation: "check.math",
+            argv: &argv,
+            output_contract: &None,
+            output_limit_bytes: 4096,
+        }];
+        let result = policy::sources::validate_selected_roots(
+            &registration.files,
+            &affected,
+            &methods,
+            &scopes,
+            &policy::sources::continuity::Continuity::empty(),
+        );
+        assert_eq!(result.is_ok(), accepted);
+    }
 }
