@@ -40,6 +40,32 @@ fn main() {
     )
     .unwrap();
     let mode = case["mode"].as_str().unwrap();
+    if mode == "snapshot-materialization" && args.iter().any(|arg| arg == "unpack-file") {
+        assert_eq!(
+            &args[0..4],
+            [
+                "--no-optional-locks",
+                "--no-replace-objects",
+                "-C",
+                root.to_str().unwrap()
+            ]
+        );
+        assert_eq!(args[4], "-C");
+        assert_eq!(args[6], "--git-dir");
+        assert_eq!(Path::new(&args[7]), root.join(".git"));
+        assert_eq!(args[8], "unpack-file");
+        assert_eq!(args.len(), 10);
+        assert_eq!(
+            args[9],
+            fs::read_to_string(root.join("expected-object")).unwrap()
+        );
+        if root.join("unpack-error").exists() {
+            emit(b"original partial", b"original unpack error", 17);
+        }
+        let bytes = fs::read(root.join("unpack-result")).unwrap();
+        fs::write(Path::new(&args[5]).join(".merge_file_mock"), bytes).unwrap();
+        emit(b".merge_file_mock\n", b"", 0);
+    }
     if mode == "fixed-response" {
         emit(
             case["stdout"].as_str().unwrap().as_bytes(),

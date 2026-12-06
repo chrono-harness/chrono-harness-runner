@@ -985,6 +985,131 @@ impl Reader {
         self.unchanged(true).map_err(|e| self.error(&e))?;
         Ok(acquired)
     }
+    /// Keep source bytes out of the judge request when the checkout cannot
+    /// supply a large fixed blob. Git writes its unfiltered object into a
+    /// private directory, and the normal snapshot writer checks and owns it.
+    pub(crate) fn acquire_snapshot_blobs(
+        &self,
+        root: &Path,
+        commit: &str,
+        tree: &facts::Tree,
+        missing: &[String],
+        mut remaining: u64,
+        bytes: &mut BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), String> {
+        let pending: Vec<_> = missing
+            .iter()
+            .filter(|path| {
+                !self
+                    .blobs
+                    .borrow()
+                    .contains_key(&(commit.into(), (*path).clone()))
+            })
+            .collect();
+        if pending.is_empty() {
+            return self
+                .acquire_missing_blobs(root, commit, missing)
+                .map(|_| ());
+        }
+        let object_for = |path: &String| {
+            tree.get(&facts::TreePath::from_text(path))
+                .ok_or_else(|| self.error("missing fixed snapshot tree entry"))
+        };
+        let mut input = String::new();
+        for path in &pending {
+            input.push_str(&object_for(path)?.oid);
+            input.push('\n');
+        }
+        let metadata = self.git_input(
+            root,
+            &["cat-file", "--batch-check"],
+            input.as_bytes(),
+            false,
+        )?;
+        let metadata = std::str::from_utf8(&metadata).map_err(|e| self.error(&e.to_string()))?;
+        let rows: Vec<_> = metadata.lines().collect();
+        if rows.len() != pending.len() || !metadata.ends_with('\n') {
+            return Err(self.error("invalid snapshot object metadata count"));
+        }
+        // Small objects share one Git batch. Cap their aggregate source data
+        // so a large deletion of many small files stays bounded as well.
+        let mut inline_bytes = 64 * 1024;
+        let mut inline = Vec::new();
+        let mut external = Vec::new();
+        for (path, row) in pending.into_iter().zip(rows) {
+            let entry = object_for(path)?;
+            let object = BlobObject::parse(row, commit.len()).map_err(|e| self.error(&e))?;
+            if object.length
+                > self
+                    .bound
+                    .as_ref()
+                    .ok_or("missing binding")?
+                    .spec
+                    .output_limit_bytes
+            {
+                return Err(self.error("snapshot blob exceeds registered Git output limit"));
+            }
+            if object.oid != entry.oid {
+                return Err(self.error("snapshot object metadata differs from fixed tree"));
+            }
+            remaining = remaining.checked_sub(object.length as u64).ok_or_else(|| {
+                self.error("snapshot output byte capacity exceeded before writing")
+            })?;
+            if object.length <= inline_bytes {
+                inline_bytes -= object.length;
+                inline.push(path.clone());
+            } else {
+                external.push((path, entry, object.length));
+            }
+        }
+        self.acquire_missing_blobs(root, commit, &inline)?;
+        if external.is_empty() {
+            return Ok(());
+        }
+        let scratch = tempfile::tempdir().map_err(|e| self.error(&e.to_string()))?;
+        let directory = scratch
+            .path()
+            .to_str()
+            .ok_or("snapshot scratch path UTF-8")?;
+        let git_dir = self.git(root, &["rev-parse", "--absolute-git-dir"])?;
+        let git_dir = std::str::from_utf8(&git_dir)
+            .map_err(|e| self.error(&e.to_string()))?
+            .strip_suffix('\n')
+            .ok_or("invalid absolute Git directory")?;
+        if !Path::new(git_dir).is_absolute() {
+            return Err(self.error("invalid absolute Git directory"));
+        }
+        for (path, entry, length) in external {
+            let name = self.git(
+                root,
+                &[
+                    "-C",
+                    directory,
+                    "--git-dir",
+                    git_dir,
+                    "unpack-file",
+                    &entry.oid,
+                ],
+            )?;
+            let name = std::str::from_utf8(&name)
+                .ok()
+                .and_then(|s| s.strip_suffix('\n'))
+                .filter(|s| {
+                    s.strip_prefix(".merge_file_").is_some_and(|suffix| {
+                        !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                    })
+                })
+                .ok_or_else(|| self.error("invalid Git unpack-file output"))?;
+            let raw = facts::file_blob(scratch.path(), name, &entry.oid, length as u64)
+                .filter(|raw| raw.len() == length)
+                .ok_or_else(|| {
+                    self.error("unpacked snapshot blob differs from fixed tree or length")
+                })?;
+            fs::remove_file(scratch.path().join(name)).map_err(|e| self.error(&e.to_string()))?;
+            bytes.insert(path.clone(), raw);
+        }
+        Ok(())
+    }
     pub(crate) fn record_verified_oid(&self, oid: &str) {
         // Only verify_oid's existing successful commit/tree observations may
         // enable reuse. Never acquire another identity just to populate this set.
