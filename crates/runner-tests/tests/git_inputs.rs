@@ -1467,6 +1467,68 @@ fn snapshot_export_batches_literal_blobs_and_preserves_original_bytes() {
 }
 
 #[test]
+fn removed_large_object_keeps_fixed_bytes_out_of_request_and_checks_the_materialization() {
+    if !git_fixture::isolated(
+        "removed_large_object_keeps_fixed_bytes_out_of_request_and_checks_the_materialization",
+    ) {
+        return;
+    }
+    let h = Host::new(json!({"mode":"snapshot-materialization"}));
+    h.save();
+    let raw: Vec<_> = (0..150_000).map(|index| (index % 251) as u8).collect();
+    fs::write(h.root.join("witness"), &raw).unwrap();
+    let oid = commit(&h);
+    fs::remove_file(h.root.join("witness")).unwrap();
+    let reader = h.open().unwrap();
+    reader.verify_oid(&h.root, &oid).unwrap();
+    let tree = reader.tree(&h.root, &oid).unwrap();
+    let witness = &tree[&chrono_harness::facts::TreePath::from_text("witness")];
+    fs::write(h.root.join("expected-object"), &witness.oid).unwrap();
+    fs::write(h.root.join("unpack-result"), &raw).unwrap();
+    let export = |limit| {
+        let destination = tempfile::tempdir().unwrap();
+        reader.export_limited(&h.root, &oid, &tree, destination.path(), limit)?;
+        Ok::<_, String>(fs::read(destination.path().join("witness")).unwrap())
+    };
+    assert_eq!(export(u64::MAX).unwrap(), raw);
+    let observation = reader.observation();
+    let original = observation["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| {
+            p["argv"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("unpack-file"))
+        })
+        .unwrap();
+    assert_eq!(original["exit_code"], 0);
+    assert_eq!(original["stdout_length"], ".merge_file_mock\n".len());
+    assert!(
+        observation["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["stdout_length"].as_u64().unwrap() < raw.len() as u64)
+    );
+    assert!(export(1024).unwrap_err().contains("capacity exceeded"));
+    fs::write(h.root.join("unpack-result"), vec![0; raw.len()]).unwrap();
+    assert!(
+        export(u64::MAX)
+            .unwrap_err()
+            .contains("differs from fixed tree")
+    );
+    fs::write(h.root.join("unpack-error"), b"").unwrap();
+    let error = export(u64::MAX).unwrap_err();
+    assert!(error.contains("Git facts process exit 17"));
+    let observation = expanded_observation(&reader);
+    let failed = observation["processes"].as_array().unwrap().last().unwrap();
+    assert_eq!(failed["stderr_sha256"], sha256(b"original unpack error"));
+    assert_eq!(failed["stdout_sha256"], sha256(b"original partial"));
+}
+
+#[test]
 fn snapshot_export_retains_failed_batch_and_reacquires_on_retry() {
     if !git_fixture::isolated("snapshot_export_retains_failed_batch_and_reacquires_on_retry") {
         return;

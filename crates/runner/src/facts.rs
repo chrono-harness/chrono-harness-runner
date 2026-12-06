@@ -159,10 +159,15 @@ pub fn checkout(root: &Path, candidate: &str) -> Result<Checkout, String> {
 /// An unreadable, changed or filtered checkout falls back to the bound Git reader.
 #[cfg(not(verus_keep_ghost))]
 fn checkout_blob(root: &Path, path: &str, entry: &Entry, limit: u64) -> Option<Vec<u8>> {
-    use std::io::Read;
     if entry.kind != "blob" || !matches!(entry.mode.as_str(), "100644" | "100755") {
         return None;
     }
+    file_blob(root, path, &entry.oid, limit)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn file_blob(root: &Path, path: &str, oid: &str, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
     let path = no_symlink_parents(root, path).ok()?;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -180,8 +185,7 @@ fn checkout_blob(root: &Path, path: &str, entry: &Entry, limit: u64) -> Option<V
     file.take(metadata.len().saturating_add(1))
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() as u64 != metadata.len()
-        || !crate::facts_binding::matches_blob_oid(&entry.oid, &bytes)
+    if bytes.len() as u64 != metadata.len() || !crate::facts_binding::matches_blob_oid(oid, &bytes)
     {
         return None;
     }
@@ -555,10 +559,15 @@ impl Reader {
                             missing.push(path.clone());
                         }
                     }
-                    (
-                        checkout,
-                        self.acquire_missing_blobs(root, oid, &missing).map(|_| ()),
-                    )
+                    let result = self.acquire_snapshot_blobs(
+                        root,
+                        oid,
+                        &fixed_tree,
+                        &missing,
+                        remaining,
+                        &mut checkout,
+                    );
+                    (checkout, result)
                 },
                 locate: |reader, path: &String| (reader, no_symlink_parents(dest, path)),
                 parent: |reader, path: &std::path::PathBuf| {
