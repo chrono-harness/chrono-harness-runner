@@ -3,6 +3,31 @@
   "schema_version": 2,
   "files": [
     {
+      "path": "crates/runner/src/native_source.rs",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/source_coverage.rs",
+            "operation": "verify.coverage-endpoints"
+          },
+          {
+            "path": "crates/runner-tests/tests/source_coverage.rs",
+            "operation": "verify.coverage-endpoints-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "spec/catalog.json",
       "owner": "runner",
       "surface": "documentation",

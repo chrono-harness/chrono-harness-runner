@@ -19,6 +19,21 @@ mod wire_contract;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn incomplete_native_execution_cannot_pass() {
+    let case_1 = policy::native_source::complete_execution(0, false, true, true, true);
+    assert(case_1);
+    let case_2 = policy::native_source::complete_execution(1, false, true, true, true);
+    assert(!case_2);
+    let case_3 = policy::native_source::complete_execution(0, true, true, true, true);
+    assert(!case_3);
+    let case_4 = policy::native_source::complete_execution(0, false, false, true, true);
+    assert(!case_4);
+    let case_5 = policy::native_source::complete_execution(0, false, true, false, true);
+    assert(!case_5);
+    let case_6 = policy::native_source::complete_execution(0, false, true, true, false);
+    assert(!case_6);
+}
+
 fn v1_projection_edges_and_retained_identity(recorded: &String, matching: String, other: String, error: String)
     requires recorded@ == matching@, recorded@ != other@,
 {
@@ -257,4 +272,83 @@ fn generic_identity_preserves_typed_numbers_keys_and_errors() {
         canonical(&Some(i128::MIN)).unwrap(),
         b"-1.7014118346046923e+38"
     );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn native_python_evidence_uses_the_committed_source_and_requires_a_real_call() {
+    use serde_json::Value;
+    use std::{fs, process::Command};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let source = root.join("measured.py");
+    let fixture = root.join("check_measured.py");
+    let code = b"def answer():\n    return 42\n";
+    let check = b"from unittest import TestCase\nfrom measured import answer\nclass Check(TestCase):\n    def test_answer(self): self.assertEqual(answer(), 42)\n";
+    fs::write(&source, code).unwrap();
+    fs::write(&fixture, check).unwrap();
+    git(&["init", "--quiet"]);
+    let commit = || {
+        git(&["add", "measured.py", "check_measured.py"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "source",
+        ]);
+    };
+    commit();
+    let execute = || {
+        Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+            .args([
+                "native-source-v1",
+                "python-unittest",
+                "measured.py",
+                "check_measured.py",
+            ])
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    fs::write(&source, b"def answer(): return 0\n").unwrap();
+    let positive = execute();
+    assert!(
+        positive.status.success(),
+        "{}",
+        String::from_utf8_lossy(&positive.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&positive.stdout).unwrap();
+    assert_eq!(receipt["source_sha256"], chrono_harness::sha256(code));
+    assert_eq!(receipt["consumer_sha256"], chrono_harness::sha256(check));
+    assert!(
+        receipt["process"]["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("answer")
+    );
+    commit();
+    assert!(!execute().status.success());
+    fs::write(&source, code).unwrap();
+    commit();
+    assert!(execute().status.success());
+    fs::write(&fixture,b"from unittest import TestCase\nclass Check(TestCase):\n    def test_no_call(self): pass\n").unwrap();
+    commit();
+    assert!(!execute().status.success());
 }

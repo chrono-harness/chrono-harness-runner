@@ -5,6 +5,10 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
+#[path = "native_source.rs"]
+pub(crate) mod native_source;
+
+#[cfg(verus_keep_ghost)]
 #[path = "source_endpoints.rs"]
 pub(crate) mod source_endpoints;
 
