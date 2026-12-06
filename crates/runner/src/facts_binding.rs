@@ -1015,38 +1015,52 @@ impl Reader {
             tree.get(&facts::TreePath::from_text(path))
                 .ok_or_else(|| self.error("missing fixed snapshot tree entry"))
         };
-        let mut input = String::new();
-        for path in &pending {
-            input.push_str(&object_for(path)?.oid);
-            input.push('\n');
+        let limit = self
+            .bound
+            .as_ref()
+            .ok_or("missing binding")?
+            .spec
+            .output_limit_bytes;
+        // Tiny Git limits can still read small objects directly with show.
+        // The longest supported batch metadata row is 91 bytes.
+        if limit < 91 {
+            return self
+                .acquire_missing_blobs(root, commit, missing)
+                .map(|_| ());
         }
-        let metadata = self.git_input(
-            root,
-            &["cat-file", "--batch-check"],
-            input.as_bytes(),
-            false,
-        )?;
-        let metadata = std::str::from_utf8(&metadata).map_err(|e| self.error(&e.to_string()))?;
-        let rows: Vec<_> = metadata.lines().collect();
-        if rows.len() != pending.len() || !metadata.ends_with('\n') {
-            return Err(self.error("invalid snapshot object metadata count"));
+        let mut objects = Vec::new();
+        for group in pending.chunks(limit / 91) {
+            let mut input = String::new();
+            for path in group {
+                input.push_str(&object_for(path)?.oid);
+                input.push('\n');
+            }
+            let raw = self.git_input(
+                root,
+                &["cat-file", "--batch-check"],
+                input.as_bytes(),
+                false,
+            )?;
+            let metadata = std::str::from_utf8(&raw).map_err(|e| self.error(&e.to_string()))?;
+            let metadata = metadata
+                .strip_suffix('\n')
+                .ok_or_else(|| self.error("invalid snapshot object metadata terminator"))?;
+            let previous = objects.len();
+            for row in metadata.split('\n') {
+                objects.push(BlobObject::parse(row, commit.len()).map_err(|e| self.error(&e))?);
+            }
+            if objects.len() - previous != group.len() {
+                return Err(self.error("invalid snapshot object metadata count"));
+            }
         }
         // Small objects share one Git batch. Cap their aggregate source data
         // so a large deletion of many small files stays bounded as well.
         let mut inline_bytes = 64 * 1024;
         let mut inline = Vec::new();
         let mut external = Vec::new();
-        for (path, row) in pending.into_iter().zip(rows) {
+        for (path, object) in pending.into_iter().zip(objects) {
             let entry = object_for(path)?;
-            let object = BlobObject::parse(row, commit.len()).map_err(|e| self.error(&e))?;
-            if object.length
-                > self
-                    .bound
-                    .as_ref()
-                    .ok_or("missing binding")?
-                    .spec
-                    .output_limit_bytes
-            {
+            if object.length > limit {
                 return Err(self.error("snapshot blob exceeds registered Git output limit"));
             }
             if object.oid != entry.oid {
