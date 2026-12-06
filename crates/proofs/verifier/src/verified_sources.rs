@@ -1546,27 +1546,50 @@ pub fn reuse_lean_dependency(private_entry_exists: bool, selected_module_artifac
 }
 
 pub open spec fn native_arguments(args: Seq<String>, file: Seq<char>, consumer: Seq<char>) -> bool {
-    args.len() == 4 && args[0]@ == "native-source-v1"@
+    args.len() >= 4 && args[0]@ == "native-source-v1"@
         && args[2]@ == file && args[3]@ == consumer && file != consumer
-        && ((args[1]@ == "python-unittest"@
+        && ((args.len() == 4 && args[1]@ == "python-unittest"@
                 && path_suffix(vstd::utf8::encode_utf8(file), vstd::utf8::encode_utf8(".py"@))
                 && path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".py"@)))
-            || (args[1]@ == "lean-check"@
+            || (args.len() == 4 && args[1]@ == "lean-check"@
                 && path_suffix(vstd::utf8::encode_utf8(file), vstd::utf8::encode_utf8(".lean"@))
                 && (path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".json"@))
-                    || path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".lean"@)))))
+                    || path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".lean"@))))
+            || (args.len() == 6 && args[1]@ == "lean-import"@ && args[4]@.len() > 0 && args[5]@.len() > 0 && args[4]@ != args[5]@
+                && path_suffix(vstd::utf8::encode_utf8(file), vstd::utf8::encode_utf8(".lean"@))
+                && path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".lean"@))))
 }
 
 pub fn valid_native_arguments(args: &Vec<String>, file: &str, consumer: &str) -> (valid: bool)
     ensures valid == native_arguments(args@, file@, consumer@),
 {
-    args.len() == 4 && super::equal_text(args[0].as_str(), "native-source-v1")
+    args.len() >= 4 && super::equal_text(args[0].as_str(), "native-source-v1")
         && super::equal_text(args[2].as_str(), file) && super::equal_text(args[3].as_str(), consumer)
         && !super::equal_text(file, consumer)
-        && ((super::equal_text(args[1].as_str(), "python-unittest")
+        && ((args.len() == 4 && super::equal_text(args[1].as_str(), "python-unittest")
                 && has_path_suffix(file, ".py") && has_path_suffix(consumer, ".py"))
-            || (super::equal_text(args[1].as_str(), "lean-check")
-                && has_path_suffix(file, ".lean") && (has_path_suffix(consumer, ".json") || has_path_suffix(consumer, ".lean"))))
+            || (args.len() == 4 && super::equal_text(args[1].as_str(), "lean-check")
+                && has_path_suffix(file, ".lean") && (has_path_suffix(consumer, ".json") || has_path_suffix(consumer, ".lean")))
+            || (args.len() == 6 && super::equal_text(args[1].as_str(), "lean-import")
+                && !args[4].as_str().is_empty() && !args[5].as_str().is_empty() && !super::equal_text(args[4].as_str(),args[5].as_str())
+                && has_path_suffix(file, ".lean") && has_path_suffix(consumer, ".lean")))
+}
+
+pub fn direct_lean_import(paths: &Vec<String>, object: &str) -> (found: bool)
+    ensures found == (object@.len() > 0 &&
+        exists|i: int| 0 <= i < paths.len() && (#[trigger] paths[i])@ == object@),
+{
+    if object.is_empty() { return false; }
+    let mut i = 0usize;
+    while i < paths.len()
+        invariant i <= paths.len(), object@.len() > 0,
+            forall|k: int| 0 <= k < i ==> (#[trigger] paths[k])@ != object@,
+        decreases paths.len() - i,
+    {
+        if super::equal_text(paths[i].as_str(), object) { return true; }
+        i += 1;
+    }
+    false
 }
 
 pub open spec fn native_owner(scopes: Seq<SourceMethodScope>, op: Seq<char>, i: int, found: bool) -> bool

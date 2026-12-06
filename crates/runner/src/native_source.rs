@@ -71,6 +71,8 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
         pub environment_representation: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub compilation: Option<LeanCompilation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub direct_imports: Option<ProcessResult>,
         pub process: ProcessResult,
     }
 
@@ -90,13 +92,64 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
         calls: Vec<String>,
     }
 
-    fn command(kind: &str, source: &str, consumer: &str) -> Result<CommandSpec, String> {
+    pub(crate) struct Invocation<'a> {
+        pub kind: &'a str,
+        pub source: &'a str,
+        pub consumer: &'a str,
+        module: Option<&'a str>,
+        consumer_module: Option<&'a str>,
+    }
+
+    impl<'a> Invocation<'a> {
+        pub(crate) fn parse(args: &'a [String]) -> Result<Self, String> {
+            match args {
+                [kind, source, consumer] if kind != "lean-import" => Ok(Self {
+                    kind,
+                    source,
+                    consumer,
+                    module: None,
+                    consumer_module: None,
+                }),
+                [kind, source, consumer, module, name]
+                    if kind == "lean-import"
+                        && qualified(module)
+                        && qualified(name)
+                        && module != name
+                        && Path::new(consumer).ends_with(module_source(name)) =>
+                {
+                    Ok(Self {
+                        kind,
+                        source,
+                        consumer,
+                        module: Some(module),
+                        consumer_module: Some(name),
+                    })
+                }
+                _ => Err(
+                    "expected KIND SOURCE CONSUMER, plus both module names for lean-import".into(),
+                ),
+            }
+        }
+    }
+
+    fn module_source(name: &str) -> PathBuf {
+        PathBuf::from(name.replace('.', "/")).with_extension("lean")
+    }
+
+    fn command(root: &Path, invocation: &Invocation<'_>) -> Result<CommandSpec, String> {
+        let Invocation {
+            kind,
+            source,
+            consumer,
+            consumer_module,
+            ..
+        } = *invocation;
         let (program, args) = match kind {
             "python-unittest" if source.ends_with(".py") && consumer.ends_with(".py") => (
                 "python3",
                 vec!["-I", "-B", "-c", PYTHON_TEST, source, consumer],
             ),
-            "lean-check"
+            "lean-check" | "lean-import"
                 if source.ends_with(".lean")
                     && consumer.ends_with(".lean")
                     && source != consumer =>
@@ -108,9 +161,22 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
             }
             _ => return Err("unsupported native source/check pair".into()),
         };
+        let mut args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        if let Some(name) = consumer_module {
+            let file = root.join(consumer);
+            let base = file
+                .ancestors()
+                .nth(name.split('.').count())
+                .ok_or("missing Lean source root")?;
+            args.extend([
+                "-R".into(),
+                base.to_str().ok_or("non-UTF-8 source root")?.into(),
+                file.to_str().ok_or("non-UTF-8 Lean consumer")?.into(),
+            ]);
+        }
         Ok(CommandSpec {
             program: program.into(),
-            args: args.into_iter().map(str::to_owned).collect(),
+            args,
             env: Default::default(),
             timeout_seconds: 600,
             output_limit_bytes: 2 * 1024 * 1024,
@@ -144,7 +210,18 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
             source: &str,
             consumer: &str,
             test: &'a [u8],
+            imported: Option<&'a str>,
         ) -> Result<Option<Self>, String> {
+            if let Some(name) = imported {
+                let module = Self {
+                    name,
+                    declaration: None,
+                };
+                if !Path::new(source).ends_with(module.relative_source()) {
+                    return Err("Lean import name disagrees with its registered source".into());
+                }
+                return Ok(Some(module));
+            }
             if kind != "lean-check" {
                 return Ok(None);
             }
@@ -180,7 +257,7 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
         }
 
         fn relative_source(&self) -> PathBuf {
-            PathBuf::from(self.name.replace('.', "/")).with_extension("lean")
+            module_source(self.name)
         }
     }
 
@@ -228,6 +305,22 @@ run_cmd do
     ) -> Result<Vec<u8>, String> {
         match kind {
             "python-unittest" => serde_json::to_vec(&(source, consumer)).map_err(|e| e.to_string()),
+            "lean-import" => {
+                let build = compilation.ok_or("missing compiled Lean module")?;
+                if !crate::verified_identifiers::valid_digest_text(&build.olean_sha256) {
+                    return Err("invalid compiled Lean object digest".into());
+                }
+                // Elaborate the candidate consumer with its original imports, options and body.
+                let mut input = consumer.to_vec();
+                input.extend_from_slice(
+                    format!(
+                        "\n#eval IO.println \"chrono:lean-check:{}\"\n",
+                        build.olean_sha256
+                    )
+                    .as_bytes(),
+                );
+                Ok(input)
+            }
             "lean-check" => {
                 let build = compilation.ok_or("missing compiled Lean module")?;
                 let module = module.ok_or("missing registered Lean module")?;
@@ -287,7 +380,7 @@ run_cmd do
     ) -> Result<(), String> {
         complete(p)?;
         match kind {
-            "lean-check"
+            "lean-check" | "lean-import"
                 if compilation.is_some_and(|build| {
                     p.stdout.lines().last()
                         == Some(format!("chrono:lean-check:{}", build.olean_sha256).as_str())
@@ -361,6 +454,7 @@ run_cmd do
         source: &[u8],
         spec: &mut CommandSpec,
         module: &LeanModule<'_>,
+        named_import: bool,
     ) -> Result<LeanCompilation, String> {
         let unit = directory.join(module.relative_source());
         fs::create_dir_all(unit.parent().ok_or("missing Lean module directory")?)
@@ -390,7 +484,7 @@ run_cmd do
         let mut paths = vec![directory.to_path_buf()];
         if let Some(env) = std::env::var_os("LEAN_PATH") {
             let search: Vec<_> = std::env::split_paths(&env).collect();
-            if module.declaration.is_some() {
+            if named_import {
                 link_lean_dependencies(root, directory, module, &search)?;
             }
             paths.extend(search);
@@ -437,6 +531,34 @@ run_cmd do
         Ok(())
     }
 
+    fn import_command(spec: &CommandSpec) -> CommandSpec {
+        let mut deps = spec.clone();
+        deps.args.insert(0, "--deps".into());
+        deps
+    }
+
+    fn check_import(
+        dependencies: &ProcessResult,
+        consumer: &ProcessResult,
+        object: &str,
+        spec: &CommandSpec,
+        code: &[u8],
+    ) -> Result<(), String> {
+        original_process(dependencies, &import_command(spec), code)?;
+        let paths = dependencies.stdout.lines().map(str::to_owned).collect();
+        if dependencies.cwd != consumer.cwd
+            || dependencies.executable != consumer.executable
+            || dependencies.sha256 != consumer.sha256
+            || !dependencies.environment.contains_key("LEAN_PATH")
+            || dependencies.environment != consumer.environment
+            || dependencies.environment_digest != consumer.environment_digest
+            || !crate::verified_verifier::sources::direct_lean_import(&paths, object)
+        {
+            return Err("consumer does not directly import the candidate Lean object".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn bind(
         rev: &str,
         args: &[String],
@@ -445,18 +567,24 @@ run_cmd do
         raw: &[u8],
         limit: usize,
     ) -> Result<(), String> {
-        let [mode, kind, source, consumer] = args else {
-            return Err("invalid registered native invocation".into());
-        };
+        let (mode, fields) = args.split_first().ok_or("missing native invocation")?;
+        let request = Invocation::parse(fields)?;
+        let Invocation {
+            kind,
+            source,
+            consumer,
+            module: imported,
+            ..
+        } = request;
         if mode != "native-source-v1" || raw.is_empty() || raw.len() > limit {
             return Err("missing or oversized native execution receipt".into());
         }
         let r: Receipt = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
         if r.schema != "chrono-native-source-execution/v1"
             || r.revision != rev
-            || r.kind != *kind
-            || r.source != *source
-            || r.consumer != *consumer
+            || r.kind != kind
+            || r.source != source
+            || r.consumer != consumer
             || r.source_sha256 != sha256(code)
             || r.consumer_sha256 != sha256(test)
             || r.environment_representation != "sha256"
@@ -465,17 +593,20 @@ run_cmd do
                 "native receipt does not bind the selected candidate source and consumer".into(),
             );
         }
-        let spec = command(kind, source, consumer)?;
-        let module = LeanModule::selected(kind, source, consumer, test)?;
+        let spec = command(&r.process.cwd, &request)?;
+        let module = LeanModule::selected(kind, source, consumer, test, imported)?;
         original_process(
             &r.process,
             &spec,
             &interpreter_input(kind, code, test, r.compilation.as_ref(), module.as_ref())?,
         )?;
         successful(kind, &r.process, r.compilation.as_ref())?;
-        match (kind.as_str(), r.compilation) {
+        if (kind == "lean-import") != r.direct_imports.is_some() {
+            return Err("wrong Lean dependency evidence".into());
+        }
+        match (kind, r.compilation) {
             ("python-unittest", None) => Ok(()),
-            ("lean-check", Some(build)) => {
+            ("lean-check" | "lean-import", Some(build)) => {
                 let p = &build.process;
                 let [_, flag, dir, out_flag, olean, unit] = p.argv.as_slice() else {
                     return Err("missing Lean compilation command".into());
@@ -499,6 +630,9 @@ run_cmd do
                 {
                     return Err("native receipt disagrees with the independent Lean import".into());
                 }
+                if let Some(imports) = &r.direct_imports {
+                    check_import(imports, &r.process, olean, &spec, test)?;
+                }
                 let mut compiler = spec;
                 compiler.args = p.argv[1..].to_vec();
                 original_process(p, &compiler, &[])?;
@@ -516,12 +650,14 @@ run_cmd do
         }
     }
 
-    pub(crate) fn execute(
-        root: &Path,
-        kind: &str,
-        source: &str,
-        consumer: &str,
-    ) -> Result<Receipt, String> {
+    pub(crate) fn execute(root: &Path, request: Invocation<'_>) -> Result<Receipt, String> {
+        let Invocation {
+            kind,
+            source,
+            consumer,
+            module: imported,
+            ..
+        } = request;
         if source == consumer {
             return Err("native source and consumer must be distinct".into());
         }
@@ -529,7 +665,7 @@ run_cmd do
             crate::admit_relative_path(path)
                 .map_err(|p| format!("invalid native source path: {p}"))?;
         }
-        let mut spec = command(kind, source, consumer)?;
+        let mut spec = command(root, &request)?;
         let rev = facts::utf8(facts::git(
             root,
             &["rev-parse", "--verify", "HEAD^{commit}"],
@@ -550,7 +686,7 @@ run_cmd do
             return Err("incomplete native source inputs".into());
         };
         // Keep the private object directory alive until the independent compiler exits.
-        let module = LeanModule::selected(kind, source, consumer, test)?;
+        let module = LeanModule::selected(kind, source, consumer, test, imported)?;
         let scratch = module
             .as_ref()
             .map(|_| tempfile::tempdir())
@@ -559,11 +695,29 @@ run_cmd do
         let compilation = scratch
             .as_ref()
             .zip(module.as_ref())
-            .map(|(dir, unit)| compile_lean(root, dir.path(), code, &mut spec, unit))
+            .map(|(dir, unit)| {
+                compile_lean(
+                    root,
+                    dir.path(),
+                    code,
+                    &mut spec,
+                    unit,
+                    consumer.ends_with(".lean"),
+                )
+            })
             .transpose()?;
+        let direct_imports = if imported.is_some() {
+            Some(run_process(root, &import_command(&spec), test)?)
+        } else {
+            None
+        };
         let input = interpreter_input(kind, code, test, compilation.as_ref(), module.as_ref())?;
         let process = run_process(root, &spec, &input)?;
         successful(kind, &process, compilation.as_ref())?;
+        if let (Some(deps), Some(build)) = (&direct_imports, &compilation) {
+            let object = build.process.argv.get(4).ok_or("missing compiler object")?;
+            check_import(deps, &process, object, &spec, test)?;
+        }
         if let (Some(build), Some(directory), Some(unit)) = (&compilation, &scratch, &module) {
             let object = fs::read(
                 directory
@@ -586,6 +740,7 @@ run_cmd do
             consumer_sha256: sha256(test),
             environment_representation: "sha256".into(),
             compilation,
+            direct_imports: direct_imports.map(crate::prepared::process_identities),
             process: crate::prepared::process_identities(process),
         })
     }
