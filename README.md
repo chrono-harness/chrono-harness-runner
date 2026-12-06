@@ -97,6 +97,10 @@ workflow 判官通过同一会话的 `shallow-boundaries` 读取 Git 报出的�
 
 生产 Lean 模块之间的直接导入可使用 `chrono-harness native-source-v1 lean-import SOURCE CONSUMER SOURCE_MODULE CONSUMER_MODULE`。两个文件名分别以各自的模块路径结尾。命令从候选 Git 树编译源模块，再以消费模块的原名检查它的原始代码，随后输出对象摘要。它保存同一 Lean 可执行文件和搜索路径对消费代码执行 `--deps` 的原件，并核对其中的直接导入指向本次编译对象。例如 `Component/Reader.lean` 直接导入 `Component/Artifacts.lean` 时，依次传入后者、前者及模块名 `Component.Artifacts Component.Reader`。
 
+只运行测试模块中的某个用例时，在宿主登记 `chrono-harness native-source-v1 python-case SOURCE.py SUITE.py Class.test_method`。执行器从候选提交加载两个文件，运行指定的方法并记录它实际调用的源函数。方法不存在、被跳过或没有调用所选源都会使检查失败。
+
+Lake 配置文件的直接消费者使用 `chrono-harness native-source-v1 lake-config pkg/lakefile.lean tests/Scope.lean Scope`。执行器以同一 Lean 编译器的 `--print-prefix` 定位工具链附带的 Lake 插件，用它编译原配置，再检查消费者实际导入了这次产生的 `lakefile.olean`。回执包含查询前缀、编译、直接导入和执行的原始进程记录。
+
 宿主可将实际运行的原生测试文件逐项登记为 `native-test`。它的根指向被测源文件，操作与该源的 `native-program` 声明相同。例如 `test_math.py` 的根是 `math_impl.py`，两者选中同一个 `native-source-v1 python-unittest math_impl.py test_math.py`。选择测试文件会执行登记操作，回执同时绑定两个文件的 Git 内容。重复声明和仅登记测试一端的回执会被拒绝。
 
 独立 routes 通过 `source-coverage-v1` 提交两个固定端点、受影响节点、登记方法的 owner/tool/operation 与选中证明调用的 argv、输出合同和输出上限。runner 返回两端提交、实际 Git 观察及首个验证错误。Git 来源支持原判官封存请求、已有观察和旧式未绑定读取。完整库存与选中根使用同一份连续性证据。

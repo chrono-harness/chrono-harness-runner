@@ -42,6 +42,30 @@ fn typed_lean_selection_binds_the_source_and_the_consumer(
     assert(registered && !swapped && !same);
 }
 
+#[cfg(verus_keep_ghost)]
+fn selected_python_method_binds_the_registered_module_and_suite(args: &Vec<String>, src: &str, suite: &str)
+    requires
+        args.len() == 5, args[0]@ == "native-source-v1"@, args[1]@ == "python-case"@,
+        args[2]@ == src@, args[3]@ == suite@, src@ != suite@, args[4]@.len() > 0,
+        policy::sources::path_suffix(vstd::utf8::encode_utf8(src@), vstd::utf8::encode_utf8(".py"@)),
+        policy::sources::path_suffix(vstd::utf8::encode_utf8(suite@), vstd::utf8::encode_utf8(".py"@)),
+{
+    let valid = policy::sources::valid_native_arguments(args, src, suite);
+    assert(valid);
+}
+
+#[cfg(verus_keep_ghost)]
+fn lake_config_binds_the_selected_configuration_and_consumer(args: &Vec<String>, src: &str, check: &str)
+    requires
+        args.len() == 5, args[0]@ == "native-source-v1"@, args[1]@ == "lake-config"@,
+        args[2]@ == src@, args[3]@ == check@, src@ != check@, args[4]@.len() > 0,
+        policy::sources::path_suffix(vstd::utf8::encode_utf8(src@), vstd::utf8::encode_utf8("/lakefile.lean"@)),
+        policy::sources::path_suffix(vstd::utf8::encode_utf8(check@), vstd::utf8::encode_utf8(".lean"@)),
+{
+    let valid = policy::sources::valid_native_arguments(args, src, check);
+    assert(valid);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn imported_siblings_cannot_replace_a_selected_lean_artifact() {
     let sibling = policy::sources::reuse_lean_dependency(false, false);
@@ -2754,6 +2778,56 @@ fn only_the_selected_native_source_and_consumer_form_a_native_operation() {
             .collect();
         assert_eq!(valid_native_arguments(&typed, source, consumer), accepted);
         assert!(!valid_native_arguments(&typed, consumer, source));
+    }
+    for (kind, source, test, selection, expected) in [
+        (
+            "python-case",
+            "suite/library.py",
+            "suite/smoke.py",
+            "Smoke.test_read",
+            true,
+        ),
+        (
+            "python-case",
+            "suite/library.py",
+            "suite/smoke.py",
+            "",
+            false,
+        ),
+        (
+            "python-case",
+            "suite/library.py",
+            "core.lean",
+            "Smoke.test_read",
+            false,
+        ),
+        (
+            "lake-config",
+            "pkg/lakefile.lean",
+            "tests/Scope.lean",
+            "Scope",
+            true,
+        ),
+        (
+            "lake-config",
+            "pkg/Module.lean",
+            "tests/Scope.lean",
+            "Scope",
+            false,
+        ),
+        (
+            "lake-config",
+            "pkg/lakefile.lean",
+            "tests/Scope.lean",
+            "",
+            false,
+        ),
+    ] {
+        let argv = ["native-source-v1", kind, source, test, selection]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(valid_native_arguments(&argv, source, test), expected);
+        assert!(!valid_native_arguments(&argv[..4].to_vec(), source, test));
     }
     let module_pair = [
         "native-source-v1",

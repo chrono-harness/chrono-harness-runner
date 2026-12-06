@@ -2871,17 +2871,13 @@ pub fn cli_main() -> std::process::ExitCode {
             .as_deref()
             .and_then(|args| native_source::Invocation::parse(args).ok())
         else {
-            if args
-                .as_ref()
-                .and_then(|args| args.first())
-                .is_some_and(|kind| kind == "lean-import")
-            {
-                eprintln!(
-                    "E_USAGE: native-source-v1 lean-import SOURCE CONSUMER SOURCE_MODULE CONSUMER_MODULE"
-                );
-            } else {
-                eprintln!("E_USAGE: native-source-v1 KIND SOURCE CONSUMER");
-            }
+            let usage = match args.as_ref().and_then(|v| v.first()).map(String::as_str) {
+                Some("lean-import") => "lean-import SOURCE CONSUMER SOURCE_MODULE CONSUMER_MODULE",
+                Some("lake-config") => "lake-config SOURCE CONSUMER CONSUMER_MODULE",
+                Some("python-case") => "python-case SOURCE CONSUMER CLASS.METHOD",
+                _ => "KIND SOURCE CONSUMER",
+            };
+            eprintln!("E_USAGE: native-source-v1 {usage}");
             return 2.into();
         };
         let result = std::env::current_dir()
