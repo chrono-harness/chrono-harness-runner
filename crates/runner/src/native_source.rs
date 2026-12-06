@@ -22,7 +22,7 @@ mod runtime {
     use crate::{CommandSpec, ProcessResult, facts, run_process, sha256};
     use serde::{Deserialize, Serialize};
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     const PYTHON_TEST: &str = r#"import json, pathlib, sys, types, unittest
 source, check = (pathlib.Path(name).resolve() for name in sys.argv[1:])
@@ -96,6 +96,13 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
                 "python3",
                 vec!["-I", "-B", "-c", PYTHON_TEST, source, consumer],
             ),
+            "lean-check"
+                if source.ends_with(".lean")
+                    && consumer.ends_with(".lean")
+                    && source != consumer =>
+            {
+                ("lean", vec!["-DwarningAsError=true", "--stdin"])
+            }
             "lean-check" if source.ends_with(".lean") && consumer.ends_with(".json") => {
                 ("lean", vec!["--stdin"])
             }
@@ -118,6 +125,65 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
         expected_utf8: String,
     }
 
+    struct LeanModule<'a> {
+        name: &'a str,
+        declaration: Option<&'a str>,
+    }
+
+    fn qualified(name: &str) -> bool {
+        name.split('.').all(|part| {
+            let mut bytes = part.bytes();
+            bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+    }
+
+    impl<'a> LeanModule<'a> {
+        fn selected(
+            kind: &str,
+            source: &str,
+            consumer: &str,
+            test: &'a [u8],
+        ) -> Result<Option<Self>, String> {
+            if kind != "lean-check" {
+                return Ok(None);
+            }
+            if consumer.ends_with(".json") {
+                return Ok(Some(Self {
+                    name: "ChronoNativeInput",
+                    declaration: None,
+                }));
+            }
+            let fixture = std::str::from_utf8(test).map_err(|e| e.to_string())?;
+            let mut lines = fixture
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty());
+            let name = lines
+                .next()
+                .and_then(|line| line.strip_prefix("import "))
+                .filter(|name| qualified(name))
+                .ok_or("expected the tested Lean module import")?;
+            let declaration = lines
+                .next()
+                .and_then(|line| line.strip_prefix("#check "))
+                .filter(|name| qualified(name))
+                .ok_or("expected a qualified declaration check")?;
+            let module = Self {
+                name,
+                declaration: Some(declaration),
+            };
+            if !Path::new(source).ends_with(module.relative_source()) {
+                return Err("Lean module import disagrees with its registered source path".into());
+            }
+            Ok(Some(module))
+        }
+
+        fn relative_source(&self) -> PathBuf {
+            PathBuf::from(self.name.replace('.', "/")).with_extension("lean")
+        }
+    }
+
     fn lean_bytes(bytes: &[u8]) -> String {
         let items = bytes.iter().map(u8::to_string).collect::<Vec<_>>();
         format!("(ByteArray.mk #[{}])", items.join(", "))
@@ -128,13 +194,8 @@ print(json.dumps({"tests": result.testsRun, "calls": sorted(exercised)}))
             return Err("invalid compiled Lean object digest".into());
         }
         let test: LeanCheck = serde_json::from_slice(fixture).map_err(|e| e.to_string())?;
-        for part in test.symbol.split('.') {
-            let mut bytes = part.bytes();
-            if !bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
-                || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return Err("invalid qualified Lean declaration".into());
-            }
+        if !qualified(&test.symbol) {
+            return Err("invalid qualified Lean declaration".into());
         }
         let symbol = test.symbol;
         let input = lean_bytes(&test.input);
@@ -163,15 +224,41 @@ run_cmd do
         source: &[u8],
         consumer: &[u8],
         compilation: Option<&LeanCompilation>,
+        module: Option<&LeanModule<'_>>,
     ) -> Result<Vec<u8>, String> {
         match kind {
             "python-unittest" => serde_json::to_vec(&(source, consumer)).map_err(|e| e.to_string()),
-            "lean-check" => lean_input(
-                consumer,
-                &compilation
-                    .ok_or("missing compiled Lean module")?
-                    .olean_sha256,
-            ),
+            "lean-check" => {
+                let build = compilation.ok_or("missing compiled Lean module")?;
+                let module = module.ok_or("missing registered Lean module")?;
+                let Some(declaration) = module.declaration else {
+                    return lean_input(consumer, &build.olean_sha256);
+                };
+                if !crate::verified_identifiers::valid_digest_text(&build.olean_sha256) {
+                    return Err("invalid compiled Lean object digest".into());
+                }
+                let object = build
+                    .process
+                    .argv
+                    .get(4)
+                    .ok_or("missing compiler object path")?;
+                let path = lean_bytes(object.as_bytes());
+                let fixture = std::str::from_utf8(consumer).map_err(|e| e.to_string())?;
+                let name = module.name;
+                let digest = &build.olean_sha256;
+                Ok(format!(r#"import Lean
+{fixture}
+open Lean in
+run_cmd do
+  let env ← getEnv
+  let some idx := env.getModuleIdxFor? ``{declaration} | throwError "expected an imported declaration"
+  unless env.header.moduleNames[idx.toNat]! == `{name} do throwError "wrong definition module"
+  let used ← IO.FS.realPath (← Lean.findOLean `{name})
+  let expected ← IO.FS.realPath (String.fromUTF8! {path})
+  unless used == expected do throwError "wrong compiled object"
+#eval IO.println "chrono:lean-check:{digest}"
+"#).into_bytes())
+            }
             _ => Err("unsupported native source language".into()),
         }
     }
@@ -226,8 +313,11 @@ run_cmd do
         directory: &Path,
         source: &[u8],
         spec: &mut CommandSpec,
+        module: &LeanModule<'_>,
     ) -> Result<LeanCompilation, String> {
-        let unit = directory.join("ChronoNativeInput.lean");
+        let unit = directory.join(module.relative_source());
+        fs::create_dir_all(unit.parent().ok_or("missing Lean module directory")?)
+            .map_err(|e| e.to_string())?;
         let object = unit.with_extension("olean");
         fs::write(&unit, source).map_err(|e| e.to_string())?;
         let to_arg = |path: &Path| {
@@ -325,10 +415,11 @@ run_cmd do
             );
         }
         let spec = command(kind, source, consumer)?;
+        let module = LeanModule::selected(kind, source, consumer, test)?;
         original_process(
             &r.process,
             &spec,
-            &interpreter_input(kind, code, test, r.compilation.as_ref())?,
+            &interpreter_input(kind, code, test, r.compilation.as_ref(), module.as_ref())?,
         )?;
         successful(kind, &r.process, r.compilation.as_ref())?;
         match (kind.as_str(), r.compilation) {
@@ -339,11 +430,16 @@ run_cmd do
                     return Err("missing Lean compilation command".into());
                 };
                 let d = Path::new(dir);
+                let unit_path = d.join(
+                    module
+                        .ok_or("missing registered Lean module")?
+                        .relative_source(),
+                );
                 if flag != "-R"
                     || out_flag != "-o"
                     || !d.is_absolute()
-                    || Path::new(olean) != d.join("ChronoNativeInput.olean")
-                    || Path::new(unit) != d.join("ChronoNativeInput.lean")
+                    || Path::new(olean) != unit_path.with_extension("olean")
+                    || Path::new(unit) != unit_path
                     || p.cwd != r.process.cwd
                     || p.executable != r.process.executable
                     || p.sha256 != r.process.sha256
@@ -403,21 +499,28 @@ run_cmd do
             return Err("incomplete native source inputs".into());
         };
         // Keep the private object directory alive until the independent compiler exits.
-        let scratch = if kind == "lean-check" {
-            Some(tempfile::tempdir().map_err(|e| e.to_string())?)
-        } else {
-            None
-        };
+        let module = LeanModule::selected(kind, source, consumer, test)?;
+        let scratch = module
+            .as_ref()
+            .map(|_| tempfile::tempdir())
+            .transpose()
+            .map_err(|e| e.to_string())?;
         let compilation = scratch
             .as_ref()
-            .map(|dir| compile_lean(root, dir.path(), code, &mut spec))
+            .zip(module.as_ref())
+            .map(|(dir, unit)| compile_lean(root, dir.path(), code, &mut spec, unit))
             .transpose()?;
-        let input = interpreter_input(kind, code, test, compilation.as_ref())?;
+        let input = interpreter_input(kind, code, test, compilation.as_ref(), module.as_ref())?;
         let process = run_process(root, &spec, &input)?;
         successful(kind, &process, compilation.as_ref())?;
-        if let (Some(build), Some(directory)) = (&compilation, &scratch) {
-            let object = fs::read(directory.path().join("ChronoNativeInput.olean"))
-                .map_err(|e| e.to_string())?;
+        if let (Some(build), Some(directory), Some(unit)) = (&compilation, &scratch, &module) {
+            let object = fs::read(
+                directory
+                    .path()
+                    .join(unit.relative_source())
+                    .with_extension("olean"),
+            )
+            .map_err(|e| e.to_string())?;
             if sha256(&object) != build.olean_sha256 {
                 return Err("compiled Lean object changed during the independent check".into());
             }

@@ -1546,7 +1546,8 @@ pub open spec fn native_arguments(args: Seq<String>, file: Seq<char>, consumer: 
                 && path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".py"@)))
             || (args[1]@ == "lean-check"@
                 && path_suffix(vstd::utf8::encode_utf8(file), vstd::utf8::encode_utf8(".lean"@))
-                && path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".json"@))))
+                && (path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".json"@))
+                    || path_suffix(vstd::utf8::encode_utf8(consumer), vstd::utf8::encode_utf8(".lean"@)))))
 }
 
 pub fn valid_native_arguments(args: &Vec<String>, file: &str, consumer: &str) -> (valid: bool)
@@ -1558,7 +1559,7 @@ pub fn valid_native_arguments(args: &Vec<String>, file: &str, consumer: &str) ->
         && ((super::equal_text(args[1].as_str(), "python-unittest")
                 && has_path_suffix(file, ".py") && has_path_suffix(consumer, ".py"))
             || (super::equal_text(args[1].as_str(), "lean-check")
-                && has_path_suffix(file, ".lean") && has_path_suffix(consumer, ".json")))
+                && has_path_suffix(file, ".lean") && (has_path_suffix(consumer, ".json") || has_path_suffix(consumer, ".lean"))))
 }
 
 pub open spec fn native_owner(scopes: Seq<SourceMethodScope>, op: Seq<char>, i: int, found: bool) -> bool

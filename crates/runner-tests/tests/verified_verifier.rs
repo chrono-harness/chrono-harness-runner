@@ -26,6 +26,22 @@ mod source_pipeline_expectations;
 
 verus! {
 
+#[cfg(verus_keep_ghost)]
+fn typed_lean_selection_binds_the_source_and_the_consumer(
+    args: &Vec<String>, source: &str, check: &str,
+)
+    requires
+        args.len() == 4, args[0]@ == "native-source-v1"@, args[1]@ == "lean-check"@,
+        args[2]@ == source@, args[3]@ == check@, source@ != check@,
+        policy::sources::path_suffix(vstd::utf8::encode_utf8(source@), vstd::utf8::encode_utf8(".lean"@)),
+        policy::sources::path_suffix(vstd::utf8::encode_utf8(check@), vstd::utf8::encode_utf8(".lean"@)),
+{
+    let registered = policy::sources::valid_native_arguments(args, source, check);
+    let swapped = policy::sources::valid_native_arguments(args, check, source);
+    let same = policy::sources::valid_native_arguments(args, source, source);
+    assert(registered && !swapped && !same);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn cargo_root_selection_requires_the_registered_argument_and_root() {
     let args = vec!["check.sh".to_string(), "--cargo-verus-roots".to_string(),
@@ -2718,6 +2734,18 @@ fn only_the_selected_native_source_and_consumer_form_a_native_operation() {
     assert!(!valid_native_arguments(&args, source, "tools/other.json"));
     assert!(!valid_native_arguments(&args, "tools/other.lean", fixture));
     assert!(!valid_native_arguments(&args, source, source));
+    for (consumer, accepted) in [
+        ("tests/Registered.lean", true),
+        ("tests/Registered.py", false),
+        (source, false),
+    ] {
+        let typed: Vec<String> = ["native-source-v1", "lean-check", source, consumer]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(valid_native_arguments(&typed, source, consumer), accepted);
+        assert!(!valid_native_arguments(&typed, consumer, source));
+    }
     let rust: Vec<String> = ["native-source-v1", "lean-check", "policy.rs", fixture]
         .into_iter()
         .map(str::to_owned)
