@@ -77,7 +77,7 @@ CI 从固定的合并候选及第一父提交、或推送事件的 before 与 af
 
 登记判官用 `observed` 模式提交 `config`、`candidate`、原请求的 `observations` 和可选 `base`。runner 再次核对已观察的 Git 工具与配置。`checkout-root` 读取该工具报告的检出根。`candidate-inventory` 返回候选树中各路径的 `kind`、`mode` 以及相对基线的 `delta`。首次登记没有基线，此时 `delta` 为 null。
 
-后续请求的 `op` 可取 `delta`、`observation`，或带 `endpoint`（`base` 或 `candidate`）的 `verify-tree`、`registry-snapshot`、`checked-out-snapshot`、`json-blob`。`json-blob` 另需相对路径 `path`。快照返回 `originals`、`values`、`effective_path`、`selection`，检出快照还核对 HEAD 和配置原字节。发生操作错误后仍可读取该会话已执行的 Git 观察，再关闭输入并等待进程退出。
+后续请求的 `op` 可取 `delta`、`observation`，或带 `endpoint`（`base` 或 `candidate`）的 `verify-tree`、`registry-snapshot`、`checked-out-snapshot`、`json-blob`。`json-blob` 另需相对路径 `path`。快照包含登记表和独立宿主通过 `canonical_check.profile` 指定的单元配置。它返回 `originals`、`values`、`effective_path`、`selection`，检出快照还核对 HEAD 和配置原字节。发生操作错误后仍可读取该会话已执行的 Git 观察，再关闭输入并等待进程退出。
 
 跨平台汇总可在固定基线和候选的 Git facts 会话中发送 `unit-registry-snapshot`。传入 `endpoint`、来源作业记录的 `source_selection` 与 `source_binding`，取得该作业在对应端点的 `originals`、`values`、`effective_path` 和 `selection`。汇总进程用本机 Git 读取固定提交。Runner 核对候选选择表的摘要、平台、Git 程序与摘要，以及配置路径。调用 `judge-evidence-v1 registry-identity` 读取这些已采集的文档时，传入该端点返回的归一 `source_selection`。直接配置的选择为 `null`。
 
