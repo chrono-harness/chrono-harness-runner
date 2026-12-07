@@ -445,6 +445,50 @@ fn facts_observation_v2_is_lossless_and_request_consumers_gate_v1_before_git() {
 }
 
 #[test]
+fn standalone_registry_snapshot_preserves_declared_unit_profile() {
+    let entry = "config.json";
+    let profile = "ci/units.json";
+    let mut config = json!({
+        "registries": {
+            "judges": "judges.json", "projects": "projects.json",
+            "filemap": "files.json", "workflow": "workflow.json"
+        },
+        "canonical_check": {"profile": profile}
+    });
+    let raw_profile = br#"{ "schema": "chrono-ci-check/v3", "policy": {"units": {}} }"#;
+    let capture = |cfg: &Value, available: bool| {
+        chrono_harness::facts::registry_snapshot_with_batches(entry, |paths| {
+            paths
+                .iter()
+                .map(|path| {
+                    let bytes = match path.as_str() {
+                        p if p == entry => serde_json::to_vec(cfg).unwrap(),
+                        p if p == profile && available => raw_profile.to_vec(),
+                        p if p == profile => return Err(format!("missing {profile}")),
+                        _ => b"{}".to_vec(),
+                    };
+                    Ok((path.clone(), bytes))
+                })
+                .collect()
+        })
+    };
+    let snapshot = capture(&config, true).unwrap();
+    assert_eq!(snapshot.bytes[profile], raw_profile);
+    assert_eq!(snapshot.values[profile]["schema"], "chrono-ci-check/v3");
+    assert_eq!(
+        capture(&config, false).err().unwrap(),
+        format!("missing {profile}")
+    );
+    config["execution_units"] = json!({"units": {}});
+    assert!(
+        !capture(&config, false)
+            .unwrap()
+            .values
+            .contains_key(profile)
+    );
+}
+
+#[test]
 fn registry_bytes_have_lossless_bounded_process_transport() {
     if !git_fixture::isolated("registry_bytes_have_lossless_bounded_process_transport") {
         return;
