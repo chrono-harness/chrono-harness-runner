@@ -334,7 +334,13 @@ fn registry_snapshot_start(
     let (effective_path, effective_bytes, effective_config, selection) =
         crate::facts_configs::resolve_target(path, original.clone(), target, &mut read)?;
     let config = json(&original)?;
-    let paths = registry_paths(&effective_config, &effective_path)?;
+    let mut paths = registry_paths(&effective_config, &effective_path)?;
+    if effective_config.get("execution_units").is_none()
+        && let Some(profile) = effective_config["canonical_check"]["profile"].as_str()
+    {
+        relative_path(profile)?;
+        paths.push(profile.to_owned());
+    }
     let selection =
         selection.map(|s| crate::facts_configs::registry_selection_observation(s.observation));
     let snapshot = crate::verified_status::registry_snapshot_initial(
