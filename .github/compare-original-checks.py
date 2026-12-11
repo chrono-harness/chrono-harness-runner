@@ -57,6 +57,13 @@ with tempfile.TemporaryDirectory() as tmp:
     changed=json.loads(rows[1]);changed["receipt"]=dict(binding,sha256="a"*64)
     records.write_text(rows[0]+json.dumps(changed)+"\n")
     compare_error(["tests.rs","main.rs"],"different builds")
+    aliased = stage/"alias"
+    aliased.symlink_to(stage)
+    alias_content = json.dumps({"process":dict(orig["process"],cwd=str(aliased))}).encode()
+    receipt.write_bytes(alias_content)
+    alias_binding=dict(binding,length=len(alias_content),sha256=sha256(alias_content).hexdigest())
+    records.write_text(json.dumps({"receipt":alias_binding,"target":{"source":str(stage/"main.rs")}})+"\n")
+    compare_error(["main.rs"],"subpath")
     receipt.write_bytes(b"{}");records.write_text(original_records)
     compare_error(["tests.rs","main.rs"],"receipt changed")
 print("Compared legacy CLI help and arguments, developer failure, both archive streams, all five domain failure traces, missing lease, and whole and selected tests.")
