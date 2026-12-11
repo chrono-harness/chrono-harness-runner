@@ -407,7 +407,9 @@ pub fn pack_cargo_roots_with_path_error(
             "source",
         )?)
         .map_err(|e| e.to_string())?;
-        let path = source.strip_prefix(cwd).map_err(|e| path_error(&source, cwd, e))?;
+        let path = source
+            .strip_prefix(cwd)
+            .map_err(|e| path_error(&source, cwd, e))?;
         let path = path.to_str().ok_or("non-UTF-8 Cargo root")?.to_owned();
         if indices.insert(path.clone(), rows.len()).is_some() {
             return Err("duplicate collected Cargo source root".into());
