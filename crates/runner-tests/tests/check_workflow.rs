@@ -56,18 +56,18 @@ fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
         || (index == 1 && digest@ == "57ae0e82e1d2217ae2cbf177f61a779334c42c3d91e4efea07e4d3da4e716a9e"@)
         || (index == 2 && digest@ == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106"@)
         || (index == 3 && digest@ == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60"@)
-        || (index == 4 && digest@ == "76af9e9c596a3e285aabcac6afc2cae1ffe9cd2d5e270d25c60db762714de452"@)
-        || (index == 5 && digest@ == "df204bf6a6fef9503f3ed67fdb60027cdd15cb6c8e0875770429bf39406a0569"@)
-        || (index == 6 && digest@ == "a3df70f23c87f358959bbf21d3d2166c9e5f05cec6f1fec295a5d16cd20df0b2"@)),
+        || (index == 4 && digest@ == "de86c72097838eba2ecea1d90845a8a8ef82750d9de15cd57bd4c91a2ab19d63"@)
+        || (index == 5 && digest@ == "a63b739ffc0c02f501e8e923ff13750a26ecc6be43c8233a096411688ad1e5c5"@)
+        || (index == 6 && digest@ == "71d300ef5a01be01df8ba5862038dd03437e4d71e50405b5ef3d876361eee553"@)),
 {
     match index {
         0 => *digest == "ba3218d1cb5d4c6dddbd6ea25568e163b52cf95fb4bb602685b35541cdfea6c1".to_string(),
         1 => *digest == "57ae0e82e1d2217ae2cbf177f61a779334c42c3d91e4efea07e4d3da4e716a9e".to_string(),
         2 => *digest == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106".to_string(),
         3 => *digest == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60".to_string(),
-        4 => *digest == "76af9e9c596a3e285aabcac6afc2cae1ffe9cd2d5e270d25c60db762714de452".to_string(),
-        5 => *digest == "df204bf6a6fef9503f3ed67fdb60027cdd15cb6c8e0875770429bf39406a0569".to_string(),
-        6 => *digest == "a3df70f23c87f358959bbf21d3d2166c9e5f05cec6f1fec295a5d16cd20df0b2".to_string(),
+        4 => *digest == "de86c72097838eba2ecea1d90845a8a8ef82750d9de15cd57bd4c91a2ab19d63".to_string(),
+        5 => *digest == "a63b739ffc0c02f501e8e923ff13750a26ecc6be43c8233a096411688ad1e5c5".to_string(),
+        6 => *digest == "71d300ef5a01be01df8ba5862038dd03437e4d71e50405b5ef3d876361eee553".to_string(),
         _ => false,
     }
 }
