@@ -1,0 +1,110 @@
+name: Build the runner checkout driver
+on:
+  push:
+    branches: [fixture/337-runner-jobs]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-aarch64
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: ubuntu-24.04-arm
+            platform: linux-aarch64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and exercise the fixed Rust driver
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --package chrono-runner-check
+          cp target/release/chrono-runner-check "$RUNNER_TEMP/chrono-runner-check-$PLATFORM"
+          code=0
+          "$RUNNER_TEMP/chrono-runner-check-$PLATFORM" --checkout-entry "${BASH_VERSINFO[5]}" ./check.sh --unknown || code=$?
+          test "$code" = 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d500981821989a00c3d832c79da6b1d475ba4e4e
+          path: original
+          persist-credentials: false
+      - name: Compare cold public invocations on each released platform
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          mkdir -p ".chrono-harness/runner-check/bin"
+          cp "$RUNNER_TEMP/chrono-runner-check-$PLATFORM" ".chrono-harness/runner-check/bin/$PLATFORM"
+          check_args() {
+            prior=0
+            candidate=0
+            (cd original && env -i PATH=/usr/bin:/bin "${entry[@]}" "$@") > "$RUNNER_TEMP/old-out" 2> "$RUNNER_TEMP/old-err" || prior=$?
+            env -i PATH=/usr/bin:/bin "${entry[@]}" "$@" > "$RUNNER_TEMP/new-out" 2> "$RUNNER_TEMP/new-err" || candidate=$?
+            if ! test "$candidate" = "$prior" || ! cmp "$RUNNER_TEMP/old-out" "$RUNNER_TEMP/new-out" || ! cmp "$RUNNER_TEMP/old-err" "$RUNNER_TEMP/new-err"; then
+              printf 'Cold invocation failed: %s (base %s, candidate %s)\n' "$*" "$prior" "$candidate"
+              diff -u "$RUNNER_TEMP/old-err" "$RUNNER_TEMP/new-err" || true
+              exit 1
+            fi
+          }
+          for method in direct registered; do
+            if [[ "$method" == direct ]]; then entry=(./check.sh); else entry=(/bin/bash check.sh); fi
+            check_args
+            check_args --native
+            check_args --cargo-verus-roots a
+            check_args --scoped /unused base candidate
+            check_args --maintain
+            check_args --maintain --keep-seconds '1_0'
+            check_args --maintain --keep-seconds bad
+            check_args --unknown
+            check_args --in-native-scratch
+            check_args --native unexpected
+          done
+          mkdir -p "$RUNNER_TEMP/empty" "$RUNNER_TEMP/lease"
+          prior=0
+          candidate=0
+          (cd original && env -i CHRONO_NATIVE_SCRATCH="$RUNNER_TEMP/lease" PATH="$RUNNER_TEMP/empty" /bin/bash .chrono-harness/native-check.sh) > "$RUNNER_TEMP/old-out" 2> "$RUNNER_TEMP/old-err" || prior=$?
+          env -i CHRONO_NATIVE_SCRATCH="$RUNNER_TEMP/lease" PATH="$RUNNER_TEMP/empty" "$RUNNER_TEMP/chrono-runner-check-$PLATFORM" --in-native-scratch > "$RUNNER_TEMP/new-out" 2> "$RUNNER_TEMP/new-err" || candidate=$?
+          test "$prior" = 127
+          test "$candidate" = "$prior"
+          cmp "$RUNNER_TEMP/old-out" "$RUNNER_TEMP/new-out"
+          cmp "$RUNNER_TEMP/old-err" "$RUNNER_TEMP/new-err"
+          mkdir -p "$RUNNER_TEMP/tools" "$RUNNER_TEMP/public-lease"
+          for tool in bash dirname mkdir ln readlink realpath; do ln -s "$(command -v "$tool")" "$RUNNER_TEMP/tools/$tool"; done
+          cat > "$RUNNER_TEMP/lease.rs" <<'RUST'
+          use std::{env,os::unix::process::CommandExt,process::Command};
+          fn main() {
+              let mut a=env::args_os().skip(1);
+              assert_eq!(a.next().unwrap(),"native-scratch");
+              assert_eq!(a.next().unwrap(),"run");
+              let err=Command::new(a.next().unwrap()).args(a)
+                  .env("CHRONO_NATIVE_SCRATCH",env::var_os("LEASE_FIXTURE").unwrap()).exec();
+              panic!("{err}");
+          }
+          RUST
+          rustc --edition=2024 "$RUNNER_TEMP/lease.rs" -o "$RUNNER_TEMP/tools/chrono-host-bootstrap"
+          for method in direct registered; do
+            if [[ "$method" == direct ]]; then entry=(./check.sh); else entry=(/bin/bash check.sh); fi
+            prior=0
+            candidate=0
+            (cd original && env -i LEASE_FIXTURE="$RUNNER_TEMP/public-lease" PATH="$RUNNER_TEMP/tools" "${entry[@]}" --native) > "$RUNNER_TEMP/old-out" 2> "$RUNNER_TEMP/old-err" || prior=$?
+            env -i LEASE_FIXTURE="$RUNNER_TEMP/public-lease" PATH="$RUNNER_TEMP/tools" "${entry[@]}" --native > "$RUNNER_TEMP/new-out" 2> "$RUNNER_TEMP/new-err" || candidate=$?
+            test "$prior" = 127
+            test "$candidate" = "$prior"
+            cmp "$RUNNER_TEMP/old-out" "$RUNNER_TEMP/new-out"
+            cmp "$RUNNER_TEMP/old-err" "$RUNNER_TEMP/new-err"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: chrono-runner-check-${{ matrix.platform }}
+          path: ${{ runner.temp }}/chrono-runner-check-${{ matrix.platform }}
+          if-no-files-found: error
