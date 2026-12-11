@@ -601,6 +601,248 @@
       }
     },
     {
+      "path": ".chrono-harness/native-check.py",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/native-check.sh",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/test-native-check.py",
+      "owner": "runner",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/runner-check/src/legacy.rs",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/native-commands/Cargo.toml",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/native-commands/Cargo.lock",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/native-commands/src/main.rs",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/native-commands/src/cases.rs",
+      "owner": "runner",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/runner-tests/tests/support/cargo_archive_case.rs",
+      "owner": "runner",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/native-commands/bin/macos-aarch64",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/native-commands/bin/linux-x86_64",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/native-commands/bin/linux-aarch64",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
       "path": ".chrono-harness/runner-check/Cargo.toml",
       "owner": "runner",
       "surface": "product",
