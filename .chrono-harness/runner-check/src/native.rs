@@ -27,6 +27,46 @@ impl From<io::Error> for Failure {
     }
 }
 
+// These diagnostics, including their original source locations, form part of
+// the public check's failure output on incomplete developer installations.
+trait Launch {
+    fn spawn_at(&mut self, line: usize) -> Result<std::process::Child, Failure>;
+    fn status_at(&mut self, line: usize) -> Result<ExitStatus, Failure> {
+        Ok(self.spawn_at(line)?.wait()?)
+    }
+}
+
+impl Launch for Command {
+    fn spawn_at(&mut self, line: usize) -> Result<std::process::Child, Failure> {
+        self.spawn().map_err(|error| {
+            let program = self.get_program();
+            let (description, status) = match error.kind() {
+                io::ErrorKind::NotFound if !program.as_bytes().contains(&b'/') => {
+                    ("command not found", 127)
+                }
+                io::ErrorKind::NotFound => ("No such file or directory", 127),
+                io::ErrorKind::PermissionDenied => ("Permission denied", 126),
+                _ => return Failure::Io(error),
+            };
+            let denied = if status == 126 && !program.as_bytes().contains(&b'/') {
+                env::var_os("PATH").and_then(|path| {
+                    env::split_paths(&path)
+                        .map(|dir| dir.join(program))
+                        .find(|p| p.exists())
+                })
+            } else {
+                None
+            };
+            let name = denied.as_deref().map(Path::as_os_str).unwrap_or(program);
+            eprintln!(
+                ".chrono-harness/native-check.sh: line {line}: {}: {description}",
+                name.to_string_lossy()
+            );
+            Failure::Child(status)
+        })
+    }
+}
+
 fn success(status: ExitStatus) -> Result<(), Failure> {
     if status.success() {
         Ok(())
@@ -87,7 +127,7 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
         commands
             .prepare("cargo")?
             .args(["fmt", "--check", "--all"])
-            .status()?,
+            .status_at(15)?,
     )?;
     let mut build = commands.prepare("cargo")?;
     build
@@ -99,7 +139,7 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
             "chrono-harness",
         ])
         .stdout(fs::File::create(scratch.join("native.jsonl"))?);
-    success(build.status()?)?;
+    success(build.status_at(16)?)?;
     for (name, variable) in [
         ("chrono-test-git", "CHRONO_TEST_GIT"),
         ("chrono-test-git-profile", "CHRONO_TEST_GIT_PROFILE_BIN"),
@@ -123,7 +163,7 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
                 "--bin",
                 "chrono-test-diagnostics",
             ])
-            .status()?,
+            .status_at(20)?,
     )?;
     let mock = scratch.join("mock-bin");
     fs::create_dir(&mock)?;
@@ -150,7 +190,7 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
                 "--",
                 "--test-threads=2",
             ])
-            .status()?,
+            .status_at(25)?,
     )?;
     let requests: Vec<Vec<u8>> = arguments.iter().map(|p| p.as_bytes().to_owned()).collect();
     let bootstrap = || commands.prepare("chrono-host-bootstrap");
@@ -164,7 +204,7 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
             .arg(root.join(entry.package).join("Cargo.toml"))
             .arg(scratch.join("native.jsonl"))
             .stdout(Stdio::piped());
-        let child = select.spawn()?.wait_with_output()?;
+        let child = select.spawn_at(32)?.wait_with_output()?;
         success(child.status)?;
         let mut stem = child.stdout;
         while stem.last() == Some(&b'\n') {
@@ -174,7 +214,7 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
             .args(["check-compiler-sources", "native"])
             .arg(OsString::from_vec(stem))
             .args(entry.sources)
-            .status()?;
+            .status_at(33)?;
         success(status)?;
     }
     let verifier = env::var_os("VERUS")
@@ -198,7 +238,7 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
             "chrono-verifier",
             "chrono-runner-proof-expectations",
         ])
-        .status()?;
+        .status_at(52)?;
     success(status)?;
     let records = scratch.join("cargo-roots.jsonl");
     for proof in sources.proofs {
@@ -234,7 +274,7 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
                 .open(&records)?;
             command.stdout(output);
         }
-        success(command.status()?)?;
+        success(command.status_at(if original { 62 } else { 68 })?)?;
         if original {
             OpenOptions::new()
                 .append(true)
@@ -248,7 +288,7 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
             .arg(&records)
             .args(arguments)
             .envs(&commands.environment)
-            .status()?;
+            .status_at(118)?;
         success(status)?;
     }
     Ok(())
