@@ -58,6 +58,16 @@ fn matches_deployed_contract(digest: &String) -> (matches: bool)
 }
 }
 
+// Carry the exact four deployed inputs in both the Cargo and Verus dep-info.
+fn deployed_cargo_adapters() -> [&'static [u8]; 4] {
+    [
+        include_bytes!("../../../check.sh"),
+        include_bytes!("../../../.chrono-harness/native-check.sh"),
+        include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-macos-aarch64"),
+        include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-linux-x86_64"),
+    ]
+}
+
 #[cfg(not(verus_keep_ghost))]
 mod native {
     use super::*;
@@ -90,16 +100,9 @@ mod native {
 
     #[test]
     fn cargo_operation_uses_its_reviewed_collectors_in_order() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let adapters = [
-            "check.sh",
-            ".chrono-harness/native-check.sh",
-            ".chrono-harness/maintenance/chrono-native-maintain-macos-aarch64",
-            ".chrono-harness/maintenance/chrono-native-maintain-linux-x86_64",
-        ];
-        let digests: Vec<_> = adapters
+        let digests: Vec<_> = deployed_cargo_adapters()
             .iter()
-            .map(|path| chrono_harness::sha256(&std::fs::read(root.join(path)).unwrap()))
+            .map(|bytes| chrono_harness::sha256(bytes))
             .collect();
         for (i, digest) in digests.iter().enumerate() {
             assert!(matches_cargo_adapter(i, digest));
