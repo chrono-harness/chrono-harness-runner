@@ -116,5 +116,5 @@ collect_root "$tests/verified_identifiers.rs"
 
 
 if [[ ${#cargo_roots[@]} -gt 0 ]]; then
-  python3 -B .chrono-harness/native-check.py --pack-cargo-roots "$scratch/cargo-roots.jsonl" "${cargo_roots[@]}" >&3
+  "$CARGO_TARGET_DIR/debug/chrono-harness" compiler-output-v1 pack-cargo-roots "$scratch/cargo-roots.jsonl" "${cargo_roots[@]}" >&3
 fi
