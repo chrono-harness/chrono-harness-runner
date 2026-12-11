@@ -6,6 +6,38 @@ use crate::verus;
 use vstd::prelude::*;
 
 verus! {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PolicyTarget { Missing, Regular, Other }
+
+pub(crate) trait CreatePolicy {
+    spec fn attempts(&self) -> Seq<Result<(), String>>;
+    fn create(&mut self) -> (result: Result<(), String>)
+        ensures self.attempts() == old(self).attempts().push(result);
+}
+
+/// Publishing the default is the sole effect and occurs once for an absent target.
+pub(crate) fn initialize_policy<C: CreatePolicy>(target: PolicyTarget, create: &mut C)
+    -> (result: Result<(), String>)
+    ensures match target {
+        PolicyTarget::Regular => create.attempts() == old(create).attempts() && result is Ok,
+        PolicyTarget::Other => create.attempts() == old(create).attempts() && result is Err
+            && result.unwrap_err()@ == "expected a regular host policy at .chrono-harness/retention.json"@,
+        PolicyTarget::Missing => create.attempts() == old(create).attempts().push(result),
+    },
+{
+    match target {
+        PolicyTarget::Regular => Ok(()),
+        PolicyTarget::Other => Err("expected a regular host policy at .chrono-harness/retention.json".to_string()),
+        PolicyTarget::Missing => create.create(),
+    }
+}
+
+pub(crate) fn published_policy(published: bool, regular_after_failure: bool) -> (installed: bool)
+    ensures installed == (published || regular_after_failure),
+{
+    published || regular_after_failure
+}
+
 pub(crate) fn within_bound(length: u64, limit: u64) -> (fits: bool)
     ensures fits == (length <= limit),
 {
@@ -225,7 +257,71 @@ fn consumer(root: &Path, declaration: &Evidence) -> Result<Consumer, String> {
     Ok(consumer)
 }
 #[cfg(not(verus_keep_ghost))]
+impl<F: FnMut() -> Result<(), String>> CreatePolicy for F {
+    fn create(&mut self) -> Result<(), String> {
+        self()
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn install_default(host: &Path, source: &str) -> Result<(), String> {
+    use std::{
+        io::{self, Write},
+        os::unix::fs::OpenOptionsExt,
+    };
+
+    let policy = host.join(POLICY_PATH);
+    let target = match fs::symlink_metadata(&policy) {
+        Ok(entry) if entry.is_file() => PolicyTarget::Regular,
+        Ok(_) => PolicyTarget::Other,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => PolicyTarget::Missing,
+        Err(e) => return Err(e.to_string()),
+    };
+    initialize_policy(target, &mut || {
+        let source = no_symlink_parents(host, source)?;
+        let mut input = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&source)
+            .map_err(|e| format!("{}: {e}", source.display()))?;
+        if !input.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err(format!(
+                "expected a regular default policy at {}",
+                source.display()
+            ));
+        }
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".check-retention.")
+            .tempfile_in(host.join(".chrono-harness"))
+            .map_err(|e| e.to_string())?;
+        io::copy(&mut input, &mut temporary)
+            .and_then(|_| temporary.flush())
+            .map_err(|e| e.to_string())?;
+        let published = temporary.persist_noclobber(&policy).is_ok();
+        if published_policy(published, !published && policy.is_file()) {
+            Ok(())
+        } else {
+            Err(format!("cannot install {POLICY_PATH}"))
+        }
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub fn command(args: &[&str]) -> CliOutput {
+    if let ["--host-root", root, "--install-default", source] = args {
+        return match install_default(Path::new(root), source) {
+            Ok(()) => CliOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            Err(e) => CliOutput {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: format!("{e}\n"),
+            },
+        };
+    }
     let result = (|| {
         if let [
             "--host-root",
