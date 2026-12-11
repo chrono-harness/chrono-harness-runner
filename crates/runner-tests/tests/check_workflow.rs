@@ -25,14 +25,14 @@ fn deployed_cargo_sizes() -> [usize; 4] {
 fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
     ensures accepted == ((index == 0 && digest@ == "e01636acdbf46dc582778e8c98b2c190ac1077f3fca23f67039665c28bba2062"@)
         || (index == 1 && digest@ == "4eaaa70457ff948752c241958712f98f0949c05227696b93130e6ca991bf46ba"@)
-        || (index == 2 && digest@ == "55ff0bd055ec988791379bdb86d1ec0a79ec566cb2641f43b4f143418bf01abe"@)
-        || (index == 3 && digest@ == "c10345a479be6f1038b5835f95dfb3bf49f2096c02caa76ec91437c7ce8f4404"@)),
+        || (index == 2 && digest@ == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106"@)
+        || (index == 3 && digest@ == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60"@)),
 {
     match index {
         0 => *digest == "e01636acdbf46dc582778e8c98b2c190ac1077f3fca23f67039665c28bba2062".to_string(),
         1 => *digest == "4eaaa70457ff948752c241958712f98f0949c05227696b93130e6ca991bf46ba".to_string(),
-        2 => *digest == "55ff0bd055ec988791379bdb86d1ec0a79ec566cb2641f43b4f143418bf01abe".to_string(),
-        3 => *digest == "c10345a479be6f1038b5835f95dfb3bf49f2096c02caa76ec91437c7ce8f4404".to_string(),
+        2 => *digest == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106".to_string(),
+        3 => *digest == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60".to_string(),
         _ => false,
     }
 }
