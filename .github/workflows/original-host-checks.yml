@@ -1,0 +1,46 @@
+name: Build and compare original host commands
+on:
+  push:
+    branches: [fixture/341-original-commands]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-aarch64
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: ubuntu-24.04-arm
+            platform: linux-aarch64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 24aa1c0d28f934b359ce2846b8422a5de9d0bfe5
+          path: previous
+          persist-credentials: false
+      - name: Build and exercise both native programs using the original commands
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --package chrono-runner-check --target-dir "$RUNNER_TEMP/runner"
+          cargo build --locked --release --manifest-path .chrono-harness/native-commands/Cargo.toml --target-dir "$RUNNER_TEMP/bootstrap"
+          mkdir -p .chrono-harness/native-commands/bin "$RUNNER_TEMP/binaries"
+          cp "$RUNNER_TEMP/runner/release/chrono-runner-check" ".chrono-harness/runner-check/bin/$PLATFORM"
+          cp "$RUNNER_TEMP/bootstrap/release/chrono-runner-native-commands" ".chrono-harness/native-commands/bin/$PLATFORM"
+          cp ".chrono-harness/runner-check/bin/$PLATFORM" "$RUNNER_TEMP/binaries/checker"
+          cp ".chrono-harness/native-commands/bin/$PLATFORM" "$RUNNER_TEMP/binaries/commands"
+          python3 .github/compare-original-checks.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-checks-${{ matrix.platform }}
+          path: ${{ runner.temp }}/binaries/
+          if-no-files-found: error
