@@ -8,6 +8,20 @@ use vstd::prelude::*;
 verus! {
 fn deployed_workflow() -> &'static str { include_str!("../../../.github/workflows/check.yml") }
 
+// Type-level lengths let the strict verifier consume binary inputs without modeling byte literals.
+fn byte_count<const BYTES: usize>() -> (size: usize)
+    ensures size == BYTES,
+{ BYTES }
+
+fn deployed_cargo_sizes() -> [usize; 4] {
+    [
+        byte_count::<{ include_bytes!("../../../check.sh").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/native-check.sh").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-macos-aarch64").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-linux-x86_64").len() }>(),
+    ]
+}
+
 fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
     ensures accepted == ((index == 0 && digest@ == "e01636acdbf46dc582778e8c98b2c190ac1077f3fca23f67039665c28bba2062"@)
         || (index == 1 && digest@ == "4eaaa70457ff948752c241958712f98f0949c05227696b93130e6ca991bf46ba"@)
@@ -59,6 +73,7 @@ fn matches_deployed_contract(digest: &String) -> (matches: bool)
 }
 
 // Carry the exact four deployed inputs in both the Cargo and Verus dep-info.
+#[cfg(not(verus_keep_ghost))]
 fn deployed_cargo_adapters() -> [&'static [u8]; 4] {
     [
         include_bytes!("../../../check.sh"),
@@ -100,7 +115,9 @@ mod native {
 
     #[test]
     fn cargo_operation_uses_its_reviewed_collectors_in_order() {
-        let digests: Vec<_> = deployed_cargo_adapters()
+        let adapters = deployed_cargo_adapters();
+        assert_eq!(deployed_cargo_sizes(), adapters.map(|bytes| bytes.len()));
+        let digests: Vec<_> = adapters
             .iter()
             .map(|bytes| chrono_harness::sha256(bytes))
             .collect();
