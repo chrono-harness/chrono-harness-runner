@@ -51,22 +51,22 @@ fn a_single_unknown_argument_does_not_start_the_native_pipeline(first: &str)
 }
 
 fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
-    ensures accepted == ((index == 0 && digest@ == "876b67484229f0d1516d5c7b310e7f34b9002d0e8744b3da52f525b53aad0eab"@)
+    ensures accepted == ((index == 0 && digest@ == "ba3218d1cb5d4c6dddbd6ea25568e163b52cf95fb4bb602685b35541cdfea6c1"@)
         || (index == 1 && digest@ == "57ae0e82e1d2217ae2cbf177f61a779334c42c3d91e4efea07e4d3da4e716a9e"@)
         || (index == 2 && digest@ == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106"@)
         || (index == 3 && digest@ == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60"@)
-        || (index == 4 && digest@ == "fd95d821977b5b063ee7c1a4d0990ae064f4619404ac919a263bed9e27997b38"@)
-        || (index == 5 && digest@ == "af2c87538bc340ed7438cd72dc3f3b692c8a763d8a01de2d93832c40bf44329e"@)
-        || (index == 6 && digest@ == "d309df3a7b2176bcbac04f1cc753a20f04fb9c48d6376e8a0cd4c865b34e7d20"@)),
+        || (index == 4 && digest@ == "ddbadc55a49a282112909c1ff0936faeda715c2d144b88d511aaafb3e41b0243"@)
+        || (index == 5 && digest@ == "c282135c511d30c6f29a3a8a74f7ff27aa7fe58e37db2ef6c49902a9b33cf7df"@)
+        || (index == 6 && digest@ == "8e6958e6bef12ff64ba639ab2140cb89761540b0e829f41aa75b66d90f97a53b"@)),
 {
     match index {
-        0 => *digest == "876b67484229f0d1516d5c7b310e7f34b9002d0e8744b3da52f525b53aad0eab".to_string(),
+        0 => *digest == "ba3218d1cb5d4c6dddbd6ea25568e163b52cf95fb4bb602685b35541cdfea6c1".to_string(),
         1 => *digest == "57ae0e82e1d2217ae2cbf177f61a779334c42c3d91e4efea07e4d3da4e716a9e".to_string(),
         2 => *digest == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106".to_string(),
         3 => *digest == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60".to_string(),
-        4 => *digest == "fd95d821977b5b063ee7c1a4d0990ae064f4619404ac919a263bed9e27997b38".to_string(),
-        5 => *digest == "af2c87538bc340ed7438cd72dc3f3b692c8a763d8a01de2d93832c40bf44329e".to_string(),
-        6 => *digest == "d309df3a7b2176bcbac04f1cc753a20f04fb9c48d6376e8a0cd4c865b34e7d20".to_string(),
+        4 => *digest == "ddbadc55a49a282112909c1ff0936faeda715c2d144b88d511aaafb3e41b0243".to_string(),
+        5 => *digest == "c282135c511d30c6f29a3a8a74f7ff27aa7fe58e37db2ef6c49902a9b33cf7df".to_string(),
+        6 => *digest == "8e6958e6bef12ff64ba639ab2140cb89761540b0e829f41aa75b66d90f97a53b".to_string(),
         _ => false,
     }
 }
