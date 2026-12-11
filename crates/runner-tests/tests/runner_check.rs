@@ -212,3 +212,17 @@ fn private_scratch_invocation_is_not_a_public_argument() {
     assert!(out.stderr.starts_with(b"usage: ./check.sh"));
     assert!(!host.root.path().join("calls.jsonl").exists());
 }
+
+#[test]
+fn missing_cargo_returns_the_deployed_command_lookup_error() {
+    let host = Host::new();
+    fs::remove_file(host.bin.join("cargo")).unwrap();
+    let out = host.invoke(&["--in-native-scratch"]);
+    assert_eq!(out.status.code(), Some(127));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        out.stderr,
+        b".chrono-harness/native-check.sh: line 15: cargo: command not found\n"
+    );
+    assert!(!host.root.path().join("calls.jsonl").exists());
+}

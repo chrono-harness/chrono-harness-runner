@@ -66,6 +66,15 @@ jobs:
           check_args --unknown
           check_args --in-native-scratch
           check_args --native unexpected
+          mkdir -p "$RUNNER_TEMP/empty" "$RUNNER_TEMP/lease"
+          prior=0
+          candidate=0
+          (cd original && env -i CHRONO_NATIVE_SCRATCH="$RUNNER_TEMP/lease" PATH="$RUNNER_TEMP/empty" /bin/bash .chrono-harness/native-check.sh) > "$RUNNER_TEMP/old-out" 2> "$RUNNER_TEMP/old-err" || prior=$?
+          env -i CHRONO_NATIVE_SCRATCH="$RUNNER_TEMP/lease" PATH="$RUNNER_TEMP/empty" "$RUNNER_TEMP/chrono-runner-check-$PLATFORM" --in-native-scratch > "$RUNNER_TEMP/new-out" 2> "$RUNNER_TEMP/new-err" || candidate=$?
+          test "$prior" = 127
+          test "$candidate" = "$prior"
+          cmp "$RUNNER_TEMP/old-out" "$RUNNER_TEMP/new-out"
+          cmp "$RUNNER_TEMP/old-err" "$RUNNER_TEMP/new-err"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: chrono-runner-check-${{ matrix.platform }}
