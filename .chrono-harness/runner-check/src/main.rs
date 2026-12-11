@@ -119,7 +119,9 @@ fn scoped(arguments: &[OsString]) -> io::Result<ExitCode> {
     let mut path = bin.path().as_os_str().to_owned();
     path.push(":");
     path.push(env::var_os("PATH").unwrap_or_default());
-    let mut command = Command::new(runner);
+    // The system env utility supplies the platform's original launch status and diagnostic.
+    let mut command = Command::new("env");
+    command.arg(&runner);
     command.env_clear().env("PATH", path).env("VERUS", verifier);
     for name in [
         "HOME",

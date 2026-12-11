@@ -12,6 +12,16 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|s| s.to_string_lossy().into_owned())
         .collect();
+    if name == "env" {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&args[0]).args(&args[1..]).exec();
+        if err.kind() == std::io::ErrorKind::NotFound {
+            eprintln!("mock env: executable not found");
+            return ExitCode::from(127);
+        }
+        eprintln!("mock env: {err}");
+        return ExitCode::from(126);
+    }
     let first = args.first().map(String::as_str).unwrap_or("");
     let mut output = fs::OpenOptions::new()
         .append(true)
