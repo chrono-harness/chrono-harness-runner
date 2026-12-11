@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    ".chrono-harness/runner-check",
     "crates/runner",
     "crates/runner-tests",
     "crates/test-process",

@@ -25,10 +25,12 @@ libc.workspace = true
 sha2.workspace = true
 chrono-harness = { workspace = true, features = ["retention-test"] }
 
+chrono-identifiers.workspace = true
+tempfile.workspace = true
+
 [dev-dependencies]
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json"] }
-tempfile.workspace = true
 
 [[bin]]
 name = "chrono-harness-test-cli"
@@ -174,3 +176,19 @@ path = "tests/release_observation.rs"
 [[test]]
 name = "roadmap_adapters"
 path = "../../.chrono-harness/ci/host_adapters.rs"
+
+[[test]]
+name = "runner_check"
+path = "tests/runner_check.rs"
+
+[[bin]]
+name = "chrono-test-runner-check"
+path = "../../.chrono-harness/runner-check/src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "chrono-test-check-command"
+path = "tests/support/native_check_command.rs"
+test = false
+bench = false

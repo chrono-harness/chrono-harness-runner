@@ -75,6 +75,7 @@ name = "chrono-harness-tests"
 version = "0.1.0"
 dependencies = [
  "chrono-harness",
+ "chrono-identifiers",
  "chrono-test-process",
  "libc",
  "serde",
@@ -95,6 +96,17 @@ version = "0.1.0"
 dependencies = [
  "verus_builtin_macros",
  "vstd",
+]
+
+[[package]]
+name = "chrono-runner-check"
+version = "0.1.0"
+dependencies = [
+ "chrono-identifiers",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "verus_builtin_macros",
 ]
 
 [[package]]

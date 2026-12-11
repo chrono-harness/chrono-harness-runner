@@ -1,0 +1,238 @@
+//! Development, scoped CI, native proofs and scheduled maintenance for this checkout.
+mod native;
+mod policy;
+mod roots;
+
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, ExitStatus};
+use tempfile::Builder;
+
+const USAGE: &str = "usage: ./check.sh [--native | --cargo-verus-roots ROOT ... | --scoped RUNNER BASE CANDIDATE | --maintain [--keep-seconds N]]";
+const LINK: &str = "target/native-check-bootstrap";
+
+fn code(status: ExitStatus) -> ExitCode {
+    ExitCode::from(
+        status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8,
+    )
+}
+
+fn fail(message: &str, status: u8) -> ExitCode {
+    eprintln!("{message}");
+    ExitCode::from(status)
+}
+
+fn find(name: &OsStr) -> Option<PathBuf> {
+    let path = Path::new(name);
+    let executable = |file: &Path| {
+        fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if name.as_bytes().contains(&b'/') {
+        return executable(path).then(|| path.to_owned());
+    }
+    env::split_paths(&env::var_os("PATH")?)
+        .map(|dir| dir.join(path))
+        .find(|p| executable(p))
+}
+
+fn start(command: &mut Command) -> ExitCode {
+    let error = command.exec();
+    let missing = error.kind() == io::ErrorKind::NotFound;
+    fail(
+        &format!("{}: {error}", command.get_program().to_string_lossy()),
+        if missing { 127 } else { 126 },
+    )
+}
+
+fn native_dispatch(executable: &Path, arguments: &[OsString]) -> io::Result<ExitCode> {
+    let Some(installed) = find(OsStr::new("chrono-host-bootstrap")) else {
+        return Ok(ExitCode::FAILURE);
+    };
+    if !installed.is_absolute() {
+        return Ok(fail(
+            "expected the installed chrono-host-bootstrap on PATH",
+            1,
+        ));
+    }
+    let link = Path::new(LINK);
+    if Path::new("target").is_symlink() || (link.exists() && !link.is_symlink()) {
+        return Ok(fail(
+            "expected a physical target directory and a managed bootstrap link",
+            1,
+        ));
+    }
+    fs::create_dir_all("target")?;
+    let installed = fs::canonicalize(installed)?;
+    if fs::read_link(link).ok().as_ref() != Some(&installed) {
+        let temporary = Builder::new()
+            .prefix("bootstrap-link.")
+            .tempdir_in("target")?;
+        let new_link = temporary.path().join("link");
+        symlink(&installed, &new_link)?;
+        fs::rename(new_link, link)?;
+    }
+    let mut command = Command::new(link);
+    command
+        .args(["native-scratch", "run"])
+        .arg(executable)
+        .arg("--in-native-scratch")
+        .args(arguments);
+    Ok(start(&mut command))
+}
+
+fn scoped(arguments: &[OsString]) -> io::Result<ExitCode> {
+    let verifier = match env::var_os("VERUS").filter(|v| !v.is_empty()) {
+        Some(v) => v,
+        None => match find(OsStr::new("verus")) {
+            Some(v) => v.into_os_string(),
+            None => return Ok(ExitCode::FAILURE),
+        },
+    };
+    fs::create_dir_all("target")?;
+    let bin = Builder::new()
+        .prefix("scoped-tools.")
+        .rand_bytes(8)
+        .tempdir_in(env::current_dir()?.join("target"))?;
+    for tool in [
+        "chrono-judge-ci",
+        "chrono-judge-filemap",
+        "chrono-judge-projects",
+        "chrono-judge-registration",
+        "chrono-judge-routes",
+        "chrono-diagnostics",
+        "chrono-host-bootstrap",
+    ] {
+        let path = find(OsStr::new(tool)).unwrap_or_default();
+        symlink(path, bin.path().join(tool))?;
+    }
+    let runner = bin.path().join("chrono-harness");
+    symlink(&arguments[0], &runner)?;
+    let mut path = bin.path().as_os_str().to_owned();
+    path.push(":");
+    path.push(env::var_os("PATH").unwrap_or_default());
+    let mut command = Command::new(runner);
+    command.env_clear().env("PATH", path).env("VERUS", verifier);
+    for name in [
+        "HOME",
+        "TMPDIR",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "CARGO_TARGET_DIR",
+    ] {
+        if let Some(v) = env::var_os(name) {
+            command.env(name, v);
+        }
+    }
+    let status = command
+        .args(["check", "--config", ".chrono-harness/check.json", "--base"])
+        .arg(&arguments[1])
+        .arg("--candidate")
+        .arg(&arguments[2])
+        .status()?;
+    Ok(code(status))
+}
+
+fn run() -> io::Result<ExitCode> {
+    let mut argv = env::args_os().skip(1);
+    match argv.next().as_deref() {
+        Some(value) if value == OsStr::new("--in-native-scratch") => {
+            return Ok(native::native(argv.collect()));
+        }
+        Some(value) if value == OsStr::new("--checkout-entry") => (),
+        _ => return Ok(fail(USAGE, 2)),
+    }
+    let Some(machine) = argv.next() else {
+        return Ok(fail(USAGE, 2));
+    };
+    let Some(script) = argv.next().map(PathBuf::from) else {
+        return Ok(fail(USAGE, 2));
+    };
+    let dir = script
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    env::set_current_dir(dir)?;
+    let arguments: Vec<OsString> = argv.collect();
+    let argument = |index: usize| arguments.get(index).and_then(|v| v.to_str()).unwrap_or("");
+    match policy::invocation(arguments.len(), argument(0), argument(1)) {
+        policy::Invocation::Development => {
+            let mut command = Command::new("chrono-host-bootstrap");
+            command
+                .arg("development-check")
+                .arg(env::current_dir()?.join("check.sh"))
+                .args(["refs/remotes/origin/dev", "chrono-harness"]);
+            let with_base = env::var_os("CHRONO_CHECK_BASE");
+            if let Some(base) = &with_base {
+                command.arg(base);
+            }
+            let error = command.exec();
+            if error.kind() == io::ErrorKind::NotFound {
+                // The historical public entry reports its invoked path and distinguishes the explicit-base branch.
+                let line = if with_base.is_some() { 9 } else { 11 };
+                return Ok(fail(
+                    &format!(
+                        "{}: line {line}: exec: chrono-host-bootstrap: not found",
+                        script.display()
+                    ),
+                    127,
+                ));
+            }
+            Ok(fail(&format!("chrono-host-bootstrap: {error}"), 126))
+        }
+        policy::Invocation::Native => native_dispatch(&env::current_exe()?, &[]),
+        policy::Invocation::Proofs => native_dispatch(&env::current_exe()?, &arguments),
+        policy::Invocation::Scoped => scoped(&arguments[1..]),
+        policy::Invocation::Maintenance => {
+            let keep = arguments
+                .get(2)
+                .map(OsString::as_os_str)
+                .filter(|v| !v.is_empty())
+                .unwrap_or(OsStr::new("86400"));
+            let platform = match (env::consts::OS, env::consts::ARCH) {
+                ("macos", "aarch64") => "macos-aarch64",
+                ("linux", "x86_64") => "linux-x86_64",
+                _ => {
+                    return Ok(fail(
+                        &format!(
+                            "Unsupported maintenance platform {}",
+                            machine.to_string_lossy()
+                        ),
+                        2,
+                    ));
+                }
+            };
+            let status = Command::new(format!(
+                ".chrono-harness/maintenance/chrono-native-maintain-{platform}"
+            ))
+            .arg(keep)
+            .status()?;
+            if !status.success() {
+                return Ok(code(status));
+            }
+            if fs::symlink_metadata(LINK).is_ok() {
+                return Ok(start(
+                    Command::new(LINK)
+                        .args(["native-scratch", "maintain"])
+                        .arg(keep),
+                ));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        policy::Invocation::Usage => Ok(fail(USAGE, 2)),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(status) => status,
+        Err(error) => fail(&format!("runner check: {error}"), 1),
+    }
+}

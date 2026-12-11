@@ -1,0 +1,310 @@
+{
+  "native": [
+    {
+      "package": "crates/proofs/identifiers",
+      "sources": [
+        "crates/proofs/identifiers/src/lib.rs"
+      ]
+    },
+    {
+      "package": "crates/proofs/verifier",
+      "sources": [
+        "crates/proofs/verifier/src/lib.rs",
+        "crates/proofs/verifier/src/verified_sources.rs",
+        "crates/proofs/verifier/src/verified_continuity.rs",
+        "crates/proofs/verifier/src/verified_source_pipeline.rs"
+      ]
+    },
+    {
+      "package": "crates/runner",
+      "sources": [
+        "crates/runner/src/lib.rs",
+        "crates/runner/src/artifact_disposal.rs",
+        "crates/runner/src/source_endpoints.rs",
+        "crates/runner/src/source_coverage.rs",
+        "crates/runner/src/native_source.rs",
+        "crates/runner/src/route_evidence.rs",
+        "crates/runner/src/verified_cli.rs",
+        "crates/runner/src/trace_source.rs",
+        "crates/runner/src/diagnostic_session.rs",
+        "crates/runner/src/process_error.rs",
+        "crates/runner/src/short_console.rs",
+        "crates/runner/src/verified_git_binding.rs",
+        "crates/runner/src/verified_shallow_reads.rs",
+        "crates/runner/src/verified_limits.rs",
+        "crates/runner/src/verified_paths.rs",
+        "crates/runner/src/verified_status.rs",
+        "crates/runner/src/judge_schedule.rs",
+        "crates/runner/src/full.rs",
+        "crates/runner/src/finding_registry.rs",
+        "crates/runner/src/command_stream.rs",
+        "crates/runner/src/observed_command.rs",
+        "crates/runner/src/process_child.rs",
+        "crates/runner/src/process_fds.rs",
+        "crates/runner/src/retained_artifacts/session.rs",
+        "crates/runner/src/retained_artifacts/session/descriptors.rs",
+        "crates/runner/src/facts.rs",
+        "crates/runner/src/facts_binding.rs",
+        "crates/runner/src/git_facts_session.rs",
+        "crates/runner/src/publication.rs",
+        "crates/runner/src/retained_artifacts/verified_release.rs",
+        "crates/runner/src/retained_artifacts/retention.rs",
+        "crates/runner/src/retained_artifacts/session/publication.rs",
+        "crates/runner/src/retained_artifacts/manifest.rs",
+        "crates/runner/src/judge_evidence.rs",
+        "crates/runner/src/units.rs"
+      ]
+    }
+  ],
+  "proofs": [
+    {
+      "package": "chrono-identifiers",
+      "manifest": "crates/proofs/identifiers/Cargo.toml",
+      "sources": [
+        "crates/proofs/identifiers/src/lib.rs"
+      ]
+    },
+    {
+      "package": "chrono-verifier",
+      "manifest": "crates/proofs/verifier/Cargo.toml",
+      "sources": [
+        "crates/proofs/verifier/src/lib.rs",
+        "crates/proofs/verifier/src/verified_sources.rs",
+        "crates/proofs/verifier/src/verified_continuity.rs",
+        "crates/proofs/verifier/src/verified_source_pipeline.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner/src/verified_paths.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner/src/verified_status.rs",
+        "crates/runner/src/judge_schedule.rs",
+        "crates/runner/src/full.rs",
+        "crates/runner/src/observation.rs",
+        "crates/runner/src/facts.rs",
+        "crates/runner/src/facts_binding.rs",
+        "crates/runner/src/verified_paths.rs",
+        "crates/runner/src/verified_scope.rs",
+        "crates/runner/src/verified_export.rs",
+        "crates/runner/src/lib.rs",
+        "crates/runner/src/ownership.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner/src/verified_limits.rs",
+        "crates/runner/src/command_stream.rs",
+        "crates/runner/src/observed_command.rs",
+        "crates/runner/src/process_child.rs",
+        "crates/runner/src/process_fds.rs",
+        "crates/runner/src/retained_artifacts/session.rs",
+        "crates/runner/src/retained_artifacts/session/descriptors.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner/src/verified_shallow_reads.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner/src/maintenance_signal.rs",
+        "crates/runner/src/artifact_disposal.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner/src/retained_artifacts/verified_release.rs",
+        "crates/runner/src/retained_artifacts/retention.rs",
+        "crates/runner/src/retained_artifacts/manifest.rs",
+        "crates/runner/src/retained_artifacts/partition.rs",
+        "crates/runner/src/retained_artifacts/retention_command.rs",
+        "crates/runner/src/scoped_report.rs",
+        "crates/runner/src/prepared.rs",
+        "crates/runner/src/prepared_artifacts.rs",
+        "crates/runner/src/prepared_binding.rs",
+        "crates/runner/src/retained_artifacts.rs",
+        "crates/runner/src/retained_artifacts/session/directory.rs",
+        "crates/runner/src/retained_artifacts/session/inventory.rs",
+        "crates/runner/src/retained_artifacts/session/publication.rs",
+        "crates/runner/src/units.rs",
+        "crates/runner/src/judge_evidence.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner/src/verified_git_binding.rs",
+        "crates/runner/src/verified_paths.rs",
+        "crates/runner/src/facts_configs.rs",
+        "crates/runner/src/invocation_query.rs",
+        "crates/runner/src/finding_registry.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner/src/verified_cli.rs",
+        "crates/runner/src/trace_source.rs",
+        "crates/runner/src/diagnostic_session.rs",
+        "crates/runner/src/process_error.rs",
+        "crates/runner/src/publication.rs",
+        "crates/runner/src/short_console.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/verified_paths.rs",
+        "crates/runner/src/verified_paths.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/verified_fixture.rs",
+        "crates/runner-tests/tests/support/cli_child.rs",
+        "crates/runner-tests/tests/support/isolated_capability.rs",
+        "crates/test-process/src/lib.rs",
+        "crates/runner-tests/tests/protocol_v1.rs",
+        "crates/runner-tests/tests/retention.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/verified_status.rs",
+        "crates/runner/src/verified_status.rs",
+        "crates/runner/src/judge_schedule.rs",
+        "crates/runner/src/full.rs",
+        "crates/runner/src/observation.rs",
+        "crates/runner/src/facts.rs",
+        "crates/runner/src/facts_binding.rs",
+        "crates/runner/src/verified_paths.rs",
+        "crates/runner/src/verified_scope.rs",
+        "crates/runner/src/verified_export.rs",
+        "crates/runner/src/lib.rs",
+        "crates/runner/src/ownership.rs",
+        "crates/runner-tests/tests/cli_contract.rs",
+        "crates/runner-tests/tests/registration_reports.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/verified_limits.rs",
+        "crates/runner/src/verified_limits.rs",
+        "crates/runner/src/command_stream.rs",
+        "crates/runner/src/observed_command.rs",
+        "crates/runner/src/process_child.rs",
+        "crates/runner/src/process_fds.rs",
+        "crates/runner/src/retained_artifacts/session.rs",
+        "crates/runner/src/retained_artifacts/session/descriptors.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/verified_shallow_reads.rs",
+        "crates/runner/src/verified_shallow_reads.rs",
+        "crates/proofs/identifiers/src/lib.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/maintenance_signal.rs",
+        "crates/runner/src/maintenance_signal.rs",
+        "crates/runner/src/artifact_disposal.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/verified_verifier.rs",
+        "crates/runner-tests/tests/support/verified_continuity.rs",
+        "crates/runner-tests/tests/support/source_pipeline.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/verified_release.rs",
+        "crates/runner/src/retained_artifacts/verified_release.rs",
+        "crates/runner/src/retained_artifacts/retention.rs",
+        "crates/runner/src/retained_artifacts/manifest.rs",
+        "crates/runner/src/retained_artifacts/partition.rs",
+        "crates/runner/src/retained_artifacts/retention_command.rs",
+        "crates/runner/src/scoped_report.rs",
+        "crates/runner/src/prepared.rs",
+        "crates/runner/src/prepared_artifacts.rs",
+        "crates/runner/src/prepared_binding.rs",
+        "crates/runner/src/retained_artifacts.rs",
+        "crates/runner/src/retained_artifacts/session/directory.rs",
+        "crates/runner/src/retained_artifacts/session/inventory.rs",
+        "crates/runner/src/retained_artifacts/session/publication.rs",
+        "crates/runner/src/units.rs",
+        "crates/runner/src/judge_evidence.rs",
+        "crates/runner-tests/tests/support/retention_frontier.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/verified_git_binding.rs",
+        "crates/runner/src/verified_git_binding.rs",
+        "crates/runner/src/verified_paths.rs",
+        "crates/runner/src/facts_configs.rs",
+        "crates/runner/src/invocation_query.rs",
+        "crates/runner/src/finding_registry.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/verified_cli.rs",
+        "crates/runner/src/verified_cli.rs",
+        "crates/runner/src/trace_source.rs",
+        "crates/runner/src/diagnostic_session.rs",
+        "crates/runner/src/process_error.rs",
+        "crates/runner/src/publication.rs",
+        "crates/runner/src/short_console.rs"
+      ]
+    },
+    {
+      "package": "chrono-runner-proof-expectations",
+      "manifest": "crates/proofs/expectations/Cargo.toml",
+      "sources": [
+        "crates/runner-tests/tests/verified_identifiers.rs"
+      ]
+    }
+  ]
+}

@@ -65,7 +65,9 @@ CI 输入生产者可用 `validate-preparation-request` 核对当前检出的请
 
 登记 Cargo 整根的操作在 `check.sh --cargo-verus-roots ROOT ...` 中列出根，并声明 Verus 版本与提交。该操作在 stdout 返回同一次串行 Cargo 调用的压缩原输出、构建回执和各根的编译器 dep-info。runner 用 FILEMAP 和固定候选 Git 源码核对这些原件。运行 `mise exec -- ./check.sh --native` 可查看所有根的原生报告。
 
-每个整根的实际输入见 [Cargo 目标](crates/proofs/expectations/Cargo.toml) 和 [原生和证明检查](.chrono-harness/native-check.sh)。原生测试核对换用系统接口后可观察的业务结果，Verus 的结论依赖所登记的工具、编译器和外部模型。
+宿主检查的 Rust 源码位于 [runner-check](.chrono-harness/runner-check)。工作树随附 macOS arm64、Linux x86_64 和 Linux arm64 的可执行文件，直接调用和登记的 Bash 入口都可在首次检出时选择本机程序。Cargo 档案及逐根源文件按 [宿主登记](.chrono-harness/runner-check/sources.json) 的顺序检查。维护使用的两个旧格式程序由 host-bootstrap 发布。
+
+每个整根的实际输入见 [Cargo 目标](crates/proofs/expectations/Cargo.toml) 和 [原生和证明检查](.chrono-harness/runner-check/src/native.rs)。原生测试核对换用系统接口后可观察的业务结果，Verus 的结论依赖所登记的工具、编译器和外部模型。
 
 采用宿主负责登记表检查。工作树、CI 生成器及安装器各自负责其命令替身的断言。
 

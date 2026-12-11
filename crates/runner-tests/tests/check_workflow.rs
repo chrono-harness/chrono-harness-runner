@@ -5,34 +5,68 @@ use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+#[path = "../../../.chrono-harness/runner-check/src/policy.rs"]
+mod checkout_policy;
+
 verus! {
 fn deployed_workflow() -> &'static str { include_str!("../../../.github/workflows/check.yml") }
 
-// Type-level lengths let the strict verifier consume binary inputs without modeling byte literals.
+// The type-level lengths let strict Verus bind binary inputs through rustc dep-info.
 fn byte_count<const BYTES: usize>() -> (size: usize)
     ensures size == BYTES,
 { BYTES }
 
-fn deployed_cargo_sizes() -> [usize; 4] {
+fn deployed_cargo_sizes() -> [usize; 7] {
     [
         byte_count::<{ include_bytes!("../../../check.sh").len() }>(),
-        byte_count::<{ include_bytes!("../../../.chrono-harness/native-check.sh").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/sources.json").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-macos-aarch64").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-linux-x86_64").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/bin/macos-aarch64").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/bin/linux-x86_64").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/bin/linux-aarch64").len() }>(),
     ]
 }
 
+// The OS and process adapters execute natively. Keep their exact compiler inputs
+// alongside the shared decision functions and the native command-boundary tests.
+fn checkout_sources() -> [usize; 6] {
+    [
+        byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/main.rs").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/native.rs").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/roots.rs").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/policy.rs").len() }>(),
+        byte_count::<{ include_bytes!("../../../crates/runner-tests/tests/runner_check.rs").len() }>(),
+        byte_count::<{ include_bytes!("../../../crates/runner-tests/tests/support/native_check_command.rs").len() }>(),
+    ]
+}
+
+#[cfg(verus_keep_ghost)]
+fn a_single_unknown_argument_does_not_start_the_native_pipeline(first: &str)
+    requires first@ != "--native"@, first@ != "--maintain"@,
+{
+    let kind = checkout_policy::invocation(1, first, "");
+    assert(kind is Usage);
+}
+
 fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
-    ensures accepted == ((index == 0 && digest@ == "e01636acdbf46dc582778e8c98b2c190ac1077f3fca23f67039665c28bba2062"@)
-        || (index == 1 && digest@ == "4eaaa70457ff948752c241958712f98f0949c05227696b93130e6ca991bf46ba"@)
+    ensures accepted == ((index == 0 && digest@ == "ba3218d1cb5d4c6dddbd6ea25568e163b52cf95fb4bb602685b35541cdfea6c1"@)
+        || (index == 1 && digest@ == "57ae0e82e1d2217ae2cbf177f61a779334c42c3d91e4efea07e4d3da4e716a9e"@)
         || (index == 2 && digest@ == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106"@)
-        || (index == 3 && digest@ == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60"@)),
+        || (index == 3 && digest@ == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60"@)
+        || (index == 4 && digest@ == "76af9e9c596a3e285aabcac6afc2cae1ffe9cd2d5e270d25c60db762714de452"@)
+        || (index == 5 && digest@ == "df204bf6a6fef9503f3ed67fdb60027cdd15cb6c8e0875770429bf39406a0569"@)
+        || (index == 6 && digest@ == "a3df70f23c87f358959bbf21d3d2166c9e5f05cec6f1fec295a5d16cd20df0b2"@)),
 {
     match index {
-        0 => *digest == "e01636acdbf46dc582778e8c98b2c190ac1077f3fca23f67039665c28bba2062".to_string(),
-        1 => *digest == "4eaaa70457ff948752c241958712f98f0949c05227696b93130e6ca991bf46ba".to_string(),
+        0 => *digest == "ba3218d1cb5d4c6dddbd6ea25568e163b52cf95fb4bb602685b35541cdfea6c1".to_string(),
+        1 => *digest == "57ae0e82e1d2217ae2cbf177f61a779334c42c3d91e4efea07e4d3da4e716a9e".to_string(),
         2 => *digest == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106".to_string(),
         3 => *digest == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60".to_string(),
+        4 => *digest == "76af9e9c596a3e285aabcac6afc2cae1ffe9cd2d5e270d25c60db762714de452".to_string(),
+        5 => *digest == "df204bf6a6fef9503f3ed67fdb60027cdd15cb6c8e0875770429bf39406a0569".to_string(),
+        6 => *digest == "a3df70f23c87f358959bbf21d3d2166c9e5f05cec6f1fec295a5d16cd20df0b2".to_string(),
         _ => false,
     }
 }
@@ -72,14 +106,16 @@ fn matches_deployed_contract(digest: &String) -> (matches: bool)
 }
 }
 
-// Carry the exact four deployed inputs in both the Cargo and Verus dep-info.
 #[cfg(not(verus_keep_ghost))]
-fn deployed_cargo_adapters() -> [&'static [u8]; 4] {
+fn deployed_cargo_adapters() -> [&'static [u8]; 7] {
     [
         include_bytes!("../../../check.sh"),
-        include_bytes!("../../../.chrono-harness/native-check.sh"),
+        include_bytes!("../../../.chrono-harness/runner-check/sources.json"),
         include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-macos-aarch64"),
         include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-linux-x86_64"),
+        include_bytes!("../../../.chrono-harness/runner-check/bin/macos-aarch64"),
+        include_bytes!("../../../.chrono-harness/runner-check/bin/linux-x86_64"),
+        include_bytes!("../../../.chrono-harness/runner-check/bin/linux-aarch64"),
     ]
 }
 
@@ -115,6 +151,7 @@ mod native {
 
     #[test]
     fn cargo_operation_uses_its_reviewed_collectors_in_order() {
+        assert!(checkout_sources().iter().all(|bytes| *bytes > 0));
         let adapters = deployed_cargo_adapters();
         assert_eq!(deployed_cargo_sizes(), adapters.map(|bytes| bytes.len()));
         let digests: Vec<_> = adapters
