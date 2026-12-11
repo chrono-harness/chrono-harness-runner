@@ -31,7 +31,7 @@ env=os.environ.copy()
 env.pop("CHRONO_NATIVE_SCRATCH",None)
 same(["bash",".chrono-harness/native-check.sh"],env)
 with tempfile.TemporaryDirectory() as tmp:
-    stage=Path(tmp)
+    stage=Path(tmp).resolve()
     empty=stage/"no-programs"; empty.mkdir()
     env={**os.environ,"PATH":str(empty)}
     same(cli+["--development"],env)
@@ -41,4 +41,9 @@ with tempfile.TemporaryDirectory() as tmp:
     binding={"path":str(receipt),"length":len(original),"sha256":sha256(original).hexdigest()}
     records=stage/"roots";records.write_text("".join(json.dumps({"receipt":binding,"target":{"source":str(stage/path)}})+"\n" for path in ("main.rs","tests.rs")))
     same(cli+["--pack-cargo-roots",str(records),"tests.rs","main.rs"])
+    (stage/"stdout").write_bytes(stream[::-1])
+    old=run(previous,cli+["--pack-cargo-roots",str(records),"tests.rs","main.rs"])
+    new=run(root,cli+["--pack-cargo-roots",str(records),"tests.rs","main.rs"])
+    assert old[:2]==new[:2]==(1,b""), (old,new)
+    assert b"Cargo compiler stdout changed after collection" in old[2] and b"Cargo compiler stdout changed after collection" in new[2]
 print("Compared 24 original invocations, including CLI help, archive bytes, development failure, missing lease, and whole and selected tests.")
