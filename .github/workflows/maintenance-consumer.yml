@@ -1,0 +1,71 @@
+name: Observe the offline runner maintenance entry
+on:
+  push:
+    branches: [fixture/324-offline-scheduler]
+permissions:
+  contents: read
+jobs:
+  maintain:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 7f91de8644a8639f97500c350fc5ad1893281135
+          path: previous
+      - name: Compare the deployed command's argument results on the system PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          for value in 86400 '+5' ' 2 ' '1_0' '００３' 18446744073709551616 0 -1 invalid --help --h -h -1_0; do
+            prior=0
+            candidate=0
+            env -i PATH=/usr/bin:/bin previous/check.sh --maintain --keep-seconds "$value" > "$RUNNER_TEMP/old.out" 2> "$RUNNER_TEMP/old.err" || prior=$?
+            env -i PATH=/usr/bin:/bin ./check.sh --maintain --keep-seconds "$value" > "$RUNNER_TEMP/new.out" 2> "$RUNNER_TEMP/new.err" || candidate=$?
+            test "$prior" -eq "$candidate"
+            cmp "$RUNNER_TEMP/old.out" "$RUNNER_TEMP/new.out"
+            cmp "$RUNNER_TEMP/old.err" "$RUNNER_TEMP/new.err"
+          done
+      - id: old
+        uses: chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2
+      - name: Run the timer with the system PATH and both generations of scratch data
+        shell: bash
+        env:
+          OLD_BOOTSTRAP: ${{ steps.old.outputs.executable }}
+        run: |
+          set -euo pipefail
+          old="$PWD/target/native-checks/check-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          mkdir -p "$old"
+          touch -t 200101010101 "$old"
+          env -i PATH=/usr/bin:/bin ./check.sh --maintain
+          test ! -e "$old"
+          test ! -e target/native-check-bootstrap
+          ln -s "$OLD_BOOTSTRAP" target/native-check-bootstrap
+          code=0
+          target/native-check-bootstrap native-scratch run /usr/bin/false || code=$?
+          test "$code" -eq 1
+          find target/native-checks -type d -name 'check-????????????????' -exec touch -t 200101010101 '{}' +
+          mkdir "$old"
+          touch -t 200101010101 "$old"
+          env -i PATH=/usr/bin:/bin ./check.sh --maintain --keep-seconds 1 > "$RUNNER_TEMP/result"
+          cat "$RUNNER_TEMP/result"
+          printf 'removed %s\nnative check directories removed: 1\n' "$old" > "$RUNNER_TEMP/expected"
+          cmp "$RUNNER_TEMP/expected" "$RUNNER_TEMP/result"
+          mkdir "$old"
+          touch -t 200101010101 "$old"
+          code=0
+          env -i PATH=/usr/bin:/bin ./check.sh --maintain --keep-seconds 1_0 > "$RUNNER_TEMP/result" 2> "$RUNNER_TEMP/error" || code=$?
+          cat "$RUNNER_TEMP/result" "$RUNNER_TEMP/error"
+          test "$code" -eq 2
+          test ! -e "$old"
+          printf 'removed %s\n' "$old" > "$RUNNER_TEMP/expected"
+          cmp "$RUNNER_TEMP/expected" "$RUNNER_TEMP/result"
+          printf 'native scratch: invalid retention seconds\n' > "$RUNNER_TEMP/expected"
+          cmp "$RUNNER_TEMP/expected" "$RUNNER_TEMP/error"

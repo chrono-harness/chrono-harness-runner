@@ -65,7 +65,12 @@ fi
 
 if [[ $1 == --maintain && ( $# == 1 || ( $# == 3 && $2 == --keep-seconds ) ) ]]; then
   keep=${3:-86400}
-  python3 -B .chrono-harness/native-check.py "$keep"
+  case "${BASH_VERSINFO[5]}" in
+    arm64-apple-darwin*|aarch64-apple-darwin*) maintenance=.chrono-harness/maintenance/chrono-native-maintain-macos-aarch64 ;;
+    x86_64-*-linux*) maintenance=.chrono-harness/maintenance/chrono-native-maintain-linux-x86_64 ;;
+    *) echo "Unsupported maintenance platform ${BASH_VERSINFO[5]}" >&2; exit 2 ;;
+  esac
+  "$maintenance" "$keep"
   if [[ -e "$bootstrap" || -L "$bootstrap" ]]; then
     exec "$bootstrap" native-scratch maintain "$keep"
   fi
