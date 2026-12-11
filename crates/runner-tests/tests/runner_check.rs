@@ -226,3 +226,192 @@ fn missing_cargo_returns_the_deployed_command_lookup_error() {
     );
     assert!(!host.root.path().join("calls.jsonl").exists());
 }
+
+impl Host {
+    fn workflow(&self, job: &str, event: &str, head: &str) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_chrono-test-runner-check"))
+            .current_dir(self.root.path())
+            .env_clear()
+            .env("PATH", &self.bin)
+            .env("HOME", self.root.path())
+            .env("TMPDIR", &self.scratch)
+            .env("RUNNER_TEMP", &self.scratch)
+            .env("CARGO_TARGET_DIR", &self.target)
+            .env("GITHUB_EVENT_NAME", event)
+            .env("PR_HEAD", head)
+            .env("BEFORE", "prior")
+            .env("RELEASED_RUNNER", "released")
+            .env("GITHUB_ENV", self.root.path().join("outputs"))
+            .env("GITHUB_OUTPUT", self.root.path().join("outputs"))
+            .env("GITHUB_REF_NAME", "v1.2.3")
+            .env("GITHUB_REPOSITORY", "owner/project")
+            .env("PRERELEASE", "false")
+            .env("PLATFORM", "linux-x86_64")
+            .args(["--github-job", job])
+            .output()
+            .unwrap()
+    }
+
+    fn workflow_tools(&self) {
+        let executable = env!("CARGO_BIN_EXE_chrono-test-check-command");
+        for tool in [
+            "git",
+            "jq",
+            "mise",
+            "chrono-host-release",
+            "gh",
+            "sha256sum",
+        ] {
+            symlink(executable, self.bin.join(tool)).unwrap();
+        }
+        symlink(executable, self.root.path().join("check.sh")).unwrap();
+        fs::create_dir_all(self.target.join("release")).unwrap();
+        symlink(executable, self.target.join("release/chrono-harness")).unwrap();
+        fs::create_dir_all(self.root.path().join(".chrono-harness/state")).unwrap();
+    }
+
+    fn report(&self, file: &str, id: &str, status: &str) {
+        let report = serde_json::json!({"response":{"status":"passed","results":[{"id":id,"status":status}]}});
+        fs::write(
+            self.root.path().join(file),
+            serde_json::to_vec(&report).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn github_pr_checks_both_runners_and_uses_the_last_reports_receipt_decision() {
+    let host = Host::new();
+    host.workflow_tools();
+    host.report("released.json", "runner.verify", "passed");
+    host.report("candidate.json", "different", "passed");
+    let output = host.workflow("check", "pull_request", "pull-head");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let calls = host.calls();
+    let checks: Vec<_> = calls
+        .iter()
+        .filter(|row| row["name"] == "check.sh")
+        .collect();
+    assert_eq!(checks.len(), 2);
+    assert_eq!(
+        checks[0]["args"],
+        serde_json::json!(["--scoped", "released", "base", "checkout"])
+    );
+    assert!(
+        checks[1]["args"][1]
+            .as_str()
+            .unwrap()
+            .ends_with("/debug/chrono-harness")
+    );
+    assert_eq!(calls.last().unwrap()["args"][0], "diff");
+    assert!(!host.root.path().join("outputs").exists());
+    assert_eq!(
+        fs::read_dir(host.root.path().join("target"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn github_parent_mismatch_stops_and_push_receipts_use_the_original_before_commit() {
+    let host = Host::new();
+    host.workflow_tools();
+    let rejected = host.workflow("check", "pull_request", "different");
+    assert_eq!(rejected.status.code(), Some(1));
+    assert_eq!(host.calls().len(), 3);
+    host.report("released.json", "verify.shallow-reads-tests", "passed");
+    let output = host.workflow("check", "push", "unused");
+    assert_eq!(output.status.code(), Some(0));
+    let calls = host.calls();
+    let check = calls.iter().find(|row| row["name"] == "check.sh").unwrap();
+    assert_eq!(
+        check["args"],
+        serde_json::json!(["--scoped", "released", "prior", "checkout"])
+    );
+    assert_eq!(
+        fs::read(host.root.path().join("outputs")).unwrap(),
+        b"RUNNER_CHECK_RECEIPTS=true\n"
+    );
+    assert_eq!(calls.last().unwrap()["name"], "jq");
+}
+
+#[test]
+fn release_jobs_deliver_the_tag_observation_assets_and_original_publication_args() {
+    let host = Host::new();
+    host.workflow_tools();
+    assert_eq!(
+        host.workflow("release-source", "push", "").status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        fs::read(host.root.path().join("outputs")).unwrap(),
+        b"prerelease=false\n"
+    );
+    assert_eq!(
+        host.workflow("release-build", "pull_request", "")
+            .status
+            .code(),
+        Some(0)
+    );
+    assert!(
+        host.scratch
+            .join("dist/chrono-harness-linux-x86_64")
+            .is_file()
+    );
+    let calls = host.calls();
+    let observation = calls
+        .iter()
+        .find(|r| r["name"] == "cargo" && r["args"][0] == "run")
+        .unwrap();
+    assert_eq!(observation["args"][9], "chrono-harness 1.2.3");
+    assert_eq!(observation["args"][10], "chrono-harness 1.2.3");
+    assert_eq!(
+        host.workflow("release-publish", "push", "").status.code(),
+        Some(0)
+    );
+    assert_eq!(
+        fs::read(host.root.path().join("SHA256SUMS")).unwrap(),
+        b"original checksums\n"
+    );
+    assert_eq!(
+        host.calls().last().unwrap()["args"],
+        serde_json::json!([
+            "release",
+            "create",
+            "v1.2.3",
+            "--repo",
+            "owner/project",
+            "--verify-tag",
+            "--title",
+            "v1.2.3",
+            "--generate-notes",
+            "--prerelease=false",
+            "chrono-harness-macos-aarch64",
+            "chrono-harness-linux-x86_64",
+            "chrono-harness-linux-aarch64",
+            "SHA256SUMS"
+        ])
+    );
+}
+
+#[test]
+fn release_hash_failure_returns_the_original_status_before_publishing() {
+    let host = Host::new();
+    host.workflow_tools();
+    fs::write(
+        host.root.path().join("reject"),
+        "sha256sum chrono-harness-macos-aarch64",
+    )
+    .unwrap();
+    let result = host.workflow("release-publish", "push", "");
+    assert_eq!(result.status.code(), Some(37));
+    assert_eq!(result.stderr, b"original command failure\n");
+    assert_eq!(host.calls().len(), 1);
+}

@@ -717,6 +717,27 @@
       }
     },
     {
+      "path": ".chrono-harness/runner-check/src/github.rs",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          }
+        ]
+      }
+    },
+    {
       "path": ".chrono-harness/runner-check/src/native.rs",
       "owner": "runner",
       "surface": "product",

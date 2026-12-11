@@ -68,14 +68,10 @@ impl Launch for Command {
 }
 
 fn success(status: ExitStatus) -> Result<(), Failure> {
-    if status.success() {
-        Ok(())
-    } else {
-        let code = status
-            .code()
-            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-        Err(Failure::Child(code as u8))
-    }
+    let code = status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
+    policy::command_result(code as u8).map_err(Failure::Child)
 }
 
 struct Commands {
@@ -87,7 +83,10 @@ impl Commands {
     fn prepare(&self, program: impl AsRef<OsStr>) -> io::Result<Command> {
         let mut command = Command::new(program);
         command.envs(&self.environment);
-        if self.contract {
+        if matches!(
+            policy::progress_stream(self.contract),
+            policy::ProgressStream::Stderr
+        ) {
             command.stdout(io::stderr().as_fd().try_clone_to_owned()?);
         }
         Ok(command)

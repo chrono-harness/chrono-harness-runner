@@ -47,4 +47,90 @@ pub fn requested_root(requests: &[Vec<u8>], root: &[u8]) -> (selected: bool)
     }
     false
 }
+
+pub fn command_result(code: u8) -> (outcome: Result<(), u8>)
+    ensures outcome == if code == 0 { Ok(()) } else { Err(code) },
+{
+    if code == 0 { Ok(()) } else { Err(code) }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProgressStream { Stdout, Stderr }
+
+pub fn progress_stream(collecting: bool) -> (route: ProgressStream)
+    ensures (route is Stderr) == collecting, (route is Stdout) == !collecting,
+{
+    if collecting { ProgressStream::Stderr } else { ProgressStream::Stdout }
+}
+
+pub fn same_parent(observed: &[u8], expected: &[u8]) -> (matches: bool)
+    ensures matches == (observed@ == expected@),
+{ identifiers::equal_bytes(observed, expected) }
+
+#[cfg(verus_keep_ghost)]
+pub open spec fn receipt_id(id: Seq<char>) -> bool {
+    id == "runner.verify"@ || id == "verify.shallow-reads"@ || id == "verify.shallow-reads-tests"@
+        || id == "verify.resource-limits"@ || id == "verify.resource-limits-tests"@
+        || id == "verify.sealed-member"@ || id == "verify.sealed-member-tests"@
+}
+
+pub fn report_actions(status: &str, rows: &[(String, String)]) -> (actions: (bool, bool))
+    ensures actions.0 == (status@ == "passed"@ && exists|i: int| 0 <= i < rows.len()
+                && #[trigger] rows@[i].0@ == "runner.verify"@ && rows@[i].1@ == "passed"@),
+            actions.1 == (exists|i: int| 0 <= i < rows.len()
+                && receipt_id(#[trigger] rows@[i].0@) && rows@[i].1@ == "passed"@),
+{
+    let mut runner = false;
+    let mut receipts = false;
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            runner == (exists|j: int| 0 <= j < i && #[trigger] rows@[j].0@ == "runner.verify"@ && rows@[j].1@ == "passed"@),
+            receipts == (exists|j: int| 0 <= j < i && receipt_id(#[trigger] rows@[j].0@) && rows@[j].1@ == "passed"@),
+        decreases rows.len() - i,
+    {
+        let id = rows[i].0.as_str();
+        if identifiers::equal_text(rows[i].1.as_str(), "passed") {
+            let verified = identifiers::equal_text(id, "runner.verify");
+            runner = runner || verified;
+            receipts = receipts || verified || identifiers::equal_text(id, "verify.shallow-reads")
+                || identifiers::equal_text(id, "verify.shallow-reads-tests")
+                || identifiers::equal_text(id, "verify.resource-limits") || identifiers::equal_text(id, "verify.resource-limits-tests")
+                || identifiers::equal_text(id, "verify.sealed-member") || identifiers::equal_text(id, "verify.sealed-member-tests");
+        }
+        i += 1;
+    }
+    (identifiers::equal_text(status, "passed") && runner, receipts)
+}
+
+pub fn tag_version_start(tag: &[u8]) -> (start: usize)
+    ensures start == if tag.len() > 0 && tag@[0] == 118u8 { 1usize } else { 0usize }, start <= tag.len(),
+{
+    if tag.len() > 0 && tag[0] == 118u8 { 1 } else { 0 }
+}
+
+#[cfg(verus_keep_ghost)]
+pub open spec fn alpha_at(bytes: Seq<u8>, i: int) -> bool {
+    0 <= i && i + 7 <= bytes.len() && bytes.subrange(i, i+7) == seq![45u8,97u8,108u8,112u8,104u8,97u8,46u8]
+}
+
+pub fn stable_version_end(bytes: &[u8]) -> (end: usize)
+    ensures end <= bytes.len(), end == bytes.len() || alpha_at(bytes@,end as int),
+        forall|i:int| 0 <= i < end ==> !#[trigger] alpha_at(bytes@,i),
+{
+    let mut i = 0usize;
+    while i < bytes.len()
+        invariant i <= bytes.len(), forall|j:int| 0 <= j < i ==> !#[trigger] alpha_at(bytes@,j),
+        decreases bytes.len() - i,
+    {
+        if bytes.len() - i >= 7 {
+            let marker: &[u8] = &[45u8,97u8,108u8,112u8,104u8,97u8,46u8];
+            let part = &bytes[i..i+7];
+            if identifiers::equal_bytes(part, marker) { return i; }
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
 }
