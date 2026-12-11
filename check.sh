@@ -6,4 +6,4 @@ case ${BASH_VERSINFO[5]} in
   aarch64-*-linux*) platform=linux-aarch64 ;;
   *) echo "Unsupported maintenance platform ${BASH_VERSINFO[5]}" >&2; exit 2 ;;
 esac
-exec "$(dirname "$0")/.chrono-harness/runner-check/bin/$platform" --checkout-entry "$0" "$@"
+exec "$(dirname "$0")/.chrono-harness/runner-check/bin/$platform" --checkout-entry "${BASH_VERSINFO[5]}" "$0" "$@"
