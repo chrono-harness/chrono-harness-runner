@@ -20,27 +20,6 @@ jobs:
           persist-credentials: false
           ref: 7f91de8644a8639f97500c350fc5ad1893281135
           path: previous
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: chrono-harness/chrono-harness-host-bootstrap
-          ref: 0041a554882cb172ceb59b2d5b96e6d81bc1e0e4
-          path: upstream
-          persist-credentials: false
-      - name: Exercise the upstream proof repair in this checkout
-        shell: bash
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/target
-        run: |
-          set -euo pipefail
-          mv upstream "$RUNNER_TEMP/maintenance-source"
-          cd "$RUNNER_TEMP/maintenance-source"
-          cargo build --release --locked --bin chrono-native-maintain --manifest-path crates/host-bootstrap/Cargo.toml
-          case "$RUNNER_OS" in
-            macOS) platform=macos-aarch64 ;;
-            Linux) platform=linux-x86_64 ;;
-            *) exit 2 ;;
-          esac
-          cp "$CARGO_TARGET_DIR/release/chrono-native-maintain" "$GITHUB_WORKSPACE/.chrono-harness/maintenance/chrono-native-maintain-$platform"
       - name: Compare the deployed command's argument results on the system PATH
         shell: bash
         run: |
