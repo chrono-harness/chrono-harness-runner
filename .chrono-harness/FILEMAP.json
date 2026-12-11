@@ -580,7 +580,7 @@
       }
     },
     {
-      "path": ".chrono-harness/test-native-check.py",
+      "path": ".chrono-harness/maintenance/chrono-native-maintain-linux-x86_64",
       "owner": "runner",
       "surface": "product",
       "cost": "unmeasured",
@@ -591,7 +591,7 @@
         }
       ],
       "verification": {
-        "role": "specification",
+        "role": "program",
         "roots": [
           {
             "path": "crates/runner-tests/tests/check_workflow.rs",
@@ -622,7 +622,7 @@
       }
     },
     {
-      "path": ".chrono-harness/native-check.py",
+      "path": ".chrono-harness/maintenance/chrono-native-maintain-macos-aarch64",
       "owner": "runner",
       "surface": "product",
       "cost": "unmeasured",

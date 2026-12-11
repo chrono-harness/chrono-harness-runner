@@ -8,27 +8,31 @@ use vstd::prelude::*;
 verus! {
 fn deployed_workflow() -> &'static str { include_str!("../../../.github/workflows/check.yml") }
 
-// The scoped and development operations execute these registered deployment files.
-fn deployed_cargo_adapters() -> [&'static str; 4] {
+// Type-level lengths let the strict verifier consume binary inputs without modeling byte literals.
+fn byte_count<const BYTES: usize>() -> (size: usize)
+    ensures size == BYTES,
+{ BYTES }
+
+fn deployed_cargo_sizes() -> [usize; 4] {
     [
-        include_str!("../../../check.sh"),
-        include_str!("../../../.chrono-harness/native-check.sh"),
-        include_str!("../../../.chrono-harness/native-check.py"),
-        include_str!("../../../.chrono-harness/test-native-check.py"),
+        byte_count::<{ include_bytes!("../../../check.sh").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/native-check.sh").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-macos-aarch64").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-linux-x86_64").len() }>(),
     ]
 }
 
 fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
-    ensures accepted == ((index == 0 && digest@ == "5149eb6b134abeb63f97e964a2bd50fa27e8dfe8c785ae33c3917042cfaefb63"@)
-        || (index == 1 && digest@ == "ba02a866e2ddcc24941191966749fa94afbb9b2e124fad335d265d161ceb43a8"@)
-        || (index == 2 && digest@ == "d66021a5f8919256bbb1fc94e29a4f4081c80edea4542f86462f73aa47a24004"@)
-        || (index == 3 && digest@ == "5d7fb702925620c53c1f1ec04d053f7b4d4c1e5e77c423093ed00529dcc95df2"@)),
+    ensures accepted == ((index == 0 && digest@ == "e01636acdbf46dc582778e8c98b2c190ac1077f3fca23f67039665c28bba2062"@)
+        || (index == 1 && digest@ == "4eaaa70457ff948752c241958712f98f0949c05227696b93130e6ca991bf46ba"@)
+        || (index == 2 && digest@ == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106"@)
+        || (index == 3 && digest@ == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60"@)),
 {
     match index {
-        0 => *digest == "5149eb6b134abeb63f97e964a2bd50fa27e8dfe8c785ae33c3917042cfaefb63".to_string(),
-        1 => *digest == "ba02a866e2ddcc24941191966749fa94afbb9b2e124fad335d265d161ceb43a8".to_string(),
-        2 => *digest == "d66021a5f8919256bbb1fc94e29a4f4081c80edea4542f86462f73aa47a24004".to_string(),
-        3 => *digest == "5d7fb702925620c53c1f1ec04d053f7b4d4c1e5e77c423093ed00529dcc95df2".to_string(),
+        0 => *digest == "e01636acdbf46dc582778e8c98b2c190ac1077f3fca23f67039665c28bba2062".to_string(),
+        1 => *digest == "4eaaa70457ff948752c241958712f98f0949c05227696b93130e6ca991bf46ba".to_string(),
+        2 => *digest == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106".to_string(),
+        3 => *digest == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60".to_string(),
         _ => false,
     }
 }
@@ -68,6 +72,17 @@ fn matches_deployed_contract(digest: &String) -> (matches: bool)
 }
 }
 
+// Carry the exact four deployed inputs in both the Cargo and Verus dep-info.
+#[cfg(not(verus_keep_ghost))]
+fn deployed_cargo_adapters() -> [&'static [u8]; 4] {
+    [
+        include_bytes!("../../../check.sh"),
+        include_bytes!("../../../.chrono-harness/native-check.sh"),
+        include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-macos-aarch64"),
+        include_bytes!("../../../.chrono-harness/maintenance/chrono-native-maintain-linux-x86_64"),
+    ]
+}
+
 #[cfg(not(verus_keep_ghost))]
 mod native {
     use super::*;
@@ -101,9 +116,10 @@ mod native {
     #[test]
     fn cargo_operation_uses_its_reviewed_collectors_in_order() {
         let adapters = deployed_cargo_adapters();
+        assert_eq!(deployed_cargo_sizes(), adapters.map(|bytes| bytes.len()));
         let digests: Vec<_> = adapters
             .iter()
-            .map(|text| chrono_harness::sha256(text.as_bytes()))
+            .map(|bytes| chrono_harness::sha256(bytes))
             .collect();
         for (i, digest) in digests.iter().enumerate() {
             assert!(matches_cargo_adapter(i, digest));

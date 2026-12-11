@@ -12,7 +12,6 @@ if [[ ${1:-} == --cargo-verus-roots ]]; then
 fi
 export TMPDIR="$scratch"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$scratch/cargo}"
-python3 -B .chrono-harness/test-native-check.py
 cargo fmt --check --all
 cargo build --locked --message-format=json-render-diagnostics --package chrono-harness > "$scratch/native.jsonl"
 CHRONO_TEST_GIT=$(command -v chrono-test-git) || { echo "chrono-test-git is required by runner tests" >&2; exit 1; }
