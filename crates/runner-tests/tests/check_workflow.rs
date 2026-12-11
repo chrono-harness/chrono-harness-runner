@@ -8,27 +8,17 @@ use vstd::prelude::*;
 verus! {
 fn deployed_workflow() -> &'static str { include_str!("../../../.github/workflows/check.yml") }
 
-// The scoped and development operations execute these registered deployment files.
-fn deployed_cargo_adapters() -> [&'static str; 4] {
-    [
-        include_str!("../../../check.sh"),
-        include_str!("../../../.chrono-harness/native-check.sh"),
-        include_str!("../../../.chrono-harness/native-check.py"),
-        include_str!("../../../.chrono-harness/test-native-check.py"),
-    ]
-}
-
 fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
-    ensures accepted == ((index == 0 && digest@ == "5149eb6b134abeb63f97e964a2bd50fa27e8dfe8c785ae33c3917042cfaefb63"@)
-        || (index == 1 && digest@ == "ba02a866e2ddcc24941191966749fa94afbb9b2e124fad335d265d161ceb43a8"@)
-        || (index == 2 && digest@ == "d66021a5f8919256bbb1fc94e29a4f4081c80edea4542f86462f73aa47a24004"@)
-        || (index == 3 && digest@ == "5d7fb702925620c53c1f1ec04d053f7b4d4c1e5e77c423093ed00529dcc95df2"@)),
+    ensures accepted == ((index == 0 && digest@ == "e01636acdbf46dc582778e8c98b2c190ac1077f3fca23f67039665c28bba2062"@)
+        || (index == 1 && digest@ == "4eaaa70457ff948752c241958712f98f0949c05227696b93130e6ca991bf46ba"@)
+        || (index == 2 && digest@ == "55ff0bd055ec988791379bdb86d1ec0a79ec566cb2641f43b4f143418bf01abe"@)
+        || (index == 3 && digest@ == "c10345a479be6f1038b5835f95dfb3bf49f2096c02caa76ec91437c7ce8f4404"@)),
 {
     match index {
-        0 => *digest == "5149eb6b134abeb63f97e964a2bd50fa27e8dfe8c785ae33c3917042cfaefb63".to_string(),
-        1 => *digest == "ba02a866e2ddcc24941191966749fa94afbb9b2e124fad335d265d161ceb43a8".to_string(),
-        2 => *digest == "d66021a5f8919256bbb1fc94e29a4f4081c80edea4542f86462f73aa47a24004".to_string(),
-        3 => *digest == "5d7fb702925620c53c1f1ec04d053f7b4d4c1e5e77c423093ed00529dcc95df2".to_string(),
+        0 => *digest == "e01636acdbf46dc582778e8c98b2c190ac1077f3fca23f67039665c28bba2062".to_string(),
+        1 => *digest == "4eaaa70457ff948752c241958712f98f0949c05227696b93130e6ca991bf46ba".to_string(),
+        2 => *digest == "55ff0bd055ec988791379bdb86d1ec0a79ec566cb2641f43b4f143418bf01abe".to_string(),
+        3 => *digest == "c10345a479be6f1038b5835f95dfb3bf49f2096c02caa76ec91437c7ce8f4404".to_string(),
         _ => false,
     }
 }
@@ -100,11 +90,16 @@ mod native {
 
     #[test]
     fn cargo_operation_uses_its_reviewed_collectors_in_order() {
-        let adapters = deployed_cargo_adapters();
-        let digests: Vec<_> = adapters
-            .iter()
-            .map(|text| chrono_harness::sha256(text.as_bytes()))
-            .collect();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let adapters = [
+            "check.sh",
+            ".chrono-harness/native-check.sh",
+            ".chrono-harness/maintenance/chrono-native-maintain-macos-aarch64",
+            ".chrono-harness/maintenance/chrono-native-maintain-linux-x86_64",
+        ];
+        let digests: Vec<_> = adapters.iter().map(|path| {
+            chrono_harness::sha256(&std::fs::read(root.join(path)).unwrap())
+        }).collect();
         for (i, digest) in digests.iter().enumerate() {
             assert!(matches_cargo_adapter(i, digest));
             assert!(!matches_cargo_adapter((i + 1) % digests.len(), digest));

@@ -47,7 +47,7 @@ CI 输入生产者可用 `validate-preparation-request` 核对当前检出的请
 
 采用自动维护的宿主将这一命令登记为独占维护轮次中的一项操作。业务事件唤醒协调者，协调者处理已排队的事件后退出。空闲期间跨过 24 小时窗口的目录会保留到下次事件或显式维护。宿主接线见[示例仓的 macOS 和 Linux 事件服务](https://github.com/chrono-harness/chrono-harness-example/pull/232)。
 
-第一次检查在 `target/native-check-bootstrap` 创建指向工作树外已安装程序的链接，供后续维护使用。新目录由共享工具依据标记和目录身份清理。旧版检查在专属业务目录分配的 32 位小写十六进制目录由既有 Python 维护逻辑核对租约、时间和 Git 跟踪后回收。较早版本生成的 `target/check.*` 没有租约，只在核实旧检查已经退出后按实际归属回收。
+第一次检查在 `target/native-check-bootstrap` 创建指向工作树外已安装程序的链接，供后续维护使用。新目录由共享工具依据标记和目录身份清理。定时维护先使用随宿主交付的 Rust 程序处理旧版分配的 32 位小写十六进制目录，核对租约、时间和 Git 跟踪，再调用已有分配器链接处理新目录。首次维护可以在没有 mise 的系统 PATH 中离线执行。两个平台的原生程序来自 [host-bootstrap 0.1.19](https://github.com/chrono-harness/chrono-harness-host-bootstrap/releases/tag/v0.1.19)。较早版本生成的 `target/check.*` 没有租约，只在核实旧检查已经退出后按实际归属回收。
 
 [本仓 Cargo 工作区](Cargo.toml) 使用一份根 Cargo.lock 管理 runner、测试、进程替身及三个证明包。证明包登记 `chrono-identifiers`、`chrono-verifier` 及其余各根对应的 Cargo 库目标。生产 runner、Cargo 的原生测试及 Verus 均使用这两个包的同一份源码。runner 保留从固定 Git 端点取数的适配器；验证器包负责根据已经观察到的数据作判断。
 
