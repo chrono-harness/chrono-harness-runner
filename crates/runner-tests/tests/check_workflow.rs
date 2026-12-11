@@ -9,6 +9,10 @@ use vstd::prelude::*;
 #[path = "../../../.chrono-harness/runner-check/src/policy.rs"]
 mod checkout_policy;
 
+#[cfg(not(verus_keep_ghost))]
+#[path = "support/cargo_archive_case.rs"]
+mod cargo_archive_case;
+
 verus! {
 fn deployed_workflow() -> &'static str { include_str!("../../../.github/workflows/check.yml") }
 
@@ -17,7 +21,7 @@ fn byte_count<const BYTES: usize>() -> (size: usize)
     ensures size == BYTES,
 { BYTES }
 
-fn deployed_cargo_sizes() -> [usize; 7] {
+fn deployed_cargo_sizes() -> [usize; 10] {
     [
         byte_count::<{ include_bytes!("../../../check.sh").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/sources.json").len() }>(),
@@ -26,18 +30,28 @@ fn deployed_cargo_sizes() -> [usize; 7] {
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/bin/macos-aarch64").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/bin/linux-x86_64").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/bin/linux-aarch64").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/native-commands/bin/macos-aarch64").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/native-commands/bin/linux-x86_64").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/native-commands/bin/linux-aarch64").len() }>(),
     ]
 }
 
 // The OS and process adapters execute natively. Keep their exact compiler inputs
 // alongside the shared decision functions and the native command-boundary tests.
-fn checkout_sources() -> [usize; 7] {
+fn checkout_sources() -> [usize; 14] {
     [
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/main.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/github.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/native.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/roots.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/policy.rs").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/native-check.py").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/native-check.sh").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/test-native-check.py").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/legacy.rs").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/native-commands/src/main.rs").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/native-commands/src/cases.rs").len() }>(),
+        byte_count::<{ include_bytes!("../../../crates/runner-tests/tests/support/cargo_archive_case.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../crates/runner-tests/tests/runner_check.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../crates/runner-tests/tests/support/native_check_command.rs").len() }>(),
     ]
@@ -56,18 +70,24 @@ fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
         || (index == 1 && digest@ == "57ae0e82e1d2217ae2cbf177f61a779334c42c3d91e4efea07e4d3da4e716a9e"@)
         || (index == 2 && digest@ == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106"@)
         || (index == 3 && digest@ == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60"@)
-        || (index == 4 && digest@ == "d4ccd42aa406e7cf0e11577ff37deede969e9224ced022739cedc140acc513a9"@)
-        || (index == 5 && digest@ == "39ebc1743cf4e81f839f3617b52639397a5c0cbd26898e9ee4fa71e6c3d9ae07"@)
-        || (index == 6 && digest@ == "ad11d88ba54acc9535c48525392d8fddfb3f9ba2213fd15f010a12fb11cc760e"@)),
+        || (index == 4 && digest@ == "bdd994ae3d36cd75571cf561f214ae9b0b22d478e954730ce285fb24d97b8f84"@)
+        || (index == 5 && digest@ == "21cd965ec1cea9a35c613ccf97a89416fa42f18cb4740da3b5ba8b4e3ecdef37"@)
+        || (index == 6 && digest@ == "d4a410b2ec3c1a86cf15141e1d507b9675af9f47d36f7529ae847bf5265750d4"@)
+        || (index == 7 && digest@ == "c6357be7816f6d5cc0d93b9c5214a2bf3daf04a11ddf6da0574b40953bfedb88"@)
+        || (index == 8 && digest@ == "d5c14466b7dbba522e266eb6a98f4f4867532ecb8a945b97c96873eae6e3baf6"@)
+        || (index == 9 && digest@ == "7e87a7f85c93b1e625cbb1f3747bd114336727afa7efa03e0c906656f756f2ee"@)),
 {
     match index {
         0 => *digest == "ba3218d1cb5d4c6dddbd6ea25568e163b52cf95fb4bb602685b35541cdfea6c1".to_string(),
         1 => *digest == "57ae0e82e1d2217ae2cbf177f61a779334c42c3d91e4efea07e4d3da4e716a9e".to_string(),
         2 => *digest == "69b87b313d737103ef268ab02945da283797cf81504586990902041bdf96b106".to_string(),
         3 => *digest == "1646602eecb49349d36163bf98c02f237d5972ac799d7873b83b98232b6abe60".to_string(),
-        4 => *digest == "d4ccd42aa406e7cf0e11577ff37deede969e9224ced022739cedc140acc513a9".to_string(),
-        5 => *digest == "39ebc1743cf4e81f839f3617b52639397a5c0cbd26898e9ee4fa71e6c3d9ae07".to_string(),
-        6 => *digest == "ad11d88ba54acc9535c48525392d8fddfb3f9ba2213fd15f010a12fb11cc760e".to_string(),
+        4 => *digest == "bdd994ae3d36cd75571cf561f214ae9b0b22d478e954730ce285fb24d97b8f84".to_string(),
+        5 => *digest == "21cd965ec1cea9a35c613ccf97a89416fa42f18cb4740da3b5ba8b4e3ecdef37".to_string(),
+        6 => *digest == "d4a410b2ec3c1a86cf15141e1d507b9675af9f47d36f7529ae847bf5265750d4".to_string(),
+        7 => *digest == "c6357be7816f6d5cc0d93b9c5214a2bf3daf04a11ddf6da0574b40953bfedb88".to_string(),
+        8 => *digest == "d5c14466b7dbba522e266eb6a98f4f4867532ecb8a945b97c96873eae6e3baf6".to_string(),
+        9 => *digest == "7e87a7f85c93b1e625cbb1f3747bd114336727afa7efa03e0c906656f756f2ee".to_string(),
         _ => false,
     }
 }
@@ -108,7 +128,7 @@ fn matches_deployed_contract(digest: &String) -> (matches: bool)
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn deployed_cargo_adapters() -> [&'static [u8]; 7] {
+fn deployed_cargo_adapters() -> [&'static [u8]; 10] {
     [
         include_bytes!("../../../check.sh"),
         include_bytes!("../../../.chrono-harness/runner-check/sources.json"),
@@ -117,6 +137,9 @@ fn deployed_cargo_adapters() -> [&'static [u8]; 7] {
         include_bytes!("../../../.chrono-harness/runner-check/bin/macos-aarch64"),
         include_bytes!("../../../.chrono-harness/runner-check/bin/linux-x86_64"),
         include_bytes!("../../../.chrono-harness/runner-check/bin/linux-aarch64"),
+        include_bytes!("../../../.chrono-harness/native-commands/bin/macos-aarch64"),
+        include_bytes!("../../../.chrono-harness/native-commands/bin/linux-x86_64"),
+        include_bytes!("../../../.chrono-harness/native-commands/bin/linux-aarch64"),
     ]
 }
 
@@ -167,107 +190,7 @@ mod native {
 
     #[test]
     fn packs_original_compiler_stream_after_all_roots_pass() {
-        use chrono_harness::route_evidence::pack_cargo_roots;
-        use serde_json::{Value, json};
-        use std::fs;
-
-        let directory = tempfile::tempdir().unwrap();
-        let cwd = fs::canonicalize(directory.path()).unwrap();
-        let stream = b"compiler original\n";
-        let receipt = cwd.join("receipt.json");
-        let records = cwd.join("roots.jsonl");
-        fs::write(cwd.join("stdout"), stream).unwrap();
-        let process = json!({"cwd":cwd,"stdout":{"path":"stdout","size":stream.len(),"sha256":chrono_harness::sha256(stream)}});
-        let original = serde_json::to_vec(&json!({"process":process})).unwrap();
-        fs::write(&receipt, &original).unwrap();
-        let reference = json!({"path":receipt,"length":original.len(),"sha256":chrono_harness::sha256(&original)});
-        let write_rows = |rows: &[(&str, &Value)]| {
-            let lines: Vec<_> = rows
-                .iter()
-                .map(|(path, id)| {
-                    json!({"receipt":id,"target":{"source":cwd.join(path)}}).to_string()
-                })
-                .collect();
-            fs::write(&records, lines.join("\n") + "\n").unwrap();
-        };
-        let invoke = |names: &[&str]| {
-            let selection: Vec<_> = names.iter().map(|s| (*s).to_owned()).collect();
-            let mut bytes = Vec::new();
-            let status = pack_cargo_roots(&records, &selection, &mut bytes);
-            if status.is_err() {
-                assert!(
-                    bytes.is_empty(),
-                    "failed collections must not publish an archive"
-                );
-            }
-            status.map(|_| bytes)
-        };
-        write_rows(&[("tests.rs", &reference), ("main.rs", &reference)]);
-        let bytes = invoke(&["main.rs", "tests.rs"]).unwrap();
-        assert_eq!(bytes.last(), Some(&b'\n'));
-        let archive: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(archive["receipt"]["process"], process);
-        assert_eq!(
-            archive["roots"],
-            json!([
-                {"path":"main.rs","original":{"target":{"source":cwd.join("main.rs")}}},
-                {"path":"tests.rs","original":{"target":{"source":cwd.join("tests.rs")}}}
-            ])
-        );
-        assert_eq!(
-            archive["cargo_stdout_zlib_hex"],
-            json!({
-                "hex":"789c4bcecf2dc8cc492d52c82fca4ccfcc4bcce10200446d06db",
-                "length":26,"sha256":"bcd5fdfbcb6549362a37b5bb9fad75eeaee88688d5a75463a88ed87deedfc146"
-            })
-        );
-        // The stream itself is addressed by bytes. Preserve collector field order
-        // and the compact ASCII JSON encoding for Unicode checkout paths.
-        let unicode_source = serde_json::to_string(&cwd.join("té🫒.rs")).unwrap();
-        fs::write(
-            &records,
-            format!(r#"{{"target":{{"source":{unicode_source}}},"receipt":{reference},"dep_info":{{}}}}"#),
-        ).unwrap();
-        let wire = String::from_utf8(invoke(&["té🫒.rs"]).unwrap()).unwrap();
-        assert!(
-            wire.contains(r#""path":"t\u00e9\ud83e\uded2.rs","original":{"target":{"source":"#)
-        );
-        assert!(wire.contains(r#"t\u00e9\ud83e\uded2.rs"},"dep_info":{}"#));
-        write_rows(&[("tests.rs", &reference), ("main.rs", &reference)]);
-
-        let selection_error = "Cargo proof root selection differs from its registration";
-        assert_eq!(invoke(&["main.rs"]).unwrap_err(), selection_error);
-        assert_eq!(
-            invoke(&["main.rs", "absent.rs"]).unwrap_err(),
-            selection_error
-        );
-        assert_eq!(
-            invoke(&["main.rs", "main.rs"]).unwrap_err(),
-            selection_error
-        );
-        write_rows(&[("main.rs", &reference), ("main.rs", &reference)]);
-        assert_eq!(
-            invoke(&["main.rs"]).unwrap_err(),
-            "duplicate collected Cargo source root"
-        );
-        let mut other = reference.clone();
-        other["length"] = json!(0);
-        write_rows(&[("main.rs", &reference), ("tests.rs", &other)]);
-        assert_eq!(
-            invoke(&["main.rs", "tests.rs"]).unwrap_err(),
-            "Cargo proof roots were collected from different builds"
-        );
-        write_rows(&[("main.rs", &reference)]);
-        fs::write(cwd.join("stdout"), b"changed").unwrap();
-        assert_eq!(
-            invoke(&["main.rs"]).unwrap_err(),
-            "Cargo compiler stdout changed after collection"
-        );
-        fs::write(receipt, b"{}").unwrap();
-        assert_eq!(
-            invoke(&["main.rs"]).unwrap_err(),
-            "Cargo build receipt changed after collection"
-        );
+        super::cargo_archive_case::packs_original_compiler_stream_after_all_roots_pass();
     }
 
     #[test]

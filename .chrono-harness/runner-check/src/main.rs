@@ -1,5 +1,6 @@
 //! Development, scoped CI, native proofs and scheduled maintenance for this checkout.
 mod github;
+mod legacy;
 mod native;
 mod policy;
 mod roots;
@@ -165,6 +166,30 @@ fn run() -> io::Result<ExitCode> {
             });
         }
 
+        Some(value) if value == OsStr::new("--legacy-mode") => {
+            let arguments: Vec<_> = argv.collect();
+            let first = arguments.first().and_then(|a| a.to_str()).unwrap_or("");
+            let mode = match policy::native_script(arguments.len(), first) {
+                policy::NativeScript::Development => "development",
+                policy::NativeScript::CargoArchive => "archive",
+                policy::NativeScript::Retention => "retention",
+            };
+            println!("{mode}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(value) if value == OsStr::new("--legacy-native") => {
+            return Ok(native::legacy_native(argv.collect()));
+        }
+        Some(value) if value == OsStr::new("--legacy-cargo") => {
+            return Ok(legacy::pack(argv.collect()));
+        }
+        Some(value) if value == OsStr::new("--legacy-list") => {
+            println!("NativeDirectoryTest.{}", legacy::PACK_CASE);
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(value) if value == OsStr::new("--legacy-case") => {
+            return Ok(legacy::case(argv.next().as_deref()));
+        }
         Some(value) if value == OsStr::new("--in-native-scratch") => {
             return Ok(native::native(argv.collect()));
         }

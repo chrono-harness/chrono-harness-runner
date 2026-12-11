@@ -102,6 +102,7 @@ dependencies = [
 name = "chrono-runner-check"
 version = "0.1.0"
 dependencies = [
+ "chrono-harness",
  "chrono-identifiers",
  "serde",
  "serde_json",
