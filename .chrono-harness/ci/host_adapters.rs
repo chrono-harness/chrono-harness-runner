@@ -49,9 +49,9 @@ pub fn roadmap_repository(checkout: bool, owner_id: u64, repo_id: u64) -> (accep
 }
 /// The native caller hashes the actual UTF-8 bytes embedded above.
 pub fn roadmap_matches(script: &String, workflow: &String) -> (accepted: bool)
-    ensures accepted == (script@ == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a"@ && workflow@ == "c54b78544cd1da46175247e7ef8223ae99c4da12a29405d3834de45533ae8150"@),
+    ensures accepted == (script@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "c54b78544cd1da46175247e7ef8223ae99c4da12a29405d3834de45533ae8150"@),
 {
-    *script == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a".to_string() && *workflow == "c54b78544cd1da46175247e7ef8223ae99c4da12a29405d3834de45533ae8150".to_string()
+    *script == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b".to_string() && *workflow == "c54b78544cd1da46175247e7ef8223ae99c4da12a29405d3834de45533ae8150".to_string()
 }
 }
 
