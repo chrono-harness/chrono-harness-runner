@@ -19,16 +19,16 @@ fn deployed_cargo_adapters() -> [&'static str; 4] {
 }
 
 fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
-    ensures accepted == ((index == 0 && digest@ == "f00105287cdc42d4da739dedc424954b3dac2cc6f838b801b201847fab25661b"@)
+    ensures accepted == ((index == 0 && digest@ == "5149eb6b134abeb63f97e964a2bd50fa27e8dfe8c785ae33c3917042cfaefb63"@)
         || (index == 1 && digest@ == "ba02a866e2ddcc24941191966749fa94afbb9b2e124fad335d265d161ceb43a8"@)
-        || (index == 2 && digest@ == "1440ad5860af1f2cf3e1ea79a37c75a55d9f21c60f5b478c244c4d9f3d4b7b73"@)
-        || (index == 3 && digest@ == "3d4b1c7e07008ea03253485e2fcc8734f56413b1463bf7f793e42386123258b7"@)),
+        || (index == 2 && digest@ == "d66021a5f8919256bbb1fc94e29a4f4081c80edea4542f86462f73aa47a24004"@)
+        || (index == 3 && digest@ == "5d7fb702925620c53c1f1ec04d053f7b4d4c1e5e77c423093ed00529dcc95df2"@)),
 {
     match index {
-        0 => *digest == "f00105287cdc42d4da739dedc424954b3dac2cc6f838b801b201847fab25661b".to_string(),
+        0 => *digest == "5149eb6b134abeb63f97e964a2bd50fa27e8dfe8c785ae33c3917042cfaefb63".to_string(),
         1 => *digest == "ba02a866e2ddcc24941191966749fa94afbb9b2e124fad335d265d161ceb43a8".to_string(),
-        2 => *digest == "1440ad5860af1f2cf3e1ea79a37c75a55d9f21c60f5b478c244c4d9f3d4b7b73".to_string(),
-        3 => *digest == "3d4b1c7e07008ea03253485e2fcc8734f56413b1463bf7f793e42386123258b7".to_string(),
+        2 => *digest == "d66021a5f8919256bbb1fc94e29a4f4081c80edea4542f86462f73aa47a24004".to_string(),
+        3 => *digest == "5d7fb702925620c53c1f1ec04d053f7b4d4c1e5e77c423093ed00529dcc95df2".to_string(),
         _ => false,
     }
 }

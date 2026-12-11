@@ -5,7 +5,10 @@ cd "$(dirname "$0")"
 # Maintenance can run outside mise. Bind the installed executable before
 # the first new allocation so the same entry can still perform the final sweep.
 if [[ $# == 0 ]]; then
-  exec python3 -B .chrono-harness/native-check.py --development
+  if [[ ${CHRONO_CHECK_BASE+x} ]]; then
+    exec chrono-host-bootstrap development-check "$PWD/check.sh" refs/remotes/origin/dev chrono-harness "$CHRONO_CHECK_BASE"
+  fi
+  exec chrono-host-bootstrap development-check "$PWD/check.sh" refs/remotes/origin/dev chrono-harness
 fi
 
 bootstrap=target/native-check-bootstrap
