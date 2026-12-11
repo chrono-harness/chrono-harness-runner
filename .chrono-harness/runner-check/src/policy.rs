@@ -15,6 +15,20 @@ verus! {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Invocation { Development, Native, Proofs, Scoped, Maintenance, Usage }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NativeScript { Development, CargoArchive, Retention }
+
+pub fn native_script(argc: usize, first: &str) -> (mode: NativeScript)
+    ensures mode == (
+        if argc == 1 && first@ == "--development"@ { NativeScript::Development }
+        else if argc >= 3 && first@ == "--pack-cargo-roots"@ { NativeScript::CargoArchive }
+        else { NativeScript::Retention }),
+{
+    if argc == 1 && identifiers::equal_text(first, "--development") { NativeScript::Development }
+    else if argc >= 3 && identifiers::equal_text(first, "--pack-cargo-roots") { NativeScript::CargoArchive }
+    else { NativeScript::Retention }
+}
+
 pub fn invocation(argc: usize, first: &str, second: &str) -> (kind: Invocation)
     ensures kind == (
         if argc == 0 { Invocation::Development }

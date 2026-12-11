@@ -93,7 +93,7 @@ impl Commands {
     }
 }
 
-fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
+fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
     let scratch = PathBuf::from(
         env::var_os("CHRONO_NATIVE_SCRATCH")
             .filter(|v| !v.is_empty())
@@ -122,6 +122,14 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
         ]),
         contract,
     };
+    if legacy {
+        success(
+            commands
+                .prepare("python3")?
+                .args(["-B", ".chrono-harness/test-native-check.py"])
+                .status_at(14)?,
+        )?;
+    }
     success(
         commands
             .prepare("cargo")?
@@ -294,7 +302,15 @@ fn run(mut arguments: Vec<OsString>) -> Result<(), Failure> {
 }
 
 pub fn native(arguments: Vec<OsString>) -> ExitCode {
-    match run(arguments) {
+    finish(run(arguments, false))
+}
+
+pub fn legacy_native(arguments: Vec<OsString>) -> ExitCode {
+    finish(run(arguments, true))
+}
+
+fn finish(result: Result<(), Failure>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Child(code)) => ExitCode::from(code),
         Err(Failure::Io(error)) => {

@@ -1,0 +1,12 @@
+[package]
+name = "chrono-runner-native-commands"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The checker and host-bootstrap use independently released versions of Verus.
+[workspace]
+
+[dependencies]
+chrono-host-bootstrap = { git = "https://github.com/chrono-harness/chrono-harness-host-bootstrap", rev = "f2c8c540e0c07ab8186dfb3367e45252051101ee" }
+tempfile = "3"
