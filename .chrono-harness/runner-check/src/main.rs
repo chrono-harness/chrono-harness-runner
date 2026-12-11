@@ -149,6 +149,9 @@ fn run() -> io::Result<ExitCode> {
         Some(value) if value == OsStr::new("--checkout-entry") => (),
         _ => return Ok(fail(USAGE, 2)),
     }
+    let Some(machine) = argv.next() else {
+        return Ok(fail(USAGE, 2));
+    };
     let Some(script) = argv.next().map(PathBuf::from) else {
         return Ok(fail(USAGE, 2));
     };
@@ -196,7 +199,15 @@ fn run() -> io::Result<ExitCode> {
             let platform = match (env::consts::OS, env::consts::ARCH) {
                 ("macos", "aarch64") => "macos-aarch64",
                 ("linux", "x86_64") => "linux-x86_64",
-                _ => return Ok(fail("Unsupported maintenance platform", 2)),
+                _ => {
+                    return Ok(fail(
+                        &format!(
+                            "Unsupported maintenance platform {}",
+                            machine.to_string_lossy()
+                        ),
+                        2,
+                    ));
+                }
             };
             let status = Command::new(format!(
                 ".chrono-harness/maintenance/chrono-native-maintain-{platform}"

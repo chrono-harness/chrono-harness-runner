@@ -30,8 +30,42 @@ jobs:
           cargo build --locked --release --package chrono-runner-check
           cp target/release/chrono-runner-check "$RUNNER_TEMP/chrono-runner-check-$PLATFORM"
           code=0
-          "$RUNNER_TEMP/chrono-runner-check-$PLATFORM" --checkout-entry ./check.sh --unknown || code=$?
+          "$RUNNER_TEMP/chrono-runner-check-$PLATFORM" --checkout-entry "${BASH_VERSINFO[5]}" ./check.sh --unknown || code=$?
           test "$code" = 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d500981821989a00c3d832c79da6b1d475ba4e4e
+          path: original
+          persist-credentials: false
+      - name: Compare cold public invocations on each released platform
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          mkdir -p ".chrono-harness/runner-check/bin"
+          cp "$RUNNER_TEMP/chrono-runner-check-$PLATFORM" ".chrono-harness/runner-check/bin/$PLATFORM"
+          check_args() {
+            prior=0
+            candidate=0
+            (cd original && env -i PATH=/usr/bin:/bin ./check.sh "$@") > "$RUNNER_TEMP/old-out" 2> "$RUNNER_TEMP/old-err" || prior=$?
+            env -i PATH=/usr/bin:/bin ./check.sh "$@" > "$RUNNER_TEMP/new-out" 2> "$RUNNER_TEMP/new-err" || candidate=$?
+            if ! test "$candidate" = "$prior" || ! cmp "$RUNNER_TEMP/old-out" "$RUNNER_TEMP/new-out" || ! cmp "$RUNNER_TEMP/old-err" "$RUNNER_TEMP/new-err"; then
+              printf 'Cold invocation failed: %s (base %s, candidate %s)\n' "$*" "$prior" "$candidate"
+              diff -u "$RUNNER_TEMP/old-err" "$RUNNER_TEMP/new-err" || true
+              exit 1
+            fi
+          }
+          check_args
+          check_args --native
+          check_args --cargo-verus-roots a
+          check_args --scoped /unused base candidate
+          check_args --maintain
+          check_args --maintain --keep-seconds '1_0'
+          check_args --maintain --keep-seconds bad
+          check_args --unknown
+          check_args --in-native-scratch
+          check_args --native unexpected
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: chrono-runner-check-${{ matrix.platform }}

@@ -162,6 +162,7 @@ fn scoped_runner_receives_only_the_registered_environment_and_scoped_arguments()
     let program = env!("CARGO_BIN_EXE_chrono-test-check-command");
     let out = host.invoke(&[
         "--checkout-entry",
+        "test-machine",
         "./check.sh",
         "--scoped",
         program,
@@ -200,7 +201,12 @@ fn scoped_runner_receives_only_the_registered_environment_and_scoped_arguments()
 #[test]
 fn private_scratch_invocation_is_not_a_public_argument() {
     let host = Host::new();
-    let out = host.invoke(&["--checkout-entry", "./check.sh", "--in-native-scratch"]);
+    let out = host.invoke(&[
+        "--checkout-entry",
+        "test-machine",
+        "./check.sh",
+        "--in-native-scratch",
+    ]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     assert!(out.stderr.starts_with(b"usage: ./check.sh"));
