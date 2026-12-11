@@ -11676,3 +11676,116 @@ fn owned_process_evidence_rejects_outside_files_before_dispatch() {
     assert!(!count.exists());
     assert!(!root.path().join("outside").exists());
 }
+
+#[test]
+fn setup_default_publishes_once_and_preserves_the_installed_policy() {
+    use chrono_harness::dispatch;
+    use std::os::unix::fs::PermissionsExt;
+
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path();
+    let harness = root.join(".chrono-harness");
+    fs::create_dir(&harness).unwrap();
+    let source = harness.join("default-retention.json");
+    let policy = harness.join("retention.json");
+    let call = || {
+        dispatch(&[
+            "retention",
+            "--host-root",
+            root.to_str().unwrap(),
+            "--install-default",
+            ".chrono-harness/default-retention.json",
+        ])
+    };
+    let failed = call();
+    assert_eq!(failed.exit_code, 1);
+    assert!(!policy.exists());
+    assert!(failed.stdout.is_empty());
+    let bytes = b"{\n  \"producer\": \"example\"\n}\n";
+    fs::write(&source, bytes).unwrap();
+    assert_eq!(
+        call(),
+        chrono_harness::CliOutput {
+            exit_code: 0,
+            stdout: String::new(),
+            stderr: String::new()
+        }
+    );
+    assert_eq!(fs::read(&policy).unwrap(), bytes);
+    assert_eq!(
+        fs::metadata(&policy).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    fs::write(&policy, b"host-owned bytes").unwrap();
+    fs::remove_file(source).unwrap();
+    assert_eq!(call().exit_code, 0);
+    assert_eq!(fs::read(policy).unwrap(), b"host-owned bytes");
+    assert_eq!(harness.read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn setup_default_rejects_initial_directories_and_all_symlinks() {
+    use std::os::unix::fs::symlink;
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path();
+    let dir = root.join(".chrono-harness");
+    let policy = dir.join("retention.json");
+    fs::create_dir(&dir).unwrap();
+    let source = dir.join("default.json");
+    fs::write(&source, b"default").unwrap();
+    let reject = || {
+        let result = chrono_harness::dispatch(&[
+            "retention",
+            "--host-root",
+            root.to_str().unwrap(),
+            "--install-default",
+            ".chrono-harness/default.json",
+        ]);
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stdout.is_empty());
+        assert_eq!(
+            result.stderr,
+            "expected a regular host policy at .chrono-harness/retention.json\n"
+        );
+    };
+    fs::create_dir(&policy).unwrap();
+    reject();
+    fs::remove_dir(&policy).unwrap();
+    for target in [&source, &dir.join("dangling")] {
+        symlink(target, &policy).unwrap();
+        reject();
+        assert_eq!(fs::read_link(&policy).unwrap(), *target);
+        fs::remove_file(&policy).unwrap();
+    }
+}
+
+#[test]
+fn concurrent_setup_installs_one_whole_default() {
+    use std::sync::{Arc, Barrier};
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path();
+    let dir = root.join(".chrono-harness");
+    fs::create_dir(&dir).unwrap();
+    let start = Arc::new(Barrier::new(2));
+    let inputs = [("one", vec![b'a'; 8192]), ("two", vec![b'b'; 16384])];
+    std::thread::scope(|scope| {
+        for (name, data) in &inputs {
+            fs::write(root.join(name), data).unwrap();
+            let start = start.clone();
+            scope.spawn(move || {
+                start.wait();
+                let result = chrono_harness::dispatch(&[
+                    "retention",
+                    "--host-root",
+                    root.to_str().unwrap(),
+                    "--install-default",
+                    name,
+                ]);
+                assert_eq!(result.exit_code, 0, "{}", result.stderr);
+            });
+        }
+    });
+    let published = fs::read(dir.join("retention.json")).unwrap();
+    assert!(inputs.iter().any(|(_, bytes)| *bytes == published));
+    assert_eq!(dir.read_dir().unwrap().count(), 1);
+}
