@@ -30,6 +30,7 @@ impl Host {
         }
         for name in [
             "cargo",
+            "env",
             "chrono-test-git",
             "chrono-test-git-profile",
             "chrono-host-bootstrap",
@@ -192,6 +193,29 @@ fn scoped_runner_receives_only_the_registered_environment_and_scoped_arguments()
     assert_eq!(calls[0]["sentinel"], Value::Null);
     assert_eq!(
         fs::read_dir(host.root.path().join(Path::new("target")))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn scoped_runner_start_failure_preserves_the_environment_utilitys_status_and_stderr() {
+    let host = Host::new();
+    let out = host.invoke(&[
+        "--checkout-entry",
+        "test-machine",
+        "./check.sh",
+        "--scoped",
+        "/missing/scoped-runner",
+        "base",
+        "candidate",
+    ]);
+    assert_eq!(out.status.code(), Some(127));
+    assert_eq!(out.stderr, b"mock env: executable not found\n");
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        fs::read_dir(host.root.path().join("target"))
             .unwrap()
             .count(),
         0

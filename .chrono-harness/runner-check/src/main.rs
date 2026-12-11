@@ -112,14 +112,28 @@ fn scoped(arguments: &[OsString]) -> io::Result<ExitCode> {
         "chrono-host-bootstrap",
     ] {
         let path = find(OsStr::new(tool)).unwrap_or_default();
-        symlink(path, bin.path().join(tool))?;
+        if path.as_os_str().is_empty() {
+            // An empty symlink target gives different results on BSD and GNU systems.
+            let status = Command::new("ln")
+                .arg("-s")
+                .arg(path)
+                .arg(bin.path().join(tool))
+                .status()?;
+            if !status.success() {
+                return Ok(code(status));
+            }
+        } else {
+            symlink(path, bin.path().join(tool))?;
+        }
     }
     let runner = bin.path().join("chrono-harness");
     symlink(&arguments[0], &runner)?;
     let mut path = bin.path().as_os_str().to_owned();
     path.push(":");
     path.push(env::var_os("PATH").unwrap_or_default());
-    let mut command = Command::new(runner);
+    // The system env utility supplies the platform's original launch status and diagnostic.
+    let mut command = Command::new("env");
+    command.arg(&runner);
     command.env_clear().env("PATH", path).env("VERUS", verifier);
     for name in [
         "HOME",
