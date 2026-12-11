@@ -97,9 +97,10 @@ mod native {
             ".chrono-harness/maintenance/chrono-native-maintain-macos-aarch64",
             ".chrono-harness/maintenance/chrono-native-maintain-linux-x86_64",
         ];
-        let digests: Vec<_> = adapters.iter().map(|path| {
-            chrono_harness::sha256(&std::fs::read(root.join(path)).unwrap())
-        }).collect();
+        let digests: Vec<_> = adapters
+            .iter()
+            .map(|path| chrono_harness::sha256(&std::fs::read(root.join(path)).unwrap()))
+            .collect();
         for (i, digest) in digests.iter().enumerate() {
             assert!(matches_cargo_adapter(i, digest));
             assert!(!matches_cargo_adapter((i + 1) % digests.len(), digest));
