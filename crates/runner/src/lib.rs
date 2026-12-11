@@ -2907,6 +2907,38 @@ pub fn cli_main() -> std::process::ExitCode {
     {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
         if operation == "compiler-output-v1"
+            && args.first().is_some_and(|a| a == "pack-cargo-roots")
+        {
+            let [_, records, roots @ ..] = args.as_slice() else {
+                eprintln!("E_USAGE: compiler-output-v1 pack-cargo-roots RECORDS ROOT ...");
+                return 2.into();
+            };
+            let Some(roots) = roots
+                .iter()
+                .map(|a| a.to_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+            else {
+                eprintln!("non-UTF-8 Cargo root");
+                return 1.into();
+            };
+            if roots.is_empty() {
+                eprintln!("E_USAGE: compiler-output-v1 pack-cargo-roots RECORDS ROOT ...");
+                return 2.into();
+            }
+            return match route_evidence::pack_cargo_roots(
+                std::path::Path::new(records),
+                &roots,
+                std::io::stdout().lock(),
+            ) {
+                Ok(()) => 0.into(),
+                Err(error) => {
+                    eprintln!("{error}");
+                    1.into()
+                }
+            };
+        }
+
+        if operation == "compiler-output-v1"
             && args.first().is_some_and(|arg| arg == "select-cargo-bin")
         {
             let fields: Vec<_> = args.iter().skip(1).map(|arg| arg.to_str()).collect();
