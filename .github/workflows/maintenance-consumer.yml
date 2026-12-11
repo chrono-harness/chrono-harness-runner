@@ -28,18 +28,19 @@ jobs:
           persist-credentials: false
       - name: Exercise the upstream proof repair in this checkout
         shell: bash
-        working-directory: upstream
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
         run: |
           set -euo pipefail
+          mv upstream "$RUNNER_TEMP/maintenance-source"
+          cd "$RUNNER_TEMP/maintenance-source"
           cargo build --release --locked --bin chrono-native-maintain --manifest-path crates/host-bootstrap/Cargo.toml
           case "$RUNNER_OS" in
             macOS) platform=macos-aarch64 ;;
             Linux) platform=linux-x86_64 ;;
             *) exit 2 ;;
           esac
-          cp "$CARGO_TARGET_DIR/release/chrono-native-maintain" "../.chrono-harness/maintenance/chrono-native-maintain-$platform"
+          cp "$CARGO_TARGET_DIR/release/chrono-native-maintain" "$GITHUB_WORKSPACE/.chrono-harness/maintenance/chrono-native-maintain-$platform"
       - name: Compare the deployed command's argument results on the system PATH
         shell: bash
         run: |
