@@ -28,6 +28,13 @@ if __name__ == "__main__":
                 if sys.version_info >= (3, 11) and not sys._xoptions.get("no_debug_ranges") and not os.environ.get("PYTHONNODEBUGRANGES"):
                     position = dict(colno=start, end_colno=end, end_lineno=line)
                 frames.append(traceback.FrameSummary(str(Path(__file__).absolute()), line, name, line=source + "\n", **position))
+            if record["relative_to"]:
+                path, root = map(Path, record["relative_to"])
+                try:
+                    path.relative_to(root)
+                except ValueError as error:
+                    frames.extend(traceback.extract_tb(error.__traceback__)[1:])
+                    record["message"] = str(error)
             print("Traceback (most recent call last):", file=sys.stderr)
             traceback.print_list(frames, file=sys.stderr)
             print("ValueError: " + record["message"], file=sys.stderr)

@@ -311,7 +311,18 @@ impl serde_json::ser::Formatter for CargoArchiveFormatter {
 pub fn pack_cargo_roots(
     records: &std::path::Path,
     requested: &[String],
+    output: impl Write,
+) -> Result<(), String> {
+    pack_cargo_roots_with_path_error(records, requested, output, |_, _, error| error.to_string())
+}
+
+/// The original Python command attaches both observed paths to relative_to failures.
+#[cfg(not(verus_keep_ghost))]
+pub fn pack_cargo_roots_with_path_error(
+    records: &std::path::Path,
+    requested: &[String],
     mut output: impl Write,
+    path_error: impl Fn(&std::path::Path, &std::path::Path, std::path::StripPrefixError) -> String,
 ) -> Result<(), String> {
     use serde::Serialize;
     use serde_content::Value as Ordered;
@@ -396,7 +407,7 @@ pub fn pack_cargo_roots(
             "source",
         )?)
         .map_err(|e| e.to_string())?;
-        let path = source.strip_prefix(cwd).map_err(|e| e.to_string())?;
+        let path = source.strip_prefix(cwd).map_err(|e| path_error(&source, cwd, e))?;
         let path = path.to_str().ok_or("non-UTF-8 Cargo root")?.to_owned();
         if indices.insert(path.clone(), rows.len()).is_some() {
             return Err("duplicate collected Cargo source root".into());
