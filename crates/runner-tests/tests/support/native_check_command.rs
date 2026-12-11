@@ -27,6 +27,37 @@ fn main() -> ExitCode {
         return ExitCode::from(37);
     }
     match (name.as_ref(), first) {
+        ("git", "rev-parse") => println!(
+            "{}",
+            match args[1].as_str() {
+                "HEAD" => "checkout",
+                "HEAD^1" => "base",
+                "HEAD^2" => "pull-head",
+                other => panic!("{other}"),
+            }
+        ),
+        ("git", "diff") => return ExitCode::from(u8::from(Path::new("receipt-delta").exists())),
+        ("mise", "which") => println!("/fixture/verus"),
+        ("check.sh", "--scoped") => {
+            let report = if args[1] == "released" {
+                "released.json"
+            } else {
+                "candidate.json"
+            };
+            fs::copy(report, ".chrono-harness/state/check.json").unwrap();
+        }
+        ("jq", _) => print!(
+            "{}",
+            fs::read_to_string(".chrono-harness/state/check.json").unwrap()
+        ),
+        ("chrono-host-release", "check-pushed-tag") => println!("false"),
+        ("cargo", "metadata") => println!(
+            "{}",
+            json!({"packages":[{"name":"chrono-harness","version":"1.2.3-alpha.4"}]})
+        ),
+        ("chrono-harness", "--version") => println!("chrono-harness 1.2.3"),
+        ("chrono-harness", "--help") => println!("runner help"),
+        ("sha256sum", _) => println!("original checksums"),
         ("chrono-host-bootstrap", "select-native-cargo-library") => println!("candidate stem"),
         ("chrono-host-bootstrap", "collect-cargo-proof-original") => {
             print!("{}", json!({"root":args[9]}))

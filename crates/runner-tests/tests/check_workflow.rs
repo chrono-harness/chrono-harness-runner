@@ -31,9 +31,10 @@ fn deployed_cargo_sizes() -> [usize; 7] {
 
 // The OS and process adapters execute natively. Keep their exact compiler inputs
 // alongside the shared decision functions and the native command-boundary tests.
-fn checkout_sources() -> [usize; 6] {
+fn checkout_sources() -> [usize; 7] {
     [
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/main.rs").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/github.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/native.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/roots.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/policy.rs").len() }>(),
@@ -100,9 +101,9 @@ fn full_commit(pin: &[u8]) -> (valid: bool)
 
 // SHA-256 of the reviewed YAML and shell with each action's commit replaced by @COMMIT.
 fn matches_deployed_contract(digest: &String) -> (matches: bool)
-    ensures matches == (digest@ == "c0c7978ecd6148b3f87373cd23ba27e232b6ef26ef61536ef7b0b1d4cd3f0eb7"@),
+    ensures matches == (digest@ == "2ed70bbe563c1e4502d87ea7fea77650857fee33c7b5d1a6c9c86a3b0ed4d950"@),
 {
-    *digest == "c0c7978ecd6148b3f87373cd23ba27e232b6ef26ef61536ef7b0b1d4cd3f0eb7".to_string()
+    *digest == "2ed70bbe563c1e4502d87ea7fea77650857fee33c7b5d1a6c9c86a3b0ed4d950".to_string()
 }
 }
 
@@ -300,25 +301,10 @@ mod native {
     fn deployed_workflow_binds_event_revisions_check_order_and_receipts() {
         let workflow = deployed_workflow();
         for (before, after) in [
-            ("candidate=$(git rev-parse HEAD)", "candidate=$PR_HEAD"),
-            ("base=$(git rev-parse HEAD^1)", "base=$PR_HEAD"),
-            ("test \"$(git rev-parse HEAD^2)\" = \"$PR_HEAD\"", "true"),
-            ("base=$BEFORE", "base=HEAD~1"),
-            (
-                "check_change \"$released\"",
-                "check_change \"$target/debug/chrono-harness\"",
-            ),
-            (
-                ".response.status == \"passed\" and",
-                ".response.status == \"failed\" or",
-            ),
-            (".id == \"runner.verify\"", ".id == \"different\""),
-            ("check_change \"$target/debug/chrono-harness\"", "true"),
-            ("! git diff --quiet", "git diff --quiet"),
-            (
-                ".id == \"verify.sealed-member\"",
-                ".id == \"different-proof\"",
-            ),
+            ("--github-job check", "--github-job release-build"),
+            ("steps.released-runner.outputs.executable", "github.sha"),
+            ("github.event.pull_request.head.sha", "github.sha"),
+            ("github.event.before", "github.sha"),
             (
                 "failure() || env.RUNNER_CHECK_RECEIPTS",
                 "success() || env.RUNNER_CHECK_RECEIPTS",

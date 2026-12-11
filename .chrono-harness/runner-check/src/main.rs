@@ -1,4 +1,5 @@
 //! Development, scoped CI, native proofs and scheduled maintenance for this checkout.
+mod github;
 mod native;
 mod policy;
 mod roots;
@@ -143,6 +144,13 @@ fn scoped(arguments: &[OsString]) -> io::Result<ExitCode> {
 fn run() -> io::Result<ExitCode> {
     let mut argv = env::args_os().skip(1);
     match argv.next().as_deref() {
+        Some(value) if value == OsStr::new("--github-job") => {
+            return Ok(match (argv.next(), argv.next()) {
+                (Some(job), None) => github::github(&job),
+                _ => ExitCode::from(2),
+            });
+        }
+
         Some(value) if value == OsStr::new("--in-native-scratch") => {
             return Ok(native::native(argv.collect()));
         }
