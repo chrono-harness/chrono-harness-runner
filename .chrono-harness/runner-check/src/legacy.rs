@@ -22,11 +22,45 @@ pub fn pack(arguments: Vec<OsString>) -> ExitCode {
     };
     match pack_cargo_roots(Path::new(records), &roots, std::io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
+        Err(error) => archive_error(&error),
     }
+}
+
+// The old command exposed domain failures through the calling Python interpreter's renderer.
+fn archive_error(error: &str) -> ExitCode {
+    let (line, indent) = match error {
+        "Cargo build receipt changed after collection" => (92, 16),
+        "Cargo proof roots were collected from different builds" => (95, 12),
+        "duplicate collected Cargo source root" => (99, 12),
+        "Cargo proof root selection differs from its registration" => (102, 8),
+        "Cargo compiler stdout changed after collection" => (106, 8),
+        _ => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let expression = format!(
+        "{spaces}raise ValueError(\"{error}\")",
+        spaces = " ".repeat(indent)
+    );
+    let frames = serde_json::json!([
+        [
+            146,
+            "<module>",
+            r#"        json.dump(pack_cargo_roots(Path(sys.argv[2]), sys.argv[3:]), sys.stdout, separators=(",", ":"))"#,
+            18,
+            67
+        ],
+        [
+            line,
+            "pack_cargo_roots",
+            expression,
+            indent,
+            expression.len()
+        ]
+    ]);
+    eprintln!("{}", serde_json::json!({"frames":frames, "message":error}));
+    ExitCode::from(65)
 }
 
 pub fn case(name: Option<&OsStr>) -> ExitCode {

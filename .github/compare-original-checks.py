@@ -41,9 +41,22 @@ with tempfile.TemporaryDirectory() as tmp:
     binding={"path":str(receipt),"length":len(original),"sha256":sha256(original).hexdigest()}
     records=stage/"roots";records.write_text("".join(json.dumps({"receipt":binding,"target":{"source":str(stage/path)}})+"\n" for path in ("main.rs","tests.rs")))
     same(cli+["--pack-cargo-roots",str(records),"tests.rs","main.rs"])
+    def compare_error(roots, wanted):
+        args=cli+["--pack-cargo-roots",str(records),*roots]
+        old=run(previous,args);new=run(root,args)
+        assert old[0]==new[0]==1 and old[1]==new[1]==b""
+        assert wanted.encode() in new[2]
+        assert old[2].replace(str(previous/".chrono-harness/native-check.py").encode(),b"SCRIPT")==new[2].replace(str(root/".chrono-harness/native-check.py").encode(),b"SCRIPT"),(wanted,old,new)
+    compare_error(["main.rs"],"selection differs")
     (stage/"stdout").write_bytes(stream[::-1])
-    old=run(previous,cli+["--pack-cargo-roots",str(records),"tests.rs","main.rs"])
-    new=run(root,cli+["--pack-cargo-roots",str(records),"tests.rs","main.rs"])
-    assert old[:2]==new[:2]==(1,b""), (old,new)
-    assert b"Cargo compiler stdout changed after collection" in old[2] and b"Cargo compiler stdout changed after collection" in new[2]
-print("Compared 24 original invocations, including CLI help, archive bytes, development failure, missing lease, and whole and selected tests.")
+    compare_error(["tests.rs","main.rs"],"stdout changed")
+    original_records=records.read_text()
+    records.write_text(original_records.splitlines(True)[0]*2)
+    compare_error(["main.rs"],"duplicate collected")
+    rows=original_records.splitlines(True)
+    changed=json.loads(rows[1]);changed["receipt"]=dict(binding,sha256="a"*64)
+    records.write_text(rows[0]+json.dumps(changed)+"\n")
+    compare_error(["tests.rs","main.rs"],"different builds")
+    receipt.write_bytes(b"{}");records.write_text(original_records)
+    compare_error(["tests.rs","main.rs"],"receipt changed")
+print("Compared legacy CLI help and arguments, developer failure, both archive streams, all five domain failure traces, missing lease, and whole and selected tests.")
