@@ -10804,7 +10804,7 @@ fn collection_reuses_owned_originals_through_report_handoff_and_offline_read() {
     let imported =
         retained_artifacts::stage(h.path(), &input, ".chrono-harness/state/preparation/").unwrap();
     let map = json!({&address:imported});
-    let mut pending = ArtifactCollection::new(h.path(), upload).unwrap();
+    let mut pending = ArtifactCollection::new(h.path(), upload);
     pending.include(&map, &transport).unwrap();
     assert_ne!(
         pending.stage(&input).unwrap()["storage"],
@@ -10813,7 +10813,7 @@ fn collection_reuses_owned_originals_through_report_handoff_and_offline_read() {
     );
     drop(pending);
     publication.complete_sealed(json!({"exit":0})).unwrap();
-    let mut collection = ArtifactCollection::new(h.path(), upload).unwrap();
+    let mut collection = ArtifactCollection::new(h.path(), upload);
     collection.include(&map, &transport).unwrap();
     let first = collection.stage(&input).unwrap();
     assert_eq!(first["storage"], member);
@@ -10891,7 +10891,7 @@ fn collection_rejects_mismatches_and_only_reuses_declared_upload_members() {
         retained_artifacts::stage(h.path(), &path, ".chrono-harness/state/preparation/").unwrap();
     let address = format!("{source}evidence");
     let map = json!({&address:imported});
-    let mut elsewhere = ArtifactCollection::new(h.path(), ".chrono-harness/state/other/").unwrap();
+    let mut elsewhere = ArtifactCollection::new(h.path(), ".chrono-harness/state/other/");
     elsewhere.include(&map, &transport).unwrap();
     assert_eq!(
         elsewhere.stage(&path).unwrap()["storage"],
@@ -10900,7 +10900,7 @@ fn collection_rejects_mismatches_and_only_reuses_declared_upload_members() {
             chrono_harness::sha256(bytes)
         )
     );
-    let mut collection = ArtifactCollection::new(h.path(), upload).unwrap();
+    let mut collection = ArtifactCollection::new(h.path(), upload);
     for address in [
         format!("{source}absent"),
         format!("{source}alias"),

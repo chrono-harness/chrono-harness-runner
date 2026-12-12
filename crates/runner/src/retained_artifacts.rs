@@ -89,17 +89,21 @@ pub struct ArtifactCollection<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> ArtifactCollection<'a> {
-    pub fn new(root: &'a Path, directory: &'a str) -> Result<Self, String> {
-        units::artifact_path(directory)?;
-        if !directory.ends_with('/') {
-            return Err("retained artifact directory must end /".into());
-        }
-        Ok(Self {
+    pub fn new(root: &'a Path, directory: &'a str) -> Self {
+        Self {
             root,
             directory,
             originals: Default::default(),
             collection_scope: None,
-        })
+        }
+    }
+
+    fn check_directory(&self) -> Result<(), String> {
+        units::artifact_path(self.directory)?;
+        if !self.directory.ends_with('/') {
+            return Err("retained artifact directory must end /".into());
+        }
+        Ok(())
     }
 
     pub fn include(
@@ -107,6 +111,7 @@ impl<'a> ArtifactCollection<'a> {
         imported: &Value,
         transport: &ArtifactTransport,
     ) -> Result<(), String> {
+        self.check_directory()?;
         if self.collection_scope.is_none() {
             self.collection_scope = Some(retention::read_scope(self.root)?);
         }
@@ -138,6 +143,7 @@ impl<'a> ArtifactCollection<'a> {
     }
     /// Stream into the declared upload root, retaining content identity and deduplicating original bytes.
     pub fn stage(&self, input: &Path) -> Result<Value, String> {
+        self.check_directory()?;
         let root = self.root;
         let _activity = retention::read_scope(root)?;
         let directory = self.directory;
@@ -212,7 +218,7 @@ impl<'a> ArtifactCollection<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 pub fn stage(root: &Path, input: &Path, directory: &str) -> Result<Value, String> {
-    ArtifactCollection::new(root, directory)?.stage(input)
+    ArtifactCollection::new(root, directory).stage(input)
 }
 /// Resolve nested originals using the enclosing report's explicitly retained storage-address map.
 /// This is a projection for reading, not a rewrite of the original report.
@@ -318,7 +324,7 @@ pub fn restage(
     transport: Option<&ArtifactTransport>,
     directory: &str,
 ) -> Result<Value, String> {
-    ArtifactCollection::new(root, directory)?.restage(artifacts, transport)
+    ArtifactCollection::new(root, directory).restage(artifacts, transport)
 }
 
 #[cfg(not(verus_keep_ghost))]

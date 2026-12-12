@@ -916,7 +916,7 @@ fn retain_artifacts(
         .as_str()
         .unwrap_or(".chrono-harness/state/retained/");
     let mut originals =
-        crate::retained_artifacts::ArtifactCollection::new(&req.candidate.root, directory)?;
+        crate::retained_artifacts::ArtifactCollection::new(&req.candidate.root, directory);
     let reports = || {
         judges.iter().flat_map(|row| {
             row["response"]["outputs"]["tests"]["completion"]["reports"]
