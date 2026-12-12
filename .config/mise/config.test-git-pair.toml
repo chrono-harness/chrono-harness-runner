@@ -1,0 +1,6 @@
+[tools."http:chrono-test-git-pair"]
+version = "0.1.8"
+strip_components = 0
+bin_path = "bin"
+[tools."http:chrono-test-git-pair".platforms]
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-test-git/releases/download/v0.1.8/chrono-test-git-pair-macos-aarch64.tar.gz", checksum = "sha256:ef4c5982455132e8890a0c5287c63536290dec9c21db018d1f15989df778955b" }

@@ -121,9 +121,9 @@ fn full_commit(pin: &[u8]) -> (valid: bool)
 
 // SHA-256 of the reviewed YAML and shell with each action's commit replaced by @COMMIT.
 fn matches_deployed_contract(digest: &String) -> (matches: bool)
-    ensures matches == (digest@ == "2ed70bbe563c1e4502d87ea7fea77650857fee33c7b5d1a6c9c86a3b0ed4d950"@),
+    ensures matches == (digest@ == "ee656018eb528b1246f7819954766e5693233d5d9bf79cf245ae6009df11734d"@),
 {
-    *digest == "2ed70bbe563c1e4502d87ea7fea77650857fee33c7b5d1a6c9c86a3b0ed4d950".to_string()
+    *digest == "ee656018eb528b1246f7819954766e5693233d5d9bf79cf245ae6009df11734d".to_string()
 }
 }
 
@@ -224,6 +224,8 @@ mod native {
     fn deployed_workflow_binds_event_revisions_check_order_and_receipts() {
         let workflow = deployed_workflow();
         for (before, after) in [
+            ("mise_env: test-git-pair", "mise_env: default"),
+            ("http:verus http:chrono-test-git-pair", "http:verus"),
             ("--github-job check", "--github-job release-build"),
             ("steps.released-runner.outputs.executable", "github.sha"),
             ("github.event.pull_request.head.sha", "github.sha"),

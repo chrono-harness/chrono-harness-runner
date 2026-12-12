@@ -380,6 +380,22 @@
       }
     },
     {
+      "path": ".config/mise/config.test-git-pair.toml",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".config/mise/conf.d/chrono-harness.toml",
       "owner": "runner",
       "surface": "product",

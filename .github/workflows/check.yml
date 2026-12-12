@@ -21,9 +21,6 @@ jobs:
       - uses: chrono-harness/chrono-harness-host-bootstrap@63501f83d800d87011ca97843e555c857c521696
         with:
           add-to-path: true
-      - uses: chrono-harness/chrono-harness-test-git@f4a666ee4841fec355ab22dde5311f838b7b563f
-        with:
-          add-to-path: true
       - uses: chrono-harness/chrono-harness-diagnostics@8ae158300cf76402585229d8d07f8c1b46bed1f0
         with:
           add-to-path: true
@@ -46,7 +43,8 @@ jobs:
         with:
           version: 2026.11.12
           cache: false
-          install_args: http:verus
+          mise_env: test-git-pair
+          install_args: http:verus http:chrono-test-git-pair
       - name: Check this change with the released and candidate harness
         shell: bash
         env:
