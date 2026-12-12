@@ -1685,9 +1685,19 @@ impl Inventory {
         let request: crate::Request =
             serde_json::from_value(report["request"].clone()).map_err(|e| e.to_string())?;
         let inputs = crate::scoped_report::archived_inputs(&report["publication"], slot, 0)?;
+        let inline = report["schema"] == "chrono-check-report/v1";
+        let accepted = if inline {
+            report.get("transport_failure").is_none()
+                && matches!(
+                    report["response"]["status"].as_str(),
+                    Some("passed" | "not-required")
+                )
+        } else {
+            report["schema"] == crate::scoped_report::SCHEMA
+        };
         if output.sha256.as_ref() != Some(&digest)
             || output.length != Some(raw.len() as u64)
-            || report["schema"] != crate::scoped_report::SCHEMA
+            || !accepted
             || report["retained_report"] != output.path
             || request.scope.is_some()
             || request.host_root != self.root
@@ -1711,17 +1721,21 @@ impl Inventory {
         match fs::symlink_metadata(&path) {
             Ok(_) => {
                 let signature = identity(&path)?;
+                let remaining = limit.saturating_sub(raw.len() as u64);
                 let (_, pointer) = crate::retained_artifacts::retention_command::bounded_json(
                     &self.root,
                     slot,
-                    65536.min(limit.saturating_sub(raw.len() as u64)),
+                    if inline { remaining } else { 65536.min(remaining) },
                 )?;
-                let reference: crate::units::ReportReference = decode(&pointer)?;
-                if reference.schema != crate::units::REPORT_REFERENCE
-                    || reference.original.path != output.path
-                    || reference.original.sha256 != digest
-                    || identity(&path)? != signature
-                {
+                let same_publication = if inline {
+                    pointer == raw
+                } else {
+                    let reference: crate::units::ReportReference = decode(&pointer)?;
+                    reference.schema == crate::units::REPORT_REFERENCE
+                        && reference.original.path == output.path
+                        && reference.original.sha256 == digest
+                };
+                if !same_publication || identity(&path)? != signature {
                     return Ok("different-generation");
                 }
                 crate::artifact_disposal::source_safe(&self.root, slot)?;

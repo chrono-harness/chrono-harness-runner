@@ -8645,7 +8645,16 @@ fn archived_check_requires_its_slot_and_every_sealed_input_before_release() {
 fn final_local_check_expires_only_after_its_last_consumer_and_reader() {
     if isolated_capability_test("final_local_check_expires_only_after_its_last_consumer_and_reader")
     {
-        for case in ["successful", "retry", "failed", "delivery", "recovery"] {
+        for case in [
+            "successful",
+            "retry",
+            "failed",
+            "delivery",
+            "recovery",
+            "inline",
+            "inline-failed",
+            "inline-delivery",
+        ] {
             check_slot_release(Some(case));
         }
     }
@@ -8680,22 +8689,32 @@ fn check_slot_release(local_case: Option<&str>) {
     inv.reference("shared-input", std::slice::from_ref(&child_id))
         .unwrap();
     let exit_code = u8::from(local_case == Some("failed"));
-    let delivery = (local_case == Some("delivery")).then_some("handoff");
+    let inline = local_case.is_some_and(|case| case.starts_with("inline"));
+    let delivery = matches!(local_case, Some("delivery" | "inline-delivery")).then_some("handoff");
     let recovery = (local_case == Some("recovery")).then_some("unfinished");
-    let raw = serde_json::to_vec(&json!({"schema":"chrono-check-report/v2","retained_report":report,
+    let mut original = json!({"schema":"chrono-check-report/v2","retained_report":report,
         "request":{"host_root":fs::canonicalize(root).unwrap(),"request_id":"checked",
         "protocol":"chrono-ci-judge/v2","config_path":".chrono-harness/ci/check.json","config_sha256":"a".repeat(64),
         "base":null,"candidate":"c".repeat(40),"initial":true},"publication":{"schema":"chrono-report-publication/v1",
         "slot":slot,"previous_sha256":null,"snapshot_failure":null,"originals":[member],
-        "native_delivery":delivery,"recovery_root":recovery,"exit_code":exit_code}})).unwrap();
+        "native_delivery":delivery,"recovery_root":recovery,"exit_code":exit_code}});
+    if inline {
+        original["schema"] = json!("chrono-check-report/v1");
+        original["response"] = json!({
+            "status": if local_case == Some("inline-failed") { "failed" } else { "passed" },
+            "results": "x".repeat(65536)
+        });
+    }
+    let raw = serde_json::to_vec(&original).unwrap();
     let digest = chrono_harness::sha256(&raw);
-    let pointer = serde_json::to_vec(
+    let reference = serde_json::to_vec(
         &json!({"schema":"chrono-check-reference/v1","original":{"path":report,"sha256":digest}}),
     )
     .unwrap();
+    let pointer: &[u8] = if inline { &raw } else { &reference };
     for base in [root, survivor.as_path()] {
         fs::write(base.join(&report), &raw).unwrap();
-        fs::write(base.join(slot), &pointer).unwrap();
+        fs::write(base.join(slot), pointer).unwrap();
     }
     let publication = inventory(root)
         .begin("check-original", &report, json!({}))
@@ -8751,7 +8770,10 @@ fn check_slot_release(local_case: Option<&str>) {
         assert!(root.join(slot).exists());
         assert_eq!(observe()["status"], "retained");
         inv.reference("pending-handoff", &[]).unwrap();
-        if matches!(local_case, Some("failed" | "delivery" | "recovery")) {
+        if matches!(
+            local_case,
+            Some("failed" | "delivery" | "recovery" | "inline-failed" | "inline-delivery")
+        ) {
             let status = observe();
             assert_ne!(status["status"], "released", "{local_case:?}: {status}");
             assert!(root.join(slot).is_file());
@@ -8781,7 +8803,14 @@ fn check_slot_release(local_case: Option<&str>) {
         let replaced = observe();
         assert_eq!(replaced["status"], "different-generation", "{replaced}");
         assert!(root.join(slot).exists());
-        fs::write(root.join(slot), &pointer).unwrap();
+        if inline {
+            fs::write(root.join(slot), &reference).unwrap();
+            assert_eq!(observe()["status"], "different-generation");
+            original["response"]["results"] = json!("y".repeat(65536));
+            fs::write(root.join(slot), serde_json::to_vec(&original).unwrap()).unwrap();
+            assert_eq!(observe()["status"], "different-generation");
+        }
+        fs::write(root.join(slot), pointer).unwrap();
         let released = observe();
         assert_eq!(released["status"], "released", "{released}");
         assert!(!root.join(slot).exists());
