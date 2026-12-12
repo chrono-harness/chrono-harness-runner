@@ -21,7 +21,7 @@ jobs:
       - uses: chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2
         with:
           add-to-path: true
-      - uses: chrono-harness/chrono-harness-test-git@6495eda35f54716677312bb216d23d3337afd615
+      - uses: chrono-harness/chrono-harness-test-git@fd8fd44bda879165376e93d6208e7cbaddd97ceb
         with:
           add-to-path: true
       - uses: chrono-harness/chrono-harness-diagnostics@d4e99ea00dc68209104bf9bebbcd4d59a396554a
