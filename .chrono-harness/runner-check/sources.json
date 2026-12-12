@@ -30,6 +30,8 @@
         "crates/runner/src/process_error.rs",
         "crates/runner/src/short_console.rs",
         "crates/runner/src/verified_git_binding.rs",
+        "crates/runner/src/input_file.rs",
+        "crates/runner/src/facts_inputs.rs",
         "crates/runner/src/verified_shallow_reads.rs",
         "crates/runner/src/verified_limits.rs",
         "crates/runner/src/verified_paths.rs",
@@ -152,6 +154,8 @@
       "manifest": "crates/proofs/expectations/Cargo.toml",
       "sources": [
         "crates/runner/src/verified_git_binding.rs",
+        "crates/runner/src/input_file.rs",
+        "crates/runner/src/facts_inputs.rs",
         "crates/runner/src/verified_paths.rs",
         "crates/runner/src/facts_configs.rs",
         "crates/runner/src/invocation_query.rs",
@@ -280,6 +284,8 @@
       "sources": [
         "crates/runner-tests/tests/verified_git_binding.rs",
         "crates/runner/src/verified_git_binding.rs",
+        "crates/runner/src/input_file.rs",
+        "crates/runner/src/facts_inputs.rs",
         "crates/runner/src/verified_paths.rs",
         "crates/runner/src/facts_configs.rs",
         "crates/runner/src/invocation_query.rs",
