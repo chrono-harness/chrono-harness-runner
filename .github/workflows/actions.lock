@@ -25,7 +25,7 @@ dependencies:
         repo_id: 245293917
     'chrono-harness/chrono-harness-host-release@component-actions/stable':
         ref: 'component-actions/stable'
-        commit: 'sha1-d9b8dafd88d838d21dab8b71cba8683db0098a8c'
+        commit: 'sha1-c603b7e13b1e68783812dbf737283adb542428b3'
         owner_id: 359866493
         repo_id: 1467658410
         uses:
