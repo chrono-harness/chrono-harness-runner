@@ -915,14 +915,35 @@ fn retain_artifacts(
     let directory = req.observations["preparation"]["request"]["native_artifacts"]["directory"]
         .as_str()
         .unwrap_or(".chrono-harness/state/retained/");
+    let mut originals =
+        crate::retained_artifacts::ArtifactCollection::new(&req.candidate.root, directory);
+    let reports = || {
+        judges.iter().flat_map(|row| {
+            row["response"]["outputs"]["tests"]["completion"]["reports"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+    };
+    if !failed && matches!(&req.scope, Some(crate::units::Scope::Collect { .. })) {
+        for report in reports() {
+            if let (Some(map), Some(transport)) = (
+                report.get("retained_artifacts"),
+                report.get("artifacts").filter(|v| !v.is_null()),
+            ) {
+                let transport =
+                    serde_json::from_value(transport.clone()).map_err(|e| e.to_string())?;
+                originals.include(map, &transport)?;
+            }
+        }
+    }
     let mut retain = |address: &str, path: Result<PathBuf, String>| -> Result<(), String> {
         if out.contains_key(address) {
             return Ok(());
         }
         let result = (|| {
             let path = path?;
-            let descriptor =
-                crate::retained_artifacts::stage(&req.candidate.root, &path, directory)?;
+            let descriptor = originals.stage(&path)?;
             out.insert(address.into(), descriptor);
             Ok(())
         })();
@@ -982,47 +1003,40 @@ fn retain_artifacts(
     }
     // Imported reports retain unchanged bytes plus their full external storage closure.
     drop(retain);
-    for row in judges {
-        for report in row["response"]["outputs"]["tests"]["completion"]["reports"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let Some(map) = report.get("retained_artifacts") else {
+    for report in reports() {
+        let Some(map) = report.get("retained_artifacts") else {
+            continue;
+        };
+        let nested = (|| {
+            let staged = originals.restage(map, None)?;
+            let resolved = crate::retained_artifacts::resolve_map(map, Some(&staged))?;
+            Ok::<_, String>((staged, resolved))
+        })();
+        let (staged, resolved) = match nested {
+            Ok(v) => v,
+            Err(error) if failed => {
+                unavailable.insert(
+                    format!(
+                        "nested:{}",
+                        report["retained_path"].as_str().unwrap_or("unknown")
+                    ),
+                    Value::String(error),
+                );
                 continue;
-            };
-            let nested = (|| {
-                let staged =
-                    crate::retained_artifacts::restage(&req.candidate.root, map, None, directory)?;
-                let resolved = crate::retained_artifacts::resolve_map(map, Some(&staged))?;
-                Ok::<_, String>((staged, resolved))
-            })();
-            let (staged, resolved) = match nested {
-                Ok(v) => v,
-                Err(error) if failed => {
-                    unavailable.insert(
-                        format!(
-                            "nested:{}",
-                            report["retained_path"].as_str().unwrap_or("unknown")
-                        ),
-                        Value::String(error),
-                    );
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            for (address, descriptor) in staged
-                .as_object()
-                .ok_or("nested stage map")?
-                .iter()
-                .chain(resolved.as_object().ok_or("nested closure map")?)
+            }
+            Err(error) => return Err(error),
+        };
+        for (address, descriptor) in staged
+            .as_object()
+            .ok_or("nested stage map")?
+            .iter()
+            .chain(resolved.as_object().ok_or("nested closure map")?)
+        {
+            if out
+                .insert(address.clone(), descriptor.clone())
+                .is_some_and(|v| v != *descriptor)
             {
-                if out
-                    .insert(address.clone(), descriptor.clone())
-                    .is_some_and(|v| v != *descriptor)
-                {
-                    return Err("nested artifact address conflict".into());
-                }
+                return Err("nested artifact address conflict".into());
             }
         }
     }
