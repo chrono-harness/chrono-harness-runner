@@ -235,6 +235,30 @@ pub fn read_original(
     }
     Ok(raw)
 }
+/// Validate the addressed Git observations before publishing their path.
+#[cfg(not(verus_keep_ghost))]
+pub fn git_facts_original(
+    root: &Path,
+    directory: Option<&str>,
+    evidence: &Value,
+) -> Result<Option<String>, String> {
+    let Some(value) = evidence.get("git_facts_original") else {
+        return Ok(None);
+    };
+    let directory = directory.ok_or("Git facts original requires a prepared directory")?;
+    if evidence.get("git_facts").is_some() {
+        return Err("judge returned both inline and addressed Git facts".into());
+    }
+    let original: Original = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+    if !crate::wire::is_digest(&original.sha256)
+        || original.path != format!("{directory}git-facts-{}.json", original.sha256)
+    {
+        return Err("Git facts original differs from the declared content address".into());
+    }
+    read_original(root, &original, None)?;
+    Ok(Some(original.path))
+}
+
 #[cfg(not(verus_keep_ghost))]
 fn read_binding_original(
     root: &Path,
