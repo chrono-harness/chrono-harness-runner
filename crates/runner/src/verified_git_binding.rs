@@ -11,6 +11,12 @@ pub extern crate chrono_identifiers as identifiers;
 use crate::verified_identifiers as identifiers;
 
 #[cfg(verus_keep_ghost)]
+#[path = "input_file.rs"]
+pub mod input_file;
+#[cfg(not(verus_keep_ghost))]
+pub use crate::input_file;
+
+#[cfg(verus_keep_ghost)]
 #[path = "facts_inputs.rs"]
 mod facts_inputs;
 #[cfg(not(verus_keep_ghost))]
