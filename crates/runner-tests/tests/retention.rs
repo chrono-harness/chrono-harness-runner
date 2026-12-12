@@ -10777,6 +10777,176 @@ fn final_report_dependencies_include_exact_nested_acquisition_members() {
 }
 
 #[test]
+fn collection_reuses_owned_originals_through_report_handoff_and_offline_read() {
+    if !isolated_capability_test(
+        "collection_reuses_owned_originals_through_report_handoff_and_offline_read",
+    ) {
+        return;
+    }
+    use chrono_harness::prepared::ArtifactTransport;
+    use retained_artifacts::{ArtifactCollection, identity, resolve_map};
+    let h = report_host();
+    let upload = ".chrono-harness/state/fixtures/";
+    let owner = tree(h.path(), "acquisition");
+    let member = format!("{owner}/result");
+    let bytes = b"one protected original";
+    fs::write(h.path().join(&member), bytes).unwrap();
+    let inventory = inventory(h.path());
+    let publication = inventory.begin("fixture", &owner, json!({})).unwrap();
+    let owner_id = publication.id().to_owned();
+    let transport = ArtifactTransport {
+        source_directory: ".chrono-harness/state/unit/".into(),
+        directory: format!("{owner}/"),
+    };
+    let address = format!("{}result", transport.source_directory);
+    let input = h.path().join("other-source");
+    fs::write(&input, bytes).unwrap();
+    let imported =
+        retained_artifacts::stage(h.path(), &input, ".chrono-harness/state/preparation/").unwrap();
+    let map = json!({&address:imported});
+    let mut pending = ArtifactCollection::new(h.path(), upload).unwrap();
+    pending.include(&map, &transport).unwrap();
+    assert_ne!(
+        pending.stage(&input).unwrap()["storage"],
+        member,
+        "live producer is not reusable"
+    );
+    drop(pending);
+    publication.complete_sealed(json!({"exit":0})).unwrap();
+    let mut collection = ArtifactCollection::new(h.path(), upload).unwrap();
+    collection.include(&map, &transport).unwrap();
+    let first = collection.stage(&input).unwrap();
+    assert_eq!(first["storage"], member);
+    let staged = collection.restage(&map, None).unwrap();
+    let resolved = resolve_map(&map, Some(&staged)).unwrap();
+    assert_eq!(resolved[&address], first);
+    let report = chrono_harness::prepared::retain_original(
+        h.path(),
+        ".chrono-harness/state/preparation/",
+        "collection",
+        &serde_json::to_vec(&resolved).unwrap(),
+    )
+    .unwrap();
+    let publisher = retained_artifacts::retention::reference_report(
+        h.path(),
+        "collection.json",
+        &report.path,
+        &[member.clone()],
+        None,
+    )
+    .unwrap();
+    retained_artifacts::retention::settle_report(h.path(), "collection.json", &report.path)
+        .unwrap();
+    drop(publisher);
+    drop(collection);
+    assert!(
+        ledger(h.path())["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["path"] == report.path)
+            .unwrap()["references"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(owner_id))
+    );
+    let offline = tempfile::tempdir().unwrap();
+    fs::create_dir_all(offline.path().join(owner)).unwrap();
+    fs::copy(h.path().join(&member), offline.path().join(&member)).unwrap();
+    assert_eq!(
+        identity(offline.path(), &resolved, &address, None).unwrap(),
+        (chrono_harness::sha256(bytes), bytes.len() as u64)
+    );
+    fs::write(offline.path().join(&member), b"changed").unwrap();
+    assert!(identity(offline.path(), &resolved, &address, None).is_err());
+}
+
+#[test]
+fn collection_rejects_mismatches_and_only_reuses_declared_upload_members() {
+    if !isolated_capability_test(
+        "collection_rejects_mismatches_and_only_reuses_declared_upload_members",
+    ) {
+        return;
+    }
+    use chrono_harness::prepared::ArtifactTransport;
+    use retained_artifacts::ArtifactCollection;
+    let h = report_host();
+    let upload = ".chrono-harness/state/fixtures/";
+    let owner = tree(h.path(), "download");
+    let source = ".chrono-harness/state/unit/";
+    let bytes = b"unit bytes";
+    let path = h.path().join(&owner).join("evidence");
+    fs::write(&path, bytes).unwrap();
+    std::os::unix::fs::symlink(&path, h.path().join(&owner).join("alias")).unwrap();
+    inventory(h.path())
+        .begin("fixture", &owner, json!({}))
+        .unwrap()
+        .complete_sealed(json!({"exit":0}))
+        .unwrap();
+    let transport = ArtifactTransport {
+        source_directory: source.into(),
+        directory: format!("{owner}/"),
+    };
+    let imported =
+        retained_artifacts::stage(h.path(), &path, ".chrono-harness/state/preparation/").unwrap();
+    let address = format!("{source}evidence");
+    let map = json!({&address:imported});
+    let mut elsewhere = ArtifactCollection::new(h.path(), ".chrono-harness/state/other/").unwrap();
+    elsewhere.include(&map, &transport).unwrap();
+    assert_eq!(
+        elsewhere.stage(&path).unwrap()["storage"],
+        format!(
+            ".chrono-harness/state/other/blobs/{}",
+            chrono_harness::sha256(bytes)
+        )
+    );
+    let mut collection = ArtifactCollection::new(h.path(), upload).unwrap();
+    for address in [
+        format!("{source}absent"),
+        format!("{source}alias"),
+        format!("{source}../evidence"),
+        ".chrono-harness/state/outside/result".into(),
+    ] {
+        assert!(
+            collection
+                .include(&json!({&address:imported}), &transport)
+                .is_err(),
+            "{address}"
+        );
+    }
+    for (key, value) in [
+        ("sha256", json!(chrono_harness::sha256(b"different"))),
+        ("length", json!(bytes.len() + 1)),
+    ] {
+        let mut invalid = map.clone();
+        invalid[&address][key] = value;
+        assert!(
+            collection
+                .include(&invalid, &transport)
+                .unwrap_err()
+                .contains("digest/length")
+        );
+    }
+    let unowned = tree(h.path(), "unowned");
+    fs::write(h.path().join(&unowned).join("evidence"), bytes).unwrap();
+    collection
+        .include(
+            &map,
+            &ArtifactTransport {
+                directory: format!("{unowned}/"),
+                ..transport
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        collection.stage(&path).unwrap()["storage"],
+        format!("{upload}blobs/{}", chrono_harness::sha256(bytes))
+    );
+    fs::remove_file(h.path().join(imported["storage"].as_str().unwrap())).unwrap();
+    assert!(collection.restage(&map, None).is_err());
+}
+
+#[test]
 fn sealed_tree_member_qualification_requires_exact_producer_identity_and_bytes() {
     if !isolated_capability_test(
         "sealed_tree_member_qualification_requires_exact_producer_identity_and_bytes",

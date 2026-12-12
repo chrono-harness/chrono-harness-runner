@@ -4703,6 +4703,66 @@ pub fn read_guard(root: &Path, path: &str) -> Result<Option<Lease>, String> {
     read_guard_for(root, path, None, &mut |_| {})
 }
 
+/// Only a finished producer tree can supply portable originals. A reader of
+/// the member takes the owning tree's capability before checking its bytes.
+#[cfg(not(verus_keep_ghost))]
+pub(super) fn completed_member_identity(
+    root: &Path,
+    path: &str,
+) -> Result<Option<(String, u64)>, String> {
+    let Some(inventory) = Inventory::adopted(root)? else {
+        return Ok(None);
+    };
+    let gate = inventory.member_gate(&[], &[path.into()])?;
+    let ledger = inventory.load(&gate)?;
+    let Some(tree) = ledger
+        .outputs
+        .iter()
+        .find(|output| output.tree && path.starts_with(&format!("{}/", output.path)))
+    else {
+        return Ok(None);
+    };
+    if tree.phase == "disposing" {
+        return Err("collected original disposal has started".into());
+    }
+    // Completion persists the producer's outcome before any remaining bounded
+    // manifest accounting. Interrupted publications still have phase publishing.
+    if !matches!(tree.phase.as_str(), "sealing" | "released") {
+        return Ok(None);
+    }
+    tree.admit(now()?)?;
+    let lease = Lease::acquire(
+        &inventory.directory.join(&tree.lease),
+        Some(&tree.lease_id),
+        false,
+        false,
+        None,
+    )?
+    .ok_or("collected original has an exclusive consumer")?;
+    inventory.stable(&gate)?;
+    drop(gate);
+    inventory.remember_input(&lease, &tree.id)?;
+    if identity(&no_symlink_parents(root, &tree.path)?)? != tree.identity {
+        return Err("collected tree identity changed".into());
+    }
+    let member = manifest::observe(root, path)?;
+    if member.directory {
+        return Err("collected original must be a regular file".into());
+    }
+    if tree.manifest.sealed {
+        let entry = tree
+            .manifest
+            .entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .ok_or("collected original missing from sealed tree")?;
+        Manifest::validate(entry, root)?;
+    }
+    let actual = crate::file_identity(&no_symlink_parents(root, path)?)?;
+    Manifest::validate(&member, root)?;
+    Ok(Some(actual))
+}
+
 /// An existing domain owner may finish transferring its already protected,
 /// sealed originals after a missed deadline. This never admits a new consumer
 /// or adds the old original to an invocation's report dependencies.
