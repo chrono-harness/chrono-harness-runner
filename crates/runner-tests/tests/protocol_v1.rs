@@ -64,6 +64,35 @@ fn full_runner_image_observes_the_process_symlink_independently_of_argv() {
     assert!(observe_runner_image(&mut entry, &launcher).is_err());
 }
 
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn git_facts_original_requires_the_declared_address_and_original_bytes() {
+    use chrono_harness::prepared::git_facts_original;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let directory = ".chrono-harness/state/preparation/";
+    fs::create_dir_all(root.join(directory)).unwrap();
+    let bytes = br#"{"processes":[]}"#;
+    let digest = sha256(bytes);
+    let path = format!("{directory}git-facts-{digest}.json");
+    let evidence = value!({"git_facts_original":{"path":path,"sha256":digest}});
+    let check = |evidence: &serde_json::Value| git_facts_original(&root, Some(directory), evidence);
+    assert_eq!(check(&value!({"git_facts":{}})).unwrap(), None);
+    assert!(check(&evidence).is_err());
+    fs::write(root.join(&path), bytes).unwrap();
+    assert_eq!(check(&evidence).unwrap().as_deref(), Some(path.as_str()));
+    assert!(git_facts_original(&root, None, &evidence).is_err());
+    let mut both = evidence.clone();
+    both["git_facts"] = value!({});
+    assert!(check(&both).is_err());
+    let mut elsewhere = evidence.clone();
+    elsewhere["git_facts_original"]["path"] = value!(format!("git-facts-{digest}.json"));
+    fs::write(root.join(format!("git-facts-{digest}.json")), bytes).unwrap();
+    assert!(check(&elsewhere).is_err());
+    fs::write(root.join(path), b"changed").unwrap();
+    assert!(check(&evidence).is_err());
+}
+
 // Isolated launch helpers reject allocator use between fork and exec, including
 // error paths. This observes real child execution, independent of its diagnostics.
 #[cfg(not(verus_keep_ghost))]

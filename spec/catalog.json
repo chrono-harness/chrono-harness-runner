@@ -165,7 +165,7 @@
         "树记录的首 TAB、metadata、路径、OID 与重复状态逐项核对；非法 UTF-8、重复路径、索引 stage 或记录缺失报告原始错误。",
         "检出库存保留树中的 gitlink 身份。仅在父索引匹配且固定 .gitmodules 声明该路径时，承认空的未初始化目录或在固定提交上的干净子模块。"
       ],
-      "details": "调用者可区分 incomplete Git inventory、non UTF-8 Git inventory、invalid Git tree metadata、invalid Git index metadata 与 duplicate Git tree path。候选 facts_config 的字节绑定固定 blob，后续失败仍保留 evidence.git_facts。",
+      "details": "调用者可区分 incomplete Git inventory、non UTF-8 Git inventory、invalid Git tree metadata、invalid Git index metadata 与 duplicate Git tree path。候选 facts_config 的字节绑定固定 blob，后续失败仍保留 Git 观察。准备式 CI 检查向判官提供原件目录及实际输出限额。应答可以内联 evidence.git_facts，也可单独返回 evidence.git_facts_original。Runner 校验原件位于声明目录、文件名及内容与 SHA-256 相符，并将原件列入各范围的发布报告。",
       "requires": []
     },
     {

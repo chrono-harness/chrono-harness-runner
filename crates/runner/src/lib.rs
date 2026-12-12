@@ -2452,7 +2452,7 @@ fn execute_check(
         )
         .as_bytes(),
     );
-    let req = Request {
+    let mut req = Request {
         observations: serde_json::json!({"entry":entry,"preparation":preparation}),
         scope,
         protocol: protocol.into(),
@@ -2474,6 +2474,11 @@ fn execute_check(
         })
         .transpose()
         .map_err(|e| e.to_string())?;
+    if let Some(directory) = retention.as_ref() {
+        req.observations["git_facts_directory"] = serde_json::json!(directory);
+        req.observations["git_facts_output_limit_bytes"] =
+            serde_json::json!(c.judge.output_limit_bytes);
+    }
     let report_path = prepare_publication(&root, &output_path)?;
     // Register all retained process originals before launching the judge.  A
     // lifecycle owner may terminate this runner as soon as the child starts;
@@ -2586,6 +2591,7 @@ fn execute_check(
     };
     let runner_executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let runner_identity = serde_json::json!({"path":runner_executable,"sha256":sha256(&fs::read(&runner_executable).map_err(|e|e.to_string())?),"version":env!("CARGO_PKG_VERSION")});
+    let mut git_facts_original = None;
     let mut report = match proc {
         Ok(p) => {
             // A collector verifies the producer's PATH selection offline. Record
@@ -2636,6 +2642,8 @@ fn execute_check(
             }
             match response.and_then(|r| {
                 validate_response_protocol(&r, &request_id, p.exit_code, protocol)?;
+                git_facts_original =
+                    prepared::git_facts_original(&root, retention.as_deref(), &r.evidence)?;
                 Ok(r)
             }) {
                 Ok(r) => {
@@ -2687,6 +2695,7 @@ fn execute_check(
         } else {
             Vec::new()
         };
+    collected_originals.extend(git_facts_original);
     if let Some(path) = report["response"]["evidence"]["operation_state"]["path"].as_str() {
         relative_path(path)?;
         collected_originals.push(path.to_owned());
