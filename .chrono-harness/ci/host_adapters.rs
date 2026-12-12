@@ -45,15 +45,15 @@ pub fn mise_manifest() -> (s: &'static str) {
     include_str!("../../.config/mise/conf.d/chrono-harness.toml")
 }
 
-/// The template renders these same rows into both mise platform tables.
+/// The launcher and request determine how this checkout installs its selected tools.
 pub fn deployed_tool_installer() -> (source: &'static str) {
-    include_str!("../install-tools.sh")
+    concat!(include_str!("../install-tools.sh"), "\0", include_str!("../installer/request.json"))
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "dc72e63072c61954a0391b65d7b4ba19f229827a429a43bb7feca174b2367ce3"@),
+    ensures accepted == (digest@ == "a51653a522984c53e766ad0315723d5077f201f87c5ff6962219561a9b320aef"@),
 {
-    *digest == "dc72e63072c61954a0391b65d7b4ba19f229827a429a43bb7feca174b2367ce3".to_string()
+    *digest == "a51653a522984c53e766ad0315723d5077f201f87c5ff6962219561a9b320aef".to_string()
 }
 
 /// Both deployed files are inputs to this proof compilation and its native test.
@@ -87,7 +87,7 @@ mod native {
             .collect::<String>();
         assert!(
             installer_digest_matches(&digest),
-            "install-tools.sh differs from the selected template"
+            "the launcher or its request differs from the selected host installation"
         );
     }
 
