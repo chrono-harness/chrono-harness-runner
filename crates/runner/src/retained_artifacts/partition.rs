@@ -1725,7 +1725,11 @@ impl Inventory {
                 let (_, pointer) = crate::retained_artifacts::retention_command::bounded_json(
                     &self.root,
                     slot,
-                    if inline { remaining } else { 65536.min(remaining) },
+                    if inline {
+                        remaining
+                    } else {
+                        65536.min(remaining)
+                    },
                 )?;
                 let same_publication = if inline {
                     pointer == raw
