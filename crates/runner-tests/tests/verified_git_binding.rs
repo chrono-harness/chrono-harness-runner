@@ -19,7 +19,65 @@ use chrono_harness::verified_identifiers::equal_text as text_matches;
 #[cfg(verus_keep_ghost)]
 use policy::identifiers::equal_text as text_matches;
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn input_file_observes_only_the_final_absence_and_rejects_the_first_link() {
+    use chrono_harness::input_file::observe_file;
+    use std::{fs, os::unix::fs::symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    assert_eq!(observe_file(&root.join("absent/file")), Ok(None));
+    let path = root.join("absent/../file");
+    assert_eq!(
+        observe_file(&path),
+        Err(format!(
+            "E_INPUT_PATH: non-normal input path: {}",
+            path.display()
+        ))
+    );
+    let link = root.join("alias");
+    symlink(&root, &link).unwrap();
+    assert_eq!(
+        observe_file(&link.join("../file")),
+        Err(format!("E_INPUT_PATH: symlink input: {}", link.display()))
+    );
+    let file = root.join("file");
+    fs::write(&file, b"abc").unwrap();
+    assert_eq!(
+        observe_file(&file),
+        Ok(Some((
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+            3
+        )))
+    );
+    let unreadable = file.join("child");
+    let error = fs::symlink_metadata(&unreadable).unwrap_err();
+    assert_eq!(
+        observe_file(&unreadable),
+        Err(format!("E_INPUT_PATH: {}: {error}", unreadable.display()))
+    );
+}
+
 verus! {
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn input_file_prefix_and_terminal_failures_are_distinct() {
+    use policy::input_file::{admit_prefix, needs_identity, PrefixError};
+    let missing = admit_prefix(Some(Err((true, 3u8))));
+    expect_true(matches!(missing, Ok(())));
+    let absent = needs_identity(Err((true, 3u8)));
+    expect_true(matches!(absent, Ok(false)));
+    let present = needs_identity::<u8>(Ok(()));
+    expect_true(matches!(present, Ok(true)));
+    let link = admit_prefix::<u8>(Some(Ok(true)));
+    expect_true(matches!(link, Err(PrefixError::Link)));
+    let invalid = admit_prefix::<u8>(None);
+    expect_true(matches!(invalid, Err(PrefixError::Invalid)));
+    let denied = admit_prefix(Some(Err((false, 29u8))));
+    expect_true(matches!(denied, Err(PrefixError::Io(29))));
+    let failed = needs_identity(Err((false, 31u8)));
+    expect_true(matches!(failed, Err(31)));
+}
 
 struct FileObserver {
     trace: Vec<(u8,Result<u8,u8>)>,
