@@ -39,6 +39,126 @@
       }
     },
     {
+      "path": ".chrono-harness/installer/chrono-distribution-linux-x86_64",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/installer/chrono-distribution-macos-aarch64",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/installer/request.json",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".chrono-harness/install-tools.sh",
       "owner": "runner",
       "surface": "product",
