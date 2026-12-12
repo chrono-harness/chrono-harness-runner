@@ -4,9 +4,9 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/issue-roadmap.yml':
-        - 'chrono-harness/chrono-harness-host-release@60cf65e4486e02c95835dfc3183f6e6ff406e07f'
         - 'actions/checkout@v7.0.1'
         - 'actions/github-script@v9.0.0'
+        - 'chrono-harness/chrono-harness-host-release@component-actions/stable'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
@@ -18,8 +18,15 @@ dependencies:
         commit: 'sha1-3a2844b7e9c422d3c10d287c895573f7108da1b3'
         owner_id: 44036562
         repo_id: 205262760
-    'chrono-harness/chrono-harness-host-release@60cf65e4486e02c95835dfc3183f6e6ff406e07f':
+    'carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad':
+        ref: 'v2.0.3'
+        commit: 'sha1-7021d227a45dcf2f828612344b03f6f09a4f7cad'
+        owner_id: 4189262
+        repo_id: 245293917
+    'chrono-harness/chrono-harness-host-release@component-actions/stable':
         ref: 'component-actions/stable'
-        commit: 'sha1-60cf65e4486e02c95835dfc3183f6e6ff406e07f'
+        commit: 'sha1-d9b8dafd88d838d21dab8b71cba8683db0098a8c'
         owner_id: 359866493
         repo_id: 1467658410
+        uses:
+            - 'carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad'
