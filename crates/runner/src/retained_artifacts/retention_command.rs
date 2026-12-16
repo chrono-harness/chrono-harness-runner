@@ -155,6 +155,22 @@ pub(super) fn bounded_json(
 }
 #[cfg(not(verus_keep_ghost))]
 fn execute(root: &Path, request: Request) -> Result<Value, String> {
+    // Coordinate with chrono-worktree before taking any per-host lock. Its
+    // retained-artifacts-v1 child uses the session protocol, not this command.
+    let _machine = if matches!(request, Request::Maintain { .. }) {
+        let directory = fs::File::open("/")
+            .map_err(|e| format!("cannot open the system maintenance lock: {e}"))?;
+        if crate::process_fds::inherits_directory(&directory)? {
+            // A managed parent may already own this lock and be joining us.
+            return Err("refusing nested system maintenance with an inherited root lock".into());
+        }
+        directory
+            .lock()
+            .map_err(|e| format!("cannot lock system maintenance: {e}"))?;
+        Some(directory)
+    } else {
+        None
+    };
     let inventory = Inventory::adopted(root)?.ok_or("host has not adopted output retention")?;
     match request {
         Request::RecoverReport { report } => crate::scoped_report::recover(root, &report),

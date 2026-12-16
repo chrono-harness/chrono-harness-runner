@@ -8397,6 +8397,36 @@ fn consumer_call(root: &Path, request: Value) -> chrono_harness::CliOutput {
         "consumer-request.json",
     ])
 }
+#[test]
+fn explicit_maintenance_waits_for_an_independent_system_owner() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let h = host(256, 16);
+    let other_project = fs::File::open("/").unwrap();
+    other_project.lock().unwrap();
+    let (entered, ready) = mpsc::channel();
+    let (done, result) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        entered.send(()).unwrap();
+        done.send(consumer_call(h.path(), json!({"operation":"maintain"})))
+            .unwrap();
+    });
+    ready.recv().unwrap();
+    let waited = matches!(
+        result.recv_timeout(Duration::from_millis(200)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    drop(other_project);
+    thread.join().unwrap();
+    assert!(
+        waited,
+        "maintenance ran while another project owned the lock"
+    );
+    let outcome = result.recv().unwrap();
+    assert_eq!(outcome.exit_code, 0, "{}", outcome.stderr);
+}
+
 #[cfg(not(verus_keep_ghost))]
 fn original_identity(root: &Path, id: &str, path: &str) -> Value {
     json!({"id":id,"path":path,"identity":chrono_harness::artifact_disposal::identity(&root.join(path)).unwrap()})

@@ -117,6 +117,21 @@ pub(crate) fn with_scoped_descriptors<T>(
     })
 }
 #[cfg(not(verus_keep_ghost))]
+pub(crate) fn inherits_directory(directory: &std::fs::File) -> Result<bool, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let expected = directory.metadata().map_err(|e| e.to_string())?;
+    for fd in inherited().map_err(|e| e.message)? {
+        let copy = std::fs::File::from(duplicate(fd).map_err(|e| e.message)?);
+        let actual = copy.metadata().map_err(|e| e.to_string())?;
+        if actual.dev() == expected.dev() && actual.ino() == expected.ino() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn inherited() -> Result<Vec<RawFd>, ProcessFailure> {
     let Some(value) = std::env::var_os(ENV) else {
         return Ok(vec![]);
