@@ -105,40 +105,6 @@ impl Binding {
                 return Err("native source requires its uniquely registered method".into());
             }
             if let Some(method) = selected {
-                if let Some(cross) = crate::cross_verus::Scheduled::parse(&method.argv)? {
-                    let receipt = original
-                        .as_ref()
-                        .ok_or("missing cross-crate operation original")?;
-                    let contract = method
-                        .output_contract
-                        .as_ref()
-                        .ok_or("missing cross-crate output contract")?;
-                    if receipt.operation != operation
-                        || receipt.argv.get(1..) != Some(method.argv.as_slice())
-                        || !receipt.argv.first().is_some_and(|path| {
-                            Path::new(path).is_absolute()
-                                && Path::new(path).ends_with("chrono-harness")
-                        })
-                        || !crate::route_evidence::successful_group(
-                            receipt.exit,
-                            receipt.failed,
-                            receipt.dependency.is_some(),
-                            receipt.artifact.is_some(),
-                        )
-                        || receipt.stdout.len() > method.output_limit_bytes
-                    {
-                        return Err("cross-crate proof operation does not match its registered runner and plan".into());
-                    }
-                    return crate::cross_verus::replay(
-                        input.root,
-                        input.commit,
-                        input.reader,
-                        &cross,
-                        Some(contract),
-                        Some((self.registry.as_ref().map_err(|e| e.clone())?, operation)),
-                        &receipt.stdout,
-                    );
-                }
                 if method
                     .argv
                     .first()

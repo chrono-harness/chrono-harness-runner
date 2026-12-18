@@ -111,23 +111,6 @@ struct Query {
 
 #[cfg(not(verus_keep_ghost))]
 fn validate(q: &Query, cwd: &Path, observation: &mut Value) -> Result<(), String> {
-    for invocation in &q.invocations {
-        if crate::cross_verus::Scheduled::parse(&invocation.argv)?.is_some() {
-            let mut scopes = q
-                .scopes
-                .iter()
-                .filter(|scope| scope.operation == invocation.operation);
-            if !scopes
-                .next()
-                .is_some_and(|scope| scope.tool == "chrono-harness")
-                || scopes.next().is_some()
-            {
-                return Err(
-                    "scheduled cross-crate method requires its unique chrono-harness tool".into(),
-                );
-            }
-        }
-    }
     let registry: sources::SourceRegistry =
         serde_json::from_value(q.candidate.filemap.clone()).map_err(|e| e.to_string())?;
     let previous: Result<Option<sources::SourceRegistry>, String> = q

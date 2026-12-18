@@ -1,8 +1,6 @@
 //! Source, output and installed-tool checks for Cargo evidence replay.
 #[path = "../../crates/runner/src/route_evidence.rs"]
 mod route_evidence;
-#[path = "../../crates/runner/src/cross_verus.rs"]
-mod cross_verus;
 #[path = "../../crates/runner/src/git_facts_output.rs"]
 mod git_facts_output;
 #[path = "../../crates/runner/src/installed_query.rs"]

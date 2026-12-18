@@ -1096,28 +1096,22 @@ fn declaration_batch_validates_later_files_and_keeps_the_first_path_and_cause() 
     expect_verifier_true(expected);
 }
 
-proof fn reference_path_expectations()
-    ensures
-        policy::sources::canonical_source_path(vstd::utf8::encode_utf8("r"@)),
-        !policy::sources::canonical_source_path(vstd::utf8::encode_utf8("./r"@)),
-{
-    reveal_strlit("r"); reveal_strlit("./r");
-    vstd::string::is_ascii_spec_bytes("r");
-    vstd::string::is_ascii_spec_bytes("./r");
-    assert(policy::sources::canonical_source_path(vstd::utf8::encode_utf8("r"@))) by {
-        reveal_with_fuel(policy::sources::path_scan, 7);
-        reveal_with_fuel(policy::sources::joined_components, 4);
-    }
-    assert(!policy::sources::canonical_source_path(vstd::utf8::encode_utf8("./r"@))) by {
-        reveal_with_fuel(policy::sources::path_scan, 7);
-        reveal_with_fuel(policy::sources::joined_components, 4);
-    }
-}
-
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn declaration_batch_preserves_every_reference_path_position() {
     use policy::sources::source_declarations;
-    proof { reference_path_expectations(); }
+    proof {
+        reveal_strlit("r"); reveal_strlit("./r");
+        vstd::string::is_ascii_spec_bytes("r");
+        vstd::string::is_ascii_spec_bytes("./r");
+        assert(policy::sources::canonical_source_path(vstd::utf8::encode_utf8("r"@))) by {
+            reveal_with_fuel(policy::sources::path_scan, 7);
+            reveal_with_fuel(policy::sources::joined_components, 4);
+        }
+        assert(!policy::sources::canonical_source_path(vstd::utf8::encode_utf8("./r"@))) by {
+            reveal_with_fuel(policy::sources::path_scan, 7);
+            reveal_with_fuel(policy::sources::joined_components, 4);
+        }
+    }
     let paths = vec!["r".to_string(), "./r".to_string(), "r".to_string()];
     let files = Vec::new();
     assert(paths@[0]@ == "r"@ && paths@[1]@ == "./r"@ && paths@[2]@ == "r"@);

@@ -84,15 +84,6 @@ pub(crate) fn git_inventory(
     args: &[&str],
     literal_inventory: bool,
 ) -> Result<Vec<u8>, String> {
-    git_read(root, args, literal_inventory, false)
-}
-#[cfg(not(verus_keep_ghost))]
-pub(crate) fn git_read(
-    root: &Path,
-    args: &[&str],
-    literal_inventory: bool,
-    local_only: bool,
-) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command
         .arg("--no-optional-locks")
@@ -103,18 +94,6 @@ pub(crate) fn git_read(
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE");
-    if local_only {
-        // A scheduled proof may read only explicitly supplied local Git objects.
-        // Disallow transport even on Git versions that lack GIT_NO_LAZY_FETCH.
-        command
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_ALLOW_PROTOCOL", "")
-            .env_remove("GIT_COMMON_DIR")
-            .env_remove("GIT_OBJECT_DIRECTORY")
-            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-            .env_remove("GIT_CONFIG_COUNT")
-            .env_remove("GIT_CONFIG_PARAMETERS");
-    }
     if literal_inventory {
         for key in LITERAL_PATHSPEC_CONTROLS {
             command.env(key, "0");

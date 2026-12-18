@@ -23,7 +23,6 @@
         "crates/runner/src/source_endpoints.rs",
         "crates/runner/src/source_coverage.rs",
         "crates/runner/src/native_source.rs",
-        "crates/runner/src/cross_verus.rs",
         "crates/runner/src/route_evidence.rs",
         "crates/runner/src/verified_cli.rs",
         "crates/runner/src/trace_source.rs",
