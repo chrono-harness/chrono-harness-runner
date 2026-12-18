@@ -1490,32 +1490,7 @@ pub fn has_cargo_root_argument(args: &Vec<String>, root: &str) -> (found: bool)
 }
 
 pub open spec fn proof_root_argument(args: Seq<String>, root: Seq<char>) -> bool {
-    if super::verifier_arguments(args) { args[8]@ == root }
-    else { cargo_root_argument(args, root) || cross_root_argument(args, root) }
-}
-
-pub open spec fn cross_root_argument(args: Seq<String>, root: Seq<char>) -> bool {
-    args.len() >= 5 && args[0]@ == "verus-cross-v1"@ && args[1]@ == "--scheduled"@
-        && exists|i: int| 4 <= i < args.len() && #[trigger] args[i]@ == root
-}
-
-pub fn has_cross_root_argument(args: &Vec<String>, root: &str) -> (found: bool)
-    ensures found == cross_root_argument(args@, root@),
-{
-    if args.len() < 5 || !super::equal_text(args[0].as_str(), "verus-cross-v1")
-        || !super::equal_text(args[1].as_str(), "--scheduled")
-    { return false; }
-    let mut i = 4;
-    while i < args.len()
-        invariant 4 <= i <= args.len(), args.len() >= 5,
-            args[0]@ == "verus-cross-v1"@, args[1]@ == "--scheduled"@,
-            forall|j: int| 4 <= j < i ==> #[trigger] args[j]@ != root@,
-        decreases args.len() - i,
-    {
-        if super::equal_text(args[i].as_str(), root) { return true; }
-        i += 1;
-    }
-    false
+    if super::verifier_arguments(args) { args[8]@ == root } else { cargo_root_argument(args, root) }
 }
 
 /// 使用已选中计划中的真实方法；登记存在不能代替本次选择。
@@ -1548,7 +1523,6 @@ fn planned_root(root: &SourceProofRoot, methods: &Vec<super::ProofInvocation>) -
         super::equal_text(method.argv[8].as_str(), root.path.as_str())
     } else {
         has_cargo_root_argument(method.argv, root.path.as_str())
-            || has_cross_root_argument(method.argv, root.path.as_str())
     }
 }
 

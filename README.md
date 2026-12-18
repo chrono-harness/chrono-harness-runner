@@ -73,12 +73,6 @@ CI 输入生产者可用 `validate-preparation-request` 核对当前检出的请
 | `runner_cli`、`runner_cli_tests` | CLI 选择、参数解码、判官请求和输出；发布失败会保留产生它的写入或 flush 阶段。诊断回执按代码、原生错误码及消息匹配队头，Rust 调用方优先取得实际写入错误。两个输出均失败时保留主次错误，短检查显示失败或阻塞的操作并给出原始报告路径 |
 | `runner_fixture_tests` | 原生测试的进程替身与输入预期，由测试框架使用 |
 
-`chrono-harness verus-cross-v1 MANIFEST` 为固定 Git 源提供独立的跨库验证入口。由接收方提供 JSON 清单，顶层填写 `compiler`、`compiler_sha256`、Verus `version`、Verus `commit` 和按依赖顺序排列的 `units`。每项填写 `name`、本地 Git `repository`、完整源码 `commit`、`root`、明确的 `sources` 和已在前面声明的 `imports`。末项是消费根。入口按清单从 Git 对象物化源码，以固定 Rust 2021 参数验证各整库。编译器报告及逐文件 dep-info 都需通过，后续库只导入本次亲自编译并校验的配对 VIR 与 rlib。stdout 每库写一份 JSON 原件，包含实际参数、退出、原始输出及成功配对摘要。产物由同一次调用私有持有，退出后释放。发布采用见 [#438](https://github.com/chrono-harness/chrono-harness-runner/issues/438)。
-
-宿主在同一生产单元登记工具 `chrono-harness` 和参数 `verus-cross-v1 --scheduled MANIFEST COMPILER_SHA256 ROOT ...`，同时登记 Verus 版本及提交输出合同。候选 Git 树须跟踪清单，FILEMAP 须将所有本地源码精确绑定到同一操作和各自的根。清单内用 `"compiler":"verus"`，候选内的库用 `"repository":"."` 与 `"commit":"candidate"`。其余库使用相对于宿主 Git 根目录的规范路径（例如 `dependencies/library`）及完整固定提交。宿主负责预备该路径下的本地 Git 工作树和所需对象。调度从宿主 Git 根执行，以该处 HEAD 确定候选。外库目录必须是实际 Git 工作树根，路径拒绝绝对路径、`..`、非规范拼写和符号链接，缺少固定对象即失败。调度读取固定 Git 对象，禁用 Git 对外传输。两份清单和计划摘要须从接收方控制的登记取得。
-
-调度操作把完整配对文件连同各库原始 JSONL 保存在二进制 stdout 归档中，格式为 `chrono-verus-cross-zlib-v1\n`、八字节大端原文长度和单个 zlib 数据流。宿主原有 stdout 字节上限仍适用，编码和解码另受 runner 现有 64 MiB 总长度上限约束。用 `chrono-harness verus-cross-replay-v1 CANDIDATE ARCHIVE SHA256 --scheduled MANIFEST COMPILER_SHA256 ROOT ...` 重放时，SHA256 取自独立保存的原进程回执。重放可从另一宿主 Git 工作树根读取指定候选提交，并按相同相对路径选取依赖的本地 Git 对象。重放先核对完整归档和准确解码长度，再复核原始报告、dep-info、配对文件和整条命令，无需编译器。宿主须按原始字节保留实际匹配的计划和 stdout。
-
 登记 Cargo 整根的操作在 `check.sh --cargo-verus-roots ROOT ...` 中列出根，并声明 Verus 版本与提交。该操作在 stdout 返回同一次串行 Cargo 调用的压缩原输出、构建回执和各根的编译器 dep-info。runner 用 FILEMAP 和固定候选 Git 源码核对这些原件。运行 `mise exec -- ./check.sh --native` 可查看所有根的原生报告。
 
 宿主检查的 Rust 源码位于 [runner-check](.chrono-harness/runner-check)。工作树随附 macOS arm64、Linux x86_64 和 Linux arm64 的可执行文件，直接调用和登记的 Bash 入口都可在首次检出时选择本机程序。Cargo 档案及逐根源文件按 [宿主登记](.chrono-harness/runner-check/sources.json) 的顺序检查。维护使用的两个旧格式程序由 host-bootstrap 发布。

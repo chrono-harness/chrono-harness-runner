@@ -242,10 +242,6 @@ enum Compiler {
     Canonical {
         argv: Vec<String>,
     },
-    CrossRoot {
-        argv: Vec<String>,
-        root: String,
-    },
     Check {
         contract: Option<verifier::OutputContract>,
         stdout: Vec<u8>,
@@ -687,9 +683,7 @@ pub fn serve(operation: &str, input: impl Read, output: impl Write) -> Result<()
                     limit,
                 } => {
                     let root = std::env::current_dir().map_err(|e| e.to_string())?;
-                    if cargo_roots(&argv).is_some()
-                        || crate::cross_verus::Scheduled::parse(&argv)?.is_some()
-                    {
+                    if cargo_roots(&argv).is_some() {
                         return serde_json::to_writer(
                             output,
                             &serde_json::json!({"dependency":null,"artifact":null}),
@@ -718,13 +712,6 @@ pub fn serve(operation: &str, input: impl Read, output: impl Write) -> Result<()
                     serde_json::to_writer(output, &verifier::canonical_verifier_arguments(&argv))
                         .map_err(|e| e.to_string())
                 }
-                Compiler::CrossRoot { argv, root } => {
-                    let matches = crate::cross_verus::Scheduled::parse(&argv)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|method| method.roots.contains(&root));
-                    serde_json::to_writer(output, &matches).map_err(|e| e.to_string())
-                }
                 Compiler::Check {
                     contract,
                     stdout,
@@ -735,33 +722,6 @@ pub fn serve(operation: &str, input: impl Read, output: impl Write) -> Result<()
                     limit,
                     artifact,
                 } => {
-                    if let Some(method) = crate::cross_verus::Scheduled::parse(&argv)? {
-                        if !successful_group(
-                            exit,
-                            process_failed,
-                            dependency.is_some(),
-                            artifact.is_some(),
-                        ) || stdout.len() > limit
-                        {
-                            return Err("cross-crate proof operation did not return a bounded successful group".into());
-                        }
-                        let expected = contract
-                            .as_ref()
-                            .ok_or("missing cross-crate output contract")?;
-                        let root = std::env::current_dir().map_err(|e| e.to_string())?;
-                        let reader = crate::facts::Reader::legacy();
-                        let candidate = crate::cross_verus::head(&root, &reader)?;
-                        crate::cross_verus::replay(
-                            &root,
-                            &candidate,
-                            &reader,
-                            &method,
-                            Some(expected),
-                            None,
-                            &stdout,
-                        )?;
-                        return serde_json::to_writer(output, &()).map_err(|e| e.to_string());
-                    }
                     if let Some(roots) = cargo_roots(&argv) {
                         if !successful_group(
                             exit,
