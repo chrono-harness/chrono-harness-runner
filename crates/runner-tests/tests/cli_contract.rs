@@ -3225,6 +3225,149 @@ fn cross_verus_rejects_forward_and_duplicate_dependencies_before_compiling() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn scheduled_cross_verus_uses_explicit_relative_git_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let tools = root.join("tools");
+    fs::create_dir(&tools).unwrap();
+    let git = tools.join("git");
+    native_executable::install(env!("CARGO_BIN_EXE_chrono-test-git-input"), &git).unwrap();
+    let verus = tools.join("verus");
+    native_executable::install(CHILD, &verus).unwrap();
+    let digest = chrono_harness::sha256(&fs::read(&verus).unwrap());
+    let paths = std::env::join_paths([&tools]).unwrap();
+    let host = root.join("host");
+    let dependency = host.join("deps/library");
+    fs::create_dir_all(&dependency).unwrap();
+    let command = |repository: &Path, args: &[&str]| {
+        let output = Command::new(&git)
+            .current_dir(repository)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let commit = |repository: &Path, files: &[&str]| {
+        command(
+            repository,
+            &["add", "--"]
+                .into_iter()
+                .chain(files.iter().copied())
+                .collect::<Vec<_>>(),
+        );
+        command(
+            repository,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "fixed",
+            ],
+        );
+        command(repository, &["rev-parse", "HEAD"])
+    };
+    for repository in [&host, &dependency] {
+        command(repository, &["init", "--quiet"]);
+        fs::write(repository.join("lib.rs"), "pub fn example() {}\n").unwrap();
+    }
+    let pin = commit(&dependency, &["lib.rs"]);
+    let manifest = |repository: &str| {
+        json!({
+            "compiler": "verus", "compiler_sha256": digest, "version": "test", "commit": pin,
+            "units": [
+                {"name":"producer", "repository":repository, "commit":pin, "root":"lib.rs", "sources":["lib.rs"], "imports":[]},
+                {"name":"consumer", "repository":".", "commit":"candidate", "root":"lib.rs", "sources":["lib.rs"], "imports":["producer"]}
+            ]
+        })
+    };
+    let run = |cwd: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+            .current_dir(cwd)
+            .env("PATH", &paths)
+            .args([
+                "verus-cross-v1",
+                "--scheduled",
+                "proof.json",
+                &digest,
+                "lib.rs",
+            ])
+            .output()
+            .unwrap()
+    };
+    fs::write(
+        host.join("proof.json"),
+        manifest("deps/library").to_string(),
+    )
+    .unwrap();
+    commit(&host, &["lib.rs", "proof.json"]);
+    fs::write(host.join("proof.json"), "uncommitted manifest").unwrap();
+    // The compiler mock deliberately has no valid Verus report. Reaching its
+    // original establishes that the manifest selected the fixed producer.
+    let accepted = run(&host);
+    assert_eq!(
+        accepted.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    let original: Value = serde_json::from_slice(&accepted.stdout).unwrap();
+    assert_eq!(original["revision"], pin);
+    assert_eq!(original["crate_name"], "producer");
+    assert_eq!(original["error"], "missing original Verus report");
+
+    // A nested ordinary directory may otherwise resolve Git against the host.
+    fs::create_dir(host.join("plain")).unwrap();
+    std::os::unix::fs::symlink(&dependency, host.join("alias")).unwrap();
+    for (path, diagnostic) in [
+        ("deps//library", "canonical host-relative path"),
+        ("deps/./library", "canonical host-relative path"),
+        ("deps/library/", "canonical host-relative path"),
+        ("../library", "canonical host-relative path"),
+        ("deps/library/..", "canonical host-relative path"),
+        (".", "canonical host-relative path"),
+        (dependency.to_str().unwrap(), "canonical host-relative path"),
+        ("plain", "explicit Git checkout root"),
+        ("alias", "symlink path is not allowed"),
+    ] {
+        fs::write(host.join("proof.json"), manifest(path).to_string()).unwrap();
+        commit(&host, &["proof.json"]);
+        let rejected = run(&host);
+        assert_eq!(
+            rejected.status.code(),
+            Some(2),
+            "{path}: {}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+        assert!(rejected.stdout.is_empty(), "{path}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(diagnostic),
+            "{path}: {}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+    }
+    fs::write(
+        host.join("proof.json"),
+        manifest("deps/library").to_string(),
+    )
+    .unwrap();
+    commit(&host, &["proof.json"]);
+    let rejected = run(&host.join("plain"));
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("explicit Git checkout root"));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn cross_crate_root_query_requires_the_scheduled_shape_and_exact_root() {
     use std::io::Write;
     use std::process::Stdio;

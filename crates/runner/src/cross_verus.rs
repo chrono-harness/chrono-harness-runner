@@ -120,7 +120,7 @@ mod runtime {
     #[serde(deny_unknown_fields)]
     struct Unit {
         name: String,
-        repository: PathBuf,
+        repository: String,
         commit: String,
         root: String,
         sources: Vec<String>,
@@ -366,19 +366,43 @@ mod runtime {
         unit: &Unit,
         directory: Option<&Path>,
         candidate_reader: &facts::Reader,
+        scheduled: bool,
     ) -> Result<(String, BTreeMap<String, Identity>), String> {
-        if unit.repository == Path::new(".") {
+        if unit.repository == "." {
             stage(unit, root, directory, candidate_reader)
         } else {
             // The host reader is bound to its candidate checkout. An external
             // pin is resolved in its own explicitly selected object database.
-            stage(
-                unit,
-                &root.join(&unit.repository),
-                directory,
-                &facts::Reader::legacy(),
-            )
+            let repository = if scheduled {
+                no_symlink_parents(root, &unit.repository)?
+            } else {
+                root.join(&unit.repository)
+            };
+            let reader = if scheduled {
+                facts::Reader::local()
+            } else {
+                facts::Reader::legacy()
+            };
+            if scheduled {
+                check_checkout_root(&repository, &reader)?;
+            }
+            stage(unit, &repository, directory, &reader)
         }
+    }
+
+    fn check_checkout_root(root: &Path, reader: &facts::Reader) -> Result<(), String> {
+        let canonical = root.canonicalize().map_err(|e| e.to_string())?;
+        if !fs::symlink_metadata(root.join(".git"))
+            .is_ok_and(|metadata| metadata.is_file() || metadata.is_dir())
+        {
+            return Err("scheduled proof requires an explicit Git checkout root".into());
+        }
+        let top = reader.git(root, &["rev-parse", "--show-toplevel"])?;
+        let top = std::str::from_utf8(&top).map_err(|e| e.to_string())?;
+        if top.strip_suffix('\n').map(Path::new) != Some(canonical.as_path()) {
+            return Err("scheduled proof requires an explicit Git checkout root".into());
+        }
+        Ok(())
     }
 
     fn check_dependency(
@@ -468,12 +492,12 @@ mod runtime {
             }
             let mut roots = Vec::new();
             for unit in &mut request.units {
-                if unit.commit == "candidate" && unit.repository == Path::new(".") {
+                if unit.commit == "candidate" && unit.repository == "." {
                     unit.commit = candidate.to_owned();
                     roots.push(&unit.root);
-                } else if !unit.repository.is_absolute() {
+                } else if !source_path(&unit.repository) {
                     return Err(
-                        "external proof repository must be an explicit absolute path".into(),
+                        "external proof repository must be a canonical host-relative path".into(),
                     );
                 }
             }
@@ -571,7 +595,8 @@ mod runtime {
         method: Scheduled<'_>,
         output: impl Write,
     ) -> Result<u8, String> {
-        let reader = facts::Reader::legacy();
+        let reader = facts::Reader::local();
+        check_checkout_root(root, &reader)?;
         let candidate = head(root, &reader)?;
         let raw = method.manifest_at(root, &candidate, &reader)?;
         let request = request(&raw, Some((&method, &candidate)))?;
@@ -604,7 +629,7 @@ mod runtime {
             let source = scratch.path().join(format!("source-{index}"));
             let artifacts = scratch.path().join(format!("artifacts-{index}"));
             fs::create_dir(&artifacts).map_err(|e| e.to_string())?;
-            let (tree, inputs) = fixed_sources(root, unit, Some(&source), reader)?;
+            let (tree, inputs) = fixed_sources(root, unit, Some(&source), reader, archive)?;
             let (library, _) = output_paths(scratch.path(), index, &unit.name);
             let destination = library.to_str().ok_or("non-UTF-8 library path")?;
             let reachable = reachable_producers(&dependencies, index);
@@ -710,7 +735,7 @@ mod runtime {
         replay(
             root,
             candidate,
-            &facts::Reader::legacy(),
+            &facts::Reader::local(),
             &method,
             None,
             None,
@@ -729,6 +754,7 @@ mod runtime {
         registration: Option<(&chrono_verifier::sources::SourceRegistry, &str)>,
         archive: &[u8],
     ) -> Result<(), String> {
+        check_checkout_root(root, reader)?;
         let raw = method.manifest_at(root, candidate, reader)?;
         let manifest_sha256 = sha256(&raw);
         let request = request(&raw, Some((method, candidate)))?;
@@ -787,7 +813,7 @@ mod runtime {
             if !accepts_report(&report, &contract) {
                 return Err("Verus version, revision or whole-crate result rejected".into());
             }
-            let (tree, inputs) = fixed_sources(root, unit, None, reader)?;
+            let (tree, inputs) = fixed_sources(root, unit, None, reader, true)?;
             if tree != original.tree {
                 return Err("original compiler tree differs from the fixed sources".into());
             }
@@ -824,7 +850,7 @@ mod runtime {
         let by_root: BTreeMap<_, _> = request
             .units
             .iter()
-            .filter(|unit| unit.repository == Path::new(".") && unit.commit == candidate)
+            .filter(|unit| unit.repository == "." && unit.commit == candidate)
             .map(|unit| {
                 (
                     unit.root.as_str(),

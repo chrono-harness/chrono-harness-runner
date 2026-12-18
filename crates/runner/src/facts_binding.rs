@@ -103,6 +103,7 @@ pub const OBSERVATION_SCHEMA: &str = "chrono-git-facts/v2";
 #[cfg(not(verus_keep_ghost))]
 pub struct Reader {
     bound: Option<Bound>,
+    local_only: bool,
     processes: RefCell<Vec<ProcessResult>>,
     request_sources: RequestGitSources,
     pub(crate) verify_registry_batches: bool,
@@ -521,12 +522,19 @@ impl Reader {
     pub fn legacy() -> Self {
         Self {
             bound: None,
+            local_only: false,
             processes: RefCell::new(vec![]),
             request_sources: RequestGitSources::default(),
             verify_registry_batches: false,
             blobs: RefCell::new(BTreeMap::new()),
             trees: RefCell::new(BTreeMap::new()),
             verified_oids: RefCell::new(BTreeSet::new()),
+        }
+    }
+    pub(crate) fn local() -> Self {
+        Self {
+            local_only: true,
+            ..Self::legacy()
         }
     }
     pub fn for_config(root: &Path, config: &str) -> Result<Self, String> {
@@ -709,6 +717,7 @@ impl Reader {
                     guard,
                     selection,
                 }),
+                local_only: false,
                 processes: RefCell::new(vec![]),
                 request_sources: RequestGitSources::default(),
                 verify_registry_batches: false,
@@ -1201,13 +1210,13 @@ impl Reader {
     }
     pub fn git(&self, root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         if self.bound.is_none() {
-            return facts::git(root, args);
+            return facts::git_read(root, args, false, self.local_only);
         }
         self.git_input(root, args, &[], false)
     }
     pub(crate) fn literal_inventory(&self, root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         if self.bound.is_none() {
-            return facts::git_inventory(root, args, true);
+            return facts::git_read(root, args, true, self.local_only);
         }
         self.git_input(root, args, &[], true)
     }
