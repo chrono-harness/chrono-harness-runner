@@ -31,7 +31,7 @@ pub fn prior_producer(names: &[String], name: &str, end: usize) -> (result: Opti
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub(crate) use runtime::run;
+pub(crate) use runtime::{Scheduled, head, replay, replay_file, run, run_scheduled};
 
 #[cfg(not(verus_keep_ghost))]
 mod runtime {
@@ -56,6 +56,55 @@ mod runtime {
 
     const REQUEST_LIMIT: u64 = 1 << 20;
     const DIAGNOSTIC_LIMIT: usize = 1 << 20;
+    const ARTIFACT_LIMIT: usize = 32 << 20;
+
+    pub(crate) struct Scheduled<'a> {
+        pub(crate) manifest: &'a str,
+        pub(crate) compiler: &'a str,
+        pub(crate) roots: &'a [String],
+    }
+
+    impl<'a> Scheduled<'a> {
+        pub(crate) fn parse(argv: &'a [String]) -> Result<Option<Self>, String> {
+            if argv.first().is_none_or(|a| a != "verus-cross-v1") {
+                return Ok(None);
+            }
+            match argv {
+                [_, mode, manifest, compiler, roots @ ..]
+                    if mode == "--scheduled"
+                        && source_path(manifest)
+                        && crate::verified_identifiers::valid_digest_text(compiler)
+                        && !roots.is_empty()
+                        && roots.len() <= 16
+                        && roots.iter().all(|r| source_path(r) && r.ends_with(".rs"))
+                        && roots.iter().collect::<BTreeSet<_>>().len() == roots.len() =>
+                {
+                    Ok(Some(Self {
+                        manifest,
+                        compiler,
+                        roots,
+                    }))
+                }
+                _ => Err("invalid scheduled cross-crate method".into()),
+            }
+        }
+
+        pub(crate) fn manifest_at(
+            &self,
+            root: &Path,
+            candidate: &str,
+            reader: &facts::Reader,
+        ) -> Result<Vec<u8>, String> {
+            let tree = reader.tree(root, candidate)?;
+            if !tree
+                .get(self.manifest)
+                .is_some_and(|entry| matches!(entry.mode.as_str(), "100644" | "100755"))
+            {
+                return Err("scheduled manifest is not a fixed regular Git file".into());
+            }
+            reader.blob(root, candidate, self.manifest)
+        }
+    }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -78,29 +127,69 @@ mod runtime {
         imports: Vec<String>,
     }
 
-    #[derive(Serialize)]
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
     struct Identity {
         sha256: String,
         length: u64,
     }
 
-    #[derive(Serialize)]
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
     struct Artifact {
         path: PathBuf,
         identity: Identity,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compressed: Option<String>,
     }
 
     impl Artifact {
-        fn observe(directory: &Path, name: &str) -> Result<Self, String> {
+        fn observe(directory: &Path, name: &str, archive: bool) -> Result<Self, String> {
             let path = no_symlink_parents(directory, name)?;
             let (sha256, length) = file_identity(&path)?;
             if length == 0 {
                 return Err(format!("empty compiler artifact: {name}"));
             }
+            let compressed = if archive {
+                let bytes = bounded(
+                    File::open(&path).map_err(|e| e.to_string())?,
+                    ARTIFACT_LIMIT,
+                )?;
+                if length != bytes.len() as u64 || crate::sha256(&bytes) != sha256 {
+                    return Err("compiler artifact changed while archiving".into());
+                }
+                let packed = miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 6);
+                Some(crate::checkout::object_id_text(&packed))
+            } else {
+                None
+            };
             Ok(Self {
                 path,
                 identity: Identity { sha256, length },
+                compressed,
             })
+        }
+
+        fn replay(&self, path: &Path) -> Result<(), String> {
+            if self.path != path {
+                return Err("compiler artifact path differs from paired output".into());
+            }
+            let raw = self
+                .compressed
+                .as_ref()
+                .ok_or("missing paired artifact bytes")?;
+            let compressed = crate::full::decode_hex(raw)?;
+            let length = usize::try_from(self.identity.length)
+                .ok()
+                .filter(|n| (1..=ARTIFACT_LIMIT).contains(n))
+                .ok_or("invalid paired artifact size")?;
+            let decoded =
+                miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&compressed, length)
+                    .map_err(|_| "invalid compressed paired artifact")?;
+            if decoded.len() != length || sha256(&decoded) != self.identity.sha256 {
+                return Err(format!("paired artifact bytes differ: {}", path.display()));
+            }
+            Ok(())
         }
 
         fn check(&self) -> Result<(), String> {
@@ -122,29 +211,43 @@ mod runtime {
         }
     }
 
-    #[derive(Serialize)]
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
     struct CrateOutput {
         library: Artifact,
         vir: Artifact,
     }
 
-    #[derive(Serialize)]
-    struct Original<'a> {
-        manifest_sha256: &'a str,
-        crate_name: &'a str,
-        revision: &'a str,
-        tree: &'a str,
-        root: &'a str,
-        argv: &'a [String],
-        cwd: &'a Path,
-        compiler_sha256: &'a str,
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Original {
+        manifest_sha256: String,
+        crate_name: String,
+        revision: String,
+        tree: String,
+        root: String,
+        argv: Vec<String>,
+        cwd: PathBuf,
+        compiler_sha256: String,
         exit: i32,
         signal: Option<i32>,
-        stdout: &'a [u8],
-        stderr: &'a [u8],
-        dependency: Option<&'a [u8]>,
-        output: Option<&'a CrateOutput>,
-        error: Option<&'a str>,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        dependency: Option<Vec<u8>>,
+        output: Option<CrateOutput>,
+        error: Option<String>,
+    }
+
+    fn bounded(input: impl Read, limit: usize) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        input
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > limit {
+            return Err("cross-crate input exceeds its byte limit".into());
+        }
+        Ok(bytes)
     }
 
     fn crate_name(name: &str) -> bool {
@@ -223,9 +326,9 @@ mod runtime {
     fn stage(
         unit: &Unit,
         repository: &Path,
-        directory: &Path,
+        directory: Option<&Path>,
+        reader: &facts::Reader,
     ) -> Result<(String, BTreeMap<String, Identity>), String> {
-        let reader = facts::Reader::legacy();
         let tree = reader.verify_oid(repository, &unit.commit)?;
         let entries = reader.tree(repository, &unit.commit)?;
         for path in &unit.sources {
@@ -242,9 +345,11 @@ mod runtime {
         }
         let mut sources = BTreeMap::new();
         for (path, bytes) in unit.sources.iter().zip(inputs) {
-            let file = directory.join(path);
-            fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-            fs::write(file, &bytes).map_err(|e| e.to_string())?;
+            if let Some(directory) = directory {
+                let file = directory.join(path);
+                fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+                fs::write(file, &bytes).map_err(|e| e.to_string())?;
+            }
             sources.insert(
                 path.clone(),
                 Identity {
@@ -254,6 +359,26 @@ mod runtime {
             );
         }
         Ok((tree, sources))
+    }
+
+    fn fixed_sources(
+        root: &Path,
+        unit: &Unit,
+        directory: Option<&Path>,
+        candidate_reader: &facts::Reader,
+    ) -> Result<(String, BTreeMap<String, Identity>), String> {
+        if unit.repository == Path::new(".") {
+            stage(unit, root, directory, candidate_reader)
+        } else {
+            // The host reader is bound to its candidate checkout. An external
+            // pin is resolved in its own explicitly selected object database.
+            stage(
+                unit,
+                &root.join(&unit.repository),
+                directory,
+                &facts::Reader::legacy(),
+            )
+        }
     }
 
     fn check_dependency(
@@ -315,108 +440,196 @@ mod runtime {
         Ok(())
     }
 
-    pub(crate) fn run(root: &Path, manifest: &Path, mut output: impl Write) -> Result<u8, String> {
-        let mut raw = Vec::new();
-        File::open(manifest)
-            .and_then(|file| file.take(REQUEST_LIMIT + 1).read_to_end(&mut raw))
-            .map_err(|e| e.to_string())?;
-        if raw.len() as u64 > REQUEST_LIMIT {
+    pub(crate) fn head(root: &Path, reader: &facts::Reader) -> Result<String, String> {
+        let result = reader.git(root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let oid = std::str::from_utf8(&result)
+            .map_err(|e| e.to_string())?
+            .trim();
+        facts::full_oid(oid)?;
+        Ok(oid.to_owned())
+    }
+
+    fn request(raw: &[u8], fixed: Option<(&Scheduled<'_>, &str)>) -> Result<Request, String> {
+        if raw.len() > REQUEST_LIMIT as usize {
             return Err("oversized cross-crate proof request".into());
         }
-        let manifest_sha256 = sha256(&raw);
-        let request: Request = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-        let dependencies = plan(&request)?;
+        let mut request: Request = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+        if let Some((method, candidate)) = fixed {
+            facts::full_oid(candidate)?;
+            if request.compiler != "verus" || request.compiler_sha256 != method.compiler {
+                return Err("cross-crate compiler differs from the scheduled method".into());
+            }
+            if !request
+                .units
+                .last()
+                .is_some_and(|unit| unit.commit == "candidate")
+            {
+                return Err("the final proof root must use the scheduled candidate".into());
+            }
+            let mut roots = Vec::new();
+            for unit in &mut request.units {
+                if unit.commit == "candidate" && unit.repository == Path::new(".") {
+                    unit.commit = candidate.to_owned();
+                    roots.push(&unit.root);
+                } else if !unit.repository.is_absolute() {
+                    return Err(
+                        "external proof repository must be an explicit absolute path".into(),
+                    );
+                }
+            }
+            if !roots.into_iter().eq(method.roots) {
+                return Err("manifest roots differ from scheduled candidate roots".into());
+            }
+        }
+        Ok(request)
+    }
+
+    fn output_paths(scratch: &Path, index: usize, name: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch.join(format!("artifacts-{index}"));
+        (
+            dir.join(format!("lib{name}.rlib")),
+            dir.join(format!("{name}.vir")),
+        )
+    }
+
+    fn arguments(
+        request: &Request,
+        plan: &[Vec<usize>],
+        scratch: &Path,
+        index: usize,
+    ) -> Result<Vec<String>, String> {
+        let unit = &request.units[index];
+        let (library, vir) = output_paths(scratch, index, &unit.name);
+        let destination = library.to_str().ok_or("non-UTF-8 library path")?;
+        let mut args = vec![
+            "--crate-type=lib".into(),
+            "--no-cheating".into(),
+            "--no-external-by-default".into(),
+            "--num-threads".into(),
+            "2".into(),
+            "--output-json".into(),
+            "--compile".into(),
+            String::from_utf8(chrono_verifier::compiler_outputs(destination))
+                .map_err(|e| e.to_string())?,
+            unit.root.clone(),
+            "-o".into(),
+            destination.into(),
+            "-Zchecksum-hash-algorithm=sha256".into(),
+            "--edition=2021".into(),
+            "--crate-name".into(),
+            unit.name.clone(),
+            "--export".into(),
+            vir.to_str().ok_or("non-UTF-8 VIR path")?.into(),
+        ];
+        let direct = &plan[index];
+        for producer in reachable_producers(plan, index) {
+            if !direct.contains(&producer) {
+                let directory = scratch.join(format!("artifacts-{producer}"));
+                args.extend(["-L".into(), format!("dependency={}", directory.display())]);
+            }
+        }
+        for producer in direct {
+            let name = &request.units[*producer].name;
+            let (library, vir) = output_paths(scratch, *producer, name);
+            args.extend([
+                "--import".into(),
+                format!("{name}={}", vir.display()),
+                "--extern".into(),
+                format!("{name}={}", library.display()),
+            ]);
+        }
+        Ok(args)
+    }
+
+    fn contract(request: &Request) -> Result<OutputContract, String> {
+        let expected = OutputContract {
+            version: request.version.clone(),
+            commit: request.commit.clone(),
+        };
+        chrono_verifier::validate_contract(&Some(expected.clone()))?;
+        Ok(expected)
+    }
+
+    pub(crate) fn run(root: &Path, manifest: &Path, output: impl Write) -> Result<u8, String> {
+        let raw = bounded(
+            File::open(manifest).map_err(|e| e.to_string())?,
+            REQUEST_LIMIT as usize,
+        )?;
+        let request = request(&raw, None)?;
+        execute(
+            root,
+            &raw,
+            &request,
+            false,
+            &facts::Reader::legacy(),
+            output,
+        )
+    }
+
+    pub(crate) fn run_scheduled(
+        root: &Path,
+        method: Scheduled<'_>,
+        output: impl Write,
+    ) -> Result<u8, String> {
+        let reader = facts::Reader::legacy();
+        let candidate = head(root, &reader)?;
+        let raw = method.manifest_at(root, &candidate, &reader)?;
+        let request = request(&raw, Some((&method, &candidate)))?;
+        execute(root, &raw, &request, true, &reader, output)
+    }
+
+    fn execute(
+        root: &Path,
+        raw: &[u8],
+        request: &Request,
+        archive: bool,
+        reader: &facts::Reader,
+        mut output: impl Write,
+    ) -> Result<u8, String> {
+        let dependencies = plan(request)?;
         let compiler = crate::resolve_program(root, &request.compiler, None)?;
         let compiler_name = compiler.to_str().ok_or("non-UTF-8 compiler path")?;
         if file_identity(&compiler)?.0 != request.compiler_sha256 {
             return Err("configured Verus compiler digest differs".into());
         }
-        let contract = OutputContract {
-            version: request.version,
-            commit: request.commit,
-        };
-        chrono_verifier::validate_contract(&Some(contract.clone()))?;
+        let contract = contract(request)?;
         let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
         let mut finished: Vec<CrateOutput> = Vec::new();
+        let manifest_sha256 = sha256(raw);
+        let env: BTreeMap<String, String> = ["HOME", "PATH", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"]
+            .into_iter()
+            .filter_map(|key| std::env::var(key).ok().map(|value| (key.into(), value)))
+            .collect();
         for (index, unit) in request.units.iter().enumerate() {
             let source = scratch.path().join(format!("source-{index}"));
             let artifacts = scratch.path().join(format!("artifacts-{index}"));
             fs::create_dir(&artifacts).map_err(|e| e.to_string())?;
-            let (tree, inputs) = stage(unit, &root.join(&unit.repository), &source)?;
-            let library = format!("lib{}.rlib", unit.name);
-            let vir = format!("{}.vir", unit.name);
-            let destination = artifacts.join(&library);
-            let destination = destination.to_str().ok_or("non-UTF-8 library path")?;
-            let mut args = vec![
-                "--crate-type=lib".into(),
-                "--no-cheating".into(),
-                "--no-external-by-default".into(),
-                "--num-threads".into(),
-                "2".into(),
-                "--output-json".into(),
-                "--compile".into(),
-                String::from_utf8(chrono_verifier::compiler_outputs(destination))
-                    .map_err(|e| e.to_string())?,
-                unit.root.clone(),
-                "-o".into(),
-                destination.into(),
-                "-Zchecksum-hash-algorithm=sha256".into(),
-                "--edition=2021".into(),
-                "--crate-name".into(),
-                unit.name.clone(),
-                "--export".into(),
-                artifacts
-                    .join(&vir)
-                    .to_str()
-                    .ok_or("non-UTF-8 VIR path")?
-                    .into(),
-            ];
-            let imports = &dependencies[index];
+            let (tree, inputs) = fixed_sources(root, unit, Some(&source), reader)?;
+            let (library, _) = output_paths(scratch.path(), index, &unit.name);
+            let destination = library.to_str().ok_or("non-UTF-8 library path")?;
             let reachable = reachable_producers(&dependencies, index);
-            for index in &reachable {
-                finished[*index].vir.check()?;
-                finished[*index].library.check()?;
-                if !imports.contains(index) {
-                    let path = finished[*index].library.path.parent().unwrap();
-                    args.extend(["-L".into(), format!("dependency={}", path.display())]);
-                }
+            for producer in &reachable {
+                finished[*producer].vir.check()?;
+                finished[*producer].library.check()?;
             }
-            for index in imports {
-                let producer = &finished[*index];
-                let name = &request.units[*index].name;
-                args.extend([
-                    "--import".into(),
-                    format!("{name}={}", producer.vir.path.display()),
-                    "--extern".into(),
-                    format!("{name}={}", producer.library.path.display()),
-                ]);
-            }
-            let env = ["HOME", "PATH", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"]
-                .into_iter()
-                .filter_map(|key| std::env::var(key).ok().map(|value| (key.into(), value)))
-                .collect();
             let process = run_process_observed(
                 &source,
                 &CommandSpec {
                     program: compiler_name.into(),
-                    args,
-                    env,
+                    args: arguments(request, &dependencies, scratch.path(), index)?,
+                    env: env.clone(),
                     timeout_seconds: 120,
                     output_limit_bytes: DIAGNOSTIC_LIMIT,
                 },
                 &[],
                 &request.compiler_sha256,
             )?;
-            let dependency =
-                no_symlink_parents(&artifacts, &format!("{library}.d")).and_then(|path| {
-                    let mut contents = Vec::new();
-                    File::open(&path)
-                        .and_then(|file| file.take(REQUEST_LIMIT + 1).read_to_end(&mut contents))
-                        .map_err(|e| e.to_string())?;
-                    if contents.len() as u64 > REQUEST_LIMIT {
-                        return Err("oversized compiler dep-info".into());
-                    }
-                    Ok(contents)
+            let dependency = no_symlink_parents(&artifacts, &format!("lib{}.rlib.d", unit.name))
+                .and_then(|path| {
+                    bounded(
+                        File::open(path).map_err(|e| e.to_string())?,
+                        REQUEST_LIMIT as usize,
+                    )
                 });
             let admitted = check_report(&process, &contract, &request.compiler_sha256)
                 .and_then(|()| {
@@ -427,47 +640,216 @@ mod runtime {
                     )
                 })
                 .and_then(|()| {
-                    for index in reachable {
-                        finished[index].vir.check()?;
-                        finished[index].library.check()?;
+                    for producer in reachable {
+                        finished[producer].vir.check()?;
+                        finished[producer].library.check()?;
                     }
                     Ok(CrateOutput {
-                        library: Artifact::observe(&artifacts, &library)?,
-                        vir: Artifact::observe(&artifacts, &vir)?,
+                        library: Artifact::observe(
+                            &artifacts,
+                            &format!("lib{}.rlib", unit.name),
+                            archive,
+                        )?,
+                        vir: Artifact::observe(&artifacts, &format!("{}.vir", unit.name), archive)?,
                     })
                 });
+            let (pair, error) = match admitted {
+                Ok(value) => (Some(value), None),
+                Err(error) => (None, Some(error)),
+            };
             let original = Original {
-                manifest_sha256: &manifest_sha256,
-                crate_name: &unit.name,
-                revision: &unit.commit,
-                tree: &tree,
-                root: &unit.root,
-                argv: &process.argv,
-                cwd: &process.cwd,
-                compiler_sha256: &process.sha256,
+                manifest_sha256: manifest_sha256.clone(),
+                crate_name: unit.name.clone(),
+                revision: unit.commit.clone(),
+                tree,
+                root: unit.root.clone(),
+                argv: process.argv,
+                cwd: process.cwd,
+                compiler_sha256: process.sha256,
                 exit: process.exit_code,
                 signal: process.exit_signal,
-                stdout: &process.stdout_bytes,
-                stderr: &process.stderr_bytes,
-                dependency: dependency.as_deref().ok(),
-                output: admitted.as_ref().ok(),
-                error: admitted.as_ref().err().map(String::as_str),
+                stdout: process.stdout_bytes,
+                stderr: process.stderr_bytes,
+                dependency: dependency.ok(),
+                output: pair,
+                error,
             };
             serde_json::to_writer(&mut output, &original).map_err(|e| e.to_string())?;
             output
                 .write_all(b"\n")
                 .and_then(|()| output.flush())
                 .map_err(|e| e.to_string())?;
-            match admitted {
-                Ok(artifacts) => finished.push(artifacts),
-                Err(_) => {
-                    return Ok(u8::try_from(process.exit_code)
-                        .ok()
-                        .filter(|c| *c != 0)
-                        .unwrap_or(1));
-                }
+            if let Some(mut pair) = original.output {
+                pair.library.compressed = None;
+                pair.vir.compressed = None;
+                finished.push(pair);
+            } else {
+                return Ok(u8::try_from(original.exit)
+                    .ok()
+                    .filter(|c| *c != 0)
+                    .unwrap_or(1));
             }
         }
         Ok(0)
+    }
+
+    pub(crate) fn replay_file(
+        root: &Path,
+        candidate: &str,
+        method: Scheduled<'_>,
+        archive: &Path,
+        digest: &str,
+    ) -> Result<(), String> {
+        let raw = bounded(
+            File::open(archive).map_err(|e| e.to_string())?,
+            crate::verified_limits::MAX_OUTPUT_BYTES,
+        )?;
+        if sha256(&raw) != digest {
+            return Err("cross-crate archive differs from the recorded original digest".into());
+        }
+        replay(
+            root,
+            candidate,
+            &facts::Reader::legacy(),
+            &method,
+            None,
+            None,
+            &raw,
+        )
+    }
+
+    // The scheduled caller supplies authenticated stdout. Offline CLI first requires
+    // the archive digest from that original, independently retained process receipt.
+    pub(crate) fn replay(
+        root: &Path,
+        candidate: &str,
+        reader: &facts::Reader,
+        method: &Scheduled<'_>,
+        expected: Option<&OutputContract>,
+        registration: Option<(&chrono_verifier::sources::SourceRegistry, &str)>,
+        archive: &[u8],
+    ) -> Result<(), String> {
+        let raw = method.manifest_at(root, candidate, reader)?;
+        let manifest_sha256 = sha256(&raw);
+        let request = request(&raw, Some((method, candidate)))?;
+        let plan = plan(&request)?;
+        let contract = contract(&request)?;
+        if expected.is_some_and(|e| e.version != contract.version || e.commit != contract.commit) {
+            return Err("manifest differs from scheduled Verus output contract".into());
+        }
+        if let Some((registry, operation)) = registration {
+            check_registration(registry, operation, &request, candidate, method)?;
+        }
+        let lines = archive
+            .strip_suffix(b"\n")
+            .ok_or("incomplete cross-crate archive")?;
+        let mut rows = lines.split(|&byte| byte == b'\n');
+        let mut scratch = None;
+        let mut compiler_location = None;
+        for (index, unit) in request.units.iter().enumerate() {
+            let raw = rows.next().ok_or("missing cross-crate original")?;
+            let original: Original = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+            if original.manifest_sha256 != manifest_sha256
+                || original.crate_name != unit.name
+                || original.revision != unit.commit
+                || original.root != unit.root
+                || original.compiler_sha256 != method.compiler
+                || original.exit != 0
+                || original.signal.is_some()
+                || original.error.is_some()
+            {
+                return Err(
+                    "cross-crate original disagrees with selected successful producer".into(),
+                );
+            }
+            let parent = original
+                .cwd
+                .parent()
+                .ok_or("missing compiler scratch root")?;
+            let scratch = scratch.get_or_insert_with(|| parent.to_owned());
+            if !scratch.is_absolute() || original.cwd != scratch.join(format!("source-{index}")) {
+                return Err("cross-crate originals use different scratch roots".into());
+            }
+            let (compiler, argv) = original
+                .argv
+                .split_first()
+                .ok_or("missing compiler command")?;
+            if !Path::new(compiler).is_absolute()
+                || !Path::new(compiler).ends_with("verus")
+                || compiler_location.get_or_insert_with(|| compiler.clone()) != compiler
+                || argv != arguments(&request, &plan, scratch, index)?.as_slice()
+            {
+                return Err("cross-crate argv differs from registered pairing".into());
+            }
+            let report = CompilerReportReader
+                .decode(&original.stdout)
+                .ok_or("missing original Verus report")?;
+            if !accepts_report(&report, &contract) {
+                return Err("Verus version, revision or whole-crate result rejected".into());
+            }
+            let (tree, inputs) = fixed_sources(root, unit, None, reader)?;
+            if tree != original.tree {
+                return Err("original compiler tree differs from the fixed sources".into());
+            }
+            let (library, vir) = output_paths(scratch, index, &unit.name);
+            check_dependency(
+                original
+                    .dependency
+                    .as_deref()
+                    .ok_or("missing compiler dep-info")?,
+                library.to_str().ok_or("non-UTF-8 library path")?,
+                &inputs,
+            )?;
+            let pair = original.output.ok_or("missing compiler output pair")?;
+            pair.library.replay(&library)?;
+            pair.vir.replay(&vir)?;
+        }
+        if rows.next().is_some() {
+            return Err("extra cross-crate original".into());
+        }
+        Ok(())
+    }
+
+    fn check_registration(
+        registry: &chrono_verifier::sources::SourceRegistry,
+        operation: &str,
+        request: &Request,
+        candidate: &str,
+        method: &Scheduled<'_>,
+    ) -> Result<(), String> {
+        let entries = &registry.files.entries;
+        if !entries.iter().any(|file| file.path == method.manifest) {
+            return Err("cross-crate manifest is absent from the candidate FILEMAP".into());
+        }
+        let by_root: BTreeMap<_, _> = request
+            .units
+            .iter()
+            .filter(|unit| unit.repository == Path::new(".") && unit.commit == candidate)
+            .map(|unit| {
+                (
+                    unit.root.as_str(),
+                    unit.sources
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<BTreeSet<_>>(),
+                )
+            })
+            .collect();
+        let mut covered: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for file in entries {
+            if let Some(declaration) = &file.verification {
+                for root in declaration
+                    .roots
+                    .iter()
+                    .filter(|root| root.operation == operation)
+                {
+                    covered.entry(&root.path).or_default().insert(&file.path);
+                }
+            }
+        }
+        if covered != by_root {
+            return Err("fixed FILEMAP cross-crate sources differ from scheduled roots".into());
+        }
+        Ok(())
     }
 }

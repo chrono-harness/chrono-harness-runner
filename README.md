@@ -73,7 +73,11 @@ CI 输入生产者可用 `validate-preparation-request` 核对当前检出的请
 | `runner_cli`、`runner_cli_tests` | CLI 选择、参数解码、判官请求和输出；发布失败会保留产生它的写入或 flush 阶段。诊断回执按代码、原生错误码及消息匹配队头，Rust 调用方优先取得实际写入错误。两个输出均失败时保留主次错误，短检查显示失败或阻塞的操作并给出原始报告路径 |
 | `runner_fixture_tests` | 原生测试的进程替身与输入预期，由测试框架使用 |
 
-`chrono-harness verus-cross-v1 MANIFEST` 为固定 Git 源提供独立的跨库验证入口。由接收方提供 JSON 清单，顶层填写 `compiler`、`compiler_sha256`、Verus `version`、Verus `commit` 和按依赖顺序排列的 `units`。每项填写 `name`、本地 Git `repository`、完整源码 `commit`、`root`、明确的 `sources` 和已在前面声明的 `imports`。末项是消费根。入口按清单从 Git 对象物化源码，以固定 Rust 2021 参数验证各整库。编译器报告及逐文件 dep-info 都需通过，后续库只导入本次亲自编译并校验的配对 VIR 与 rlib。stdout 每库写一份 JSON 原件，包含实际参数、退出、原始输出及成功配对摘要。产物由同一次调用私有持有，退出后释放。宿主的正式证明计划、归档重放与发布采用见 [#438](https://github.com/chrono-harness/chrono-harness-runner/issues/438)。
+`chrono-harness verus-cross-v1 MANIFEST` 为固定 Git 源提供独立的跨库验证入口。由接收方提供 JSON 清单，顶层填写 `compiler`、`compiler_sha256`、Verus `version`、Verus `commit` 和按依赖顺序排列的 `units`。每项填写 `name`、本地 Git `repository`、完整源码 `commit`、`root`、明确的 `sources` 和已在前面声明的 `imports`。末项是消费根。入口按清单从 Git 对象物化源码，以固定 Rust 2021 参数验证各整库。编译器报告及逐文件 dep-info 都需通过，后续库只导入本次亲自编译并校验的配对 VIR 与 rlib。stdout 每库写一份 JSON 原件，包含实际参数、退出、原始输出及成功配对摘要。产物由同一次调用私有持有，退出后释放。发布采用见 [#438](https://github.com/chrono-harness/chrono-harness-runner/issues/438)。
+
+宿主在同一生产单元登记工具 `chrono-harness` 和参数 `verus-cross-v1 --scheduled MANIFEST COMPILER_SHA256 ROOT ...`，同时登记 Verus 版本及提交输出合同。候选 Git 树须跟踪清单，FILEMAP 须将所有本地源码精确绑定到同一操作和各自的根。清单内用 `"compiler":"verus"`，候选内的库用 `"repository":"."` 与 `"commit":"candidate"`。其余库使用本地绝对仓库路径与完整固定提交。两份清单和计划摘要须从接收方控制的登记取得。
+
+调度操作把完整配对文件压缩进该次 stdout。用 `chrono-harness verus-cross-replay-v1 CANDIDATE ARCHIVE SHA256 --scheduled MANIFEST COMPILER_SHA256 ROOT ...` 重放时，SHA256 取自独立保存的原进程回执。重放读取同一候选和依赖的本地 Git 对象，复核原始报告、dep-info、配对文件和整条命令，无需编译器。宿主须保留实际匹配的计划和 stdout，并根据实测体积选择其输出上限。
 
 登记 Cargo 整根的操作在 `check.sh --cargo-verus-roots ROOT ...` 中列出根，并声明 Verus 版本与提交。该操作在 stdout 返回同一次串行 Cargo 调用的压缩原输出、构建回执和各根的编译器 dep-info。runner 用 FILEMAP 和固定候选 Git 源码核对这些原件。运行 `mise exec -- ./check.sh --native` 可查看所有根的原生报告。
 

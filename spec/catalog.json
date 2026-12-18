@@ -104,7 +104,7 @@
       "id": "runner/direct-verifier-library",
       "title": "接纳 Verus 直接编译的 C ABI 库",
       "behavior": "以同一整 crate 编译合同接纳 lib 或 cdylib，并把原始产物、dep-info 和源码绑定到登记操作与固定候选。宿主可通过现有保留进程原件交付调用收据。",
-      "details": "独立跨库入口 verus-cross-v1 读取接收方清单的固定 Git 源，在一次运行中先验证生产者，再将原进程生成的 VIR 和 rlib 成对导入生产消费者。该入口记录每个整库原始结果和 dep-info。宿主计划及归档消费按 #438 验收。",
+      "details": "独立跨库入口 verus-cross-v1 读取接收方清单的固定 Git 源，在一次运行中先验证生产者，再将原进程生成的 VIR 和 rlib 成对导入生产消费者。该入口记录每个整库原始结果和 dep-info。调度从固定候选读取清单，按 FILEMAP 核对本地源覆盖。归档重放从独立原始回执核对 stdout，并复核各库实际参数、原 dep-info 及配对库字节。",
       "acceptance": [
         "接纳输出同一路径的库及其原始 dep-info，拒绝不匹配的操作参数、依赖目标及候选源码。",
         "已保留的操作以同一库和 dep-info 的原始摘要及长度清理其拥有的 rlib、so 或 dylib。"

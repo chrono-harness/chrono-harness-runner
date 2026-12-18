@@ -3222,3 +3222,98 @@ fn cross_verus_rejects_forward_and_duplicate_dependencies_before_compiling() {
         assert!(status.stdout.is_empty());
     }
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cross_crate_root_query_requires_the_scheduled_shape_and_exact_root() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let digest = "a".repeat(64);
+    for (argv, root, expected) in [
+        (
+            json!([
+                "verus-cross-v1",
+                "--scheduled",
+                "proof.json",
+                digest,
+                "src/main.rs"
+            ]),
+            "src/main.rs",
+            true,
+        ),
+        (
+            json!([
+                "verus-cross-v1",
+                "--scheduled",
+                "proof.json",
+                digest,
+                "src/main.rs"
+            ]),
+            "src/lib.rs",
+            false,
+        ),
+        (
+            json!([
+                "verus-cross-v1",
+                "--scheduled",
+                "../proof.json",
+                digest,
+                "src/main.rs"
+            ]),
+            "src/main.rs",
+            false,
+        ),
+        (
+            json!([
+                "verus-cross-v1",
+                "--scheduled",
+                "proof.json",
+                digest,
+                "src/main.rs",
+                "--no-verify"
+            ]),
+            "src/main.rs",
+            false,
+        ),
+        (
+            json!([
+                "verus-cross-v1",
+                "--scheduled",
+                "proof.json",
+                digest,
+                "src/main.rs",
+                "src/main.rs"
+            ]),
+            "src/main.rs",
+            false,
+        ),
+        (
+            json!(["verus-cross-v1", "proof.json"]),
+            "src/main.rs",
+            false,
+        ),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+            .arg("compiler-output-v1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                &serde_json::to_vec(&json!({"operation":"cross-root","root":root,"argv":argv}))
+                    .unwrap(),
+            )
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            serde_json::from_slice::<bool>(&result.stdout).unwrap(),
+            expected
+        );
+    }
+}
