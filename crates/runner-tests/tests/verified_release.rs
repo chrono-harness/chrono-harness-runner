@@ -429,6 +429,19 @@ fn archive_handoff_requires_matching_publication_and_completed_obligations() {
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn boot_data_fallback_rejects_other_errors_mounts_and_unknown_devices() {
+    expect_true(accounting::probe_boot_data(Some(22), 22, true));
+    expect_true(!accounting::probe_boot_data(Some(5), 22, true));
+    expect_true(!accounting::probe_boot_data(None, 22, true));
+    expect_true(!accounting::probe_boot_data(Some(22), 22, false));
+    expect_true(accounting::same_boot_data_device(Some(7), Some(7)));
+    expect_true(!accounting::same_boot_data_device(Some(7), Some(8)));
+    expect_true(!accounting::same_boot_data_device(None, Some(7)));
+    expect_true(!accounting::same_boot_data_device(Some(7), None));
+    expect_true(!accounting::same_boot_data_device(None, None));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn creation_window_and_expiry_clamp_keep_exact_time_boundaries() {
     expect_true(!accounting::within_creation_window(10, 20, 9));
     expect_true(accounting::within_creation_window(10, 20, 10));

@@ -9,6 +9,25 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Only the unsupported volume flag on the exact Data mount warrants a probe.
+pub fn probe_boot_data(errno: Option<i32>, einval: i32, data_mount: bool) -> (probe: bool)
+    ensures probe == (errno == Some(einval) && data_mount),
+{
+    match errno {
+        Some(code) => code == einval && data_mount,
+        None => false,
+    }
+}
+
+pub fn same_boot_data_device(pinned: Option<u64>, data: Option<u64>) -> (same: bool)
+    ensures same == (pinned.is_some() && pinned == data),
+{
+    match (pinned, data) {
+        (Some(dir), Some(root)) => dir == root,
+        _ => false,
+    }
+}
+
 /// Sealed recovery accounting alone never establishes domain completion.
 pub fn accounting_releases(completing: bool, sealed: bool) -> (released: bool)
     ensures released == (completing && sealed),
@@ -490,7 +509,7 @@ fn volume_attachment(_: &Path) -> Result<Option<String>, String> {
 fn volume_attachment(directory: &Path) -> Result<Option<String>, String> {
     use std::ffi::{CStr, c_char, c_void};
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -538,10 +557,28 @@ fn volume_attachment(directory: &Path) -> Result<Option<String>, String> {
         )
     } != 0
     {
-        return Err(format!(
-            "retention volume flags: {}",
-            std::io::Error::last_os_error()
-        ));
+        let error = std::io::Error::last_os_error();
+        // Darwin 24.1 rejects ATTR_VOL_MOUNTEXTFLAGS. Only recognize the
+        // boot Data mount when the pinned directory also shares its device.
+        const DATA: &str = "/System/Volumes/Data";
+        let data_mount = fs_info
+            .f_mntonname
+            .iter()
+            .map(|c| *c as u8)
+            .take(DATA.len() + 1)
+            .eq(DATA.bytes().chain([0]));
+        if probe_boot_data(error.raw_os_error(), libc::EINVAL, data_mount)
+            && same_boot_data_device(
+                file.metadata().ok().map(|dir| dir.dev()),
+                fs::symlink_metadata(DATA)
+                    .ok()
+                    .filter(|data| data.is_dir())
+                    .map(|data| data.dev()),
+            )
+        {
+            return Ok(None);
+        }
+        return Err(format!("retention volume flags: {error}"));
     }
     if flags[0] != 8 {
         return Err("retention volume flags unavailable".into());
