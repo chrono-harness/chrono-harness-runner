@@ -66,6 +66,8 @@ pub fn load_selected_config(root: &Path, path: &str) -> Result<Value, String> {
 #[cfg(not(verus_keep_ghost))]
 pub mod command_stream;
 #[cfg(not(verus_keep_ghost))]
+mod cross_verus;
+#[cfg(not(verus_keep_ghost))]
 mod facts_inputs;
 #[cfg(not(verus_keep_ghost))]
 pub mod full;
@@ -2924,6 +2926,63 @@ pub fn cli_main() -> std::process::ExitCode {
         let error = command.exec();
         eprintln!("{error}");
         return 2.into();
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("verus-cross-v1")) {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        return match std::env::current_dir()
+            .map_err(|e| e.to_string())
+            .and_then(|root| {
+                if let [manifest] = args.as_slice() {
+                    return cross_verus::run(&root, Path::new(manifest), std::io::stdout().lock());
+                }
+                let argv = std::iter::once("verus-cross-v1".to_owned())
+                    .chain(args.iter().map(|arg| arg.to_string_lossy().into_owned()))
+                    .collect::<Vec<_>>();
+                if args.iter().any(|arg| arg.to_str().is_none()) {
+                    return Err("scheduled method requires UTF-8 arguments".into());
+                }
+                let method = cross_verus::Scheduled::parse(&argv)?
+                    .ok_or("missing scheduled cross-crate method")?;
+                cross_verus::run_scheduled(&root, method, std::io::stdout().lock())
+            }) {
+            Ok(code) => code.into(),
+            Err(error) => {
+                eprintln!("E_VERUS_CROSS: {error}");
+                2.into()
+            }
+        };
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("verus-cross-replay-v1")) {
+        let Some(args) = std::env::args_os()
+            .skip(2)
+            .map(|arg| arg.into_string().ok())
+            .collect::<Option<Vec<_>>>()
+        else {
+            eprintln!("E_VERUS_CROSS: replay requires UTF-8 arguments");
+            return 2.into();
+        };
+        let [candidate, archive, digest, method @ ..] = args.as_slice() else {
+            eprintln!(
+                "E_USAGE: verus-cross-replay-v1 CANDIDATE ARCHIVE SHA256 --scheduled MANIFEST COMPILER_SHA256 ROOT ..."
+            );
+            return 2.into();
+        };
+        let argv = std::iter::once("verus-cross-v1".to_owned())
+            .chain(method.iter().cloned())
+            .collect::<Vec<_>>();
+        return match std::env::current_dir()
+            .map_err(|e| e.to_string())
+            .and_then(|root| {
+                let method = cross_verus::Scheduled::parse(&argv)?
+                    .ok_or("missing scheduled cross-crate method")?;
+                cross_verus::replay_file(&root, candidate, method, Path::new(archive), digest)
+            }) {
+            Ok(()) => 0.into(),
+            Err(error) => {
+                eprintln!("E_VERUS_CROSS: {error}");
+                2.into()
+            }
+        };
     }
     if mode.as_deref() == Some(std::ffi::OsStr::new("native-source-v1")) {
         let args: Option<Vec<_>> = std::env::args_os()

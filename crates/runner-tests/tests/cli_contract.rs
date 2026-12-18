@@ -3177,3 +3177,325 @@ fn cargo_bin_reads_complete_stream_and_keeps_selection_failure_order() {
     }
     assert_eq!(select(&valid, None), (Ok(()), path.as_bytes().to_vec()));
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cross_verus_rejects_forward_and_duplicate_dependencies_before_compiling() {
+    let exe = env!("CARGO_BIN_EXE_chrono-harness-test-cli");
+    let dir = tempfile::tempdir().unwrap();
+    let pin = "a".repeat(40);
+    let unit = |name: &str, imports: &[&str]| {
+        json!({
+            "name": name, "repository": ".", "commit": pin, "root": "lib.rs",
+            "sources": ["lib.rs"], "imports": imports
+        })
+    };
+    for (units, expected) in [
+        (
+            vec![unit("a", &["b"]), unit("b", &["a"])],
+            "unavailable prior producer b",
+        ),
+        (
+            vec![unit("a", &[]), unit("b", &["a", "a"])],
+            "duplicate import a",
+        ),
+        (
+            vec![unit("a", &[]), unit("a", &["a"])],
+            "duplicate crate name a",
+        ),
+        (vec![unit("a", &[]), unit("b", &[])], "unused producer a"),
+    ] {
+        let request = json!({
+            "compiler": "/absent/verus", "compiler_sha256": "b".repeat(64),
+            "version": "test", "commit": pin, "units": units
+        });
+        let path = dir.path().join("proof.json");
+        fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+        let status = Command::new(&exe)
+            .arg("verus-cross-v1")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(status.status.code(), Some(2));
+        let stderr = String::from_utf8(status.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(status.stdout.is_empty());
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn scheduled_cross_verus_uses_explicit_relative_git_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let tools = root.join("tools");
+    fs::create_dir(&tools).unwrap();
+    let git = tools.join("git");
+    native_executable::install(env!("CARGO_BIN_EXE_chrono-test-git-input"), &git).unwrap();
+    let verus = tools.join("verus");
+    native_executable::install(CHILD, &verus).unwrap();
+    let digest = chrono_harness::sha256(&fs::read(&verus).unwrap());
+    let paths = std::env::join_paths([&tools]).unwrap();
+    let host = root.join("host");
+    let dependency = host.join("deps/library");
+    fs::create_dir_all(&dependency).unwrap();
+    let command = |repository: &Path, args: &[&str]| {
+        let output = Command::new(&git)
+            .current_dir(repository)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let commit = |repository: &Path, files: &[&str]| {
+        command(
+            repository,
+            &["add", "--"]
+                .into_iter()
+                .chain(files.iter().copied())
+                .collect::<Vec<_>>(),
+        );
+        command(
+            repository,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "fixed",
+            ],
+        );
+        command(repository, &["rev-parse", "HEAD"])
+    };
+    for repository in [&host, &dependency] {
+        command(repository, &["init", "--quiet"]);
+        fs::write(repository.join("lib.rs"), "pub fn example() {}\n").unwrap();
+    }
+    let pin = commit(&dependency, &["lib.rs"]);
+    let manifest = |repository: &str| {
+        json!({
+            "compiler": "verus", "compiler_sha256": digest, "version": "test", "commit": pin,
+            "units": [
+                {"name":"producer", "repository":repository, "commit":pin, "root":"lib.rs", "sources":["lib.rs"], "imports":[]},
+                {"name":"consumer", "repository":".", "commit":"candidate", "root":"lib.rs", "sources":["lib.rs"], "imports":["producer"]}
+            ]
+        })
+    };
+    let run = |cwd: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+            .current_dir(cwd)
+            .env("PATH", &paths)
+            .args([
+                "verus-cross-v1",
+                "--scheduled",
+                "proof.json",
+                &digest,
+                "lib.rs",
+            ])
+            .output()
+            .unwrap()
+    };
+    fs::write(
+        host.join("proof.json"),
+        manifest("deps/library").to_string(),
+    )
+    .unwrap();
+    let candidate = commit(&host, &["lib.rs", "proof.json"]);
+    fs::write(host.join("proof.json"), "uncommitted manifest").unwrap();
+    // The compiler mock deliberately has no valid Verus report. Reaching its
+    // original establishes that the manifest selected the fixed producer.
+    let accepted = run(&host);
+    assert_eq!(
+        accepted.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    const HEADER: &[u8] = b"chrono-verus-cross-zlib-v1\n";
+    assert!(accepted.stdout.starts_with(HEADER));
+    let archive = root.join("proof.archive");
+    let replay = |bytes: &[u8]| {
+        fs::write(&archive, bytes).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+            .current_dir(&host)
+            .env("PATH", &paths)
+            .args([
+                "verus-cross-replay-v1",
+                &candidate,
+                archive.to_str().unwrap(),
+                &chrono_harness::sha256(bytes),
+                "--scheduled",
+                "proof.json",
+                &digest,
+                "lib.rs",
+            ])
+            .output()
+            .unwrap()
+    };
+    let failed = replay(&accepted.stdout);
+    assert_eq!(failed.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&failed.stderr)
+            .contains("original disagrees with selected successful producer")
+    );
+    let mut trailing = accepted.stdout.clone();
+    trailing.push(0);
+    let mut oversized = accepted.stdout.clone();
+    oversized[HEADER.len()..HEADER.len() + 8].copy_from_slice(&u64::MAX.to_be_bytes());
+    let mut incorrect_length = accepted.stdout.clone();
+    incorrect_length[HEADER.len()..HEADER.len() + 8].copy_from_slice(&1u64.to_be_bytes());
+    for bytes in [
+        &trailing[..],
+        &accepted.stdout[..accepted.stdout.len() - 1],
+        &oversized,
+        &incorrect_length,
+    ] {
+        let rejected = replay(bytes);
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("scheduled archive"));
+    }
+
+    // A nested ordinary directory may otherwise resolve Git against the host.
+    fs::create_dir(host.join("plain")).unwrap();
+    std::os::unix::fs::symlink(&dependency, host.join("alias")).unwrap();
+    for (path, diagnostic) in [
+        ("deps//library", "canonical host-relative path"),
+        ("deps/./library", "canonical host-relative path"),
+        ("deps/library/", "canonical host-relative path"),
+        ("../library", "canonical host-relative path"),
+        ("deps/library/..", "canonical host-relative path"),
+        (".", "canonical host-relative path"),
+        (dependency.to_str().unwrap(), "canonical host-relative path"),
+        ("plain", "explicit Git checkout root"),
+        ("alias", "symlink path is not allowed"),
+    ] {
+        fs::write(host.join("proof.json"), manifest(path).to_string()).unwrap();
+        commit(&host, &["proof.json"]);
+        let rejected = run(&host);
+        assert_eq!(
+            rejected.status.code(),
+            Some(2),
+            "{path}: {}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+        assert!(rejected.stdout.is_empty(), "{path}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(diagnostic),
+            "{path}: {}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+    }
+    fs::write(
+        host.join("proof.json"),
+        manifest("deps/library").to_string(),
+    )
+    .unwrap();
+    commit(&host, &["proof.json"]);
+    let rejected = run(&host.join("plain"));
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("explicit Git checkout root"));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cross_crate_root_query_requires_the_scheduled_shape_and_exact_root() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let digest = "a".repeat(64);
+    for (argv, root, expected) in [
+        (
+            json!([
+                "verus-cross-v1",
+                "--scheduled",
+                "proof.json",
+                digest,
+                "src/main.rs"
+            ]),
+            "src/main.rs",
+            true,
+        ),
+        (
+            json!([
+                "verus-cross-v1",
+                "--scheduled",
+                "proof.json",
+                digest,
+                "src/main.rs"
+            ]),
+            "src/lib.rs",
+            false,
+        ),
+        (
+            json!([
+                "verus-cross-v1",
+                "--scheduled",
+                "../proof.json",
+                digest,
+                "src/main.rs"
+            ]),
+            "src/main.rs",
+            false,
+        ),
+        (
+            json!([
+                "verus-cross-v1",
+                "--scheduled",
+                "proof.json",
+                digest,
+                "src/main.rs",
+                "--no-verify"
+            ]),
+            "src/main.rs",
+            false,
+        ),
+        (
+            json!([
+                "verus-cross-v1",
+                "--scheduled",
+                "proof.json",
+                digest,
+                "src/main.rs",
+                "src/main.rs"
+            ]),
+            "src/main.rs",
+            false,
+        ),
+        (
+            json!(["verus-cross-v1", "proof.json"]),
+            "src/main.rs",
+            false,
+        ),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+            .arg("compiler-output-v1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                &serde_json::to_vec(&json!({"operation":"cross-root","root":root,"argv":argv}))
+                    .unwrap(),
+            )
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            serde_json::from_slice::<bool>(&result.stdout).unwrap(),
+            expected
+        );
+    }
+}
