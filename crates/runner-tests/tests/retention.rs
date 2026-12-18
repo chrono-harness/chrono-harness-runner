@@ -2007,6 +2007,14 @@ fn sweep_identifies_replaced_directories_and_inconsistent_declarations() {
         } else {
             let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             if field == "volume_attachment" {
+                #[cfg(target_os = "macos")]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    let data = fs::metadata("/System/Volumes/Data").unwrap();
+                    if fs::metadata(&path).unwrap().dev() == data.dev() {
+                        assert!(record["volume_attachment"].is_null(), "{record}");
+                    }
+                }
                 record["volume_attachment"] = json!("different-attachment");
             } else if consumer {
                 record["schema"] = json!("unknown");
