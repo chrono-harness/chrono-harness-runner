@@ -57,6 +57,80 @@ mod runtime {
     const REQUEST_LIMIT: u64 = 1 << 20;
     const DIAGNOSTIC_LIMIT: usize = 1 << 20;
     const ARTIFACT_LIMIT: usize = 32 << 20;
+    const ARCHIVE_HEADER: &[u8] = b"chrono-verus-cross-zlib-v1\n";
+    const ARCHIVE_LIMIT: usize = crate::verified_limits::MAX_OUTPUT_BYTES;
+
+    #[derive(Default)]
+    struct ArchiveBuffer(Vec<u8>);
+
+    impl Write for ArchiveBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > ARCHIVE_LIMIT - self.0.len() {
+                return Err(std::io::Error::other(
+                    "scheduled archive exceeds its decoded limit",
+                ));
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl ArchiveBuffer {
+        fn publish(self, mut output: impl Write) -> Result<(), String> {
+            if self.0.is_empty() {
+                return Ok(());
+            }
+            let packed = miniz_oxide::deflate::compress_to_vec_zlib(&self.0, 6);
+            if packed.len() > ARCHIVE_LIMIT - ARCHIVE_HEADER.len() - 8 {
+                return Err("scheduled archive exceeds its encoded limit".into());
+            }
+            output
+                .write_all(ARCHIVE_HEADER)
+                .and_then(|()| output.write_all(&(self.0.len() as u64).to_be_bytes()))
+                .and_then(|()| output.write_all(&packed))
+                .and_then(|()| output.flush())
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    fn unpack_archive(archive: &[u8]) -> Result<Vec<u8>, String> {
+        use miniz_oxide::{
+            DataFormat, MZFlush, MZStatus,
+            inflate::stream::{InflateState, inflate},
+        };
+
+        let payload = archive
+            .strip_prefix(ARCHIVE_HEADER)
+            .ok_or("missing scheduled archive header")?;
+        let (length, packed) = payload
+            .split_at_checked(8)
+            .ok_or("missing scheduled archive length")?;
+        let length = usize::try_from(u64::from_be_bytes(length.try_into().unwrap()))
+            .ok()
+            .filter(|n| (1..=ARCHIVE_LIMIT).contains(n))
+            .ok_or("invalid scheduled archive length")?;
+        if archive.len() > ARCHIVE_LIMIT {
+            return Err("scheduled archive exceeds its encoded limit".into());
+        }
+        let mut decoded = vec![0; length];
+        let result = inflate(
+            &mut InflateState::new_boxed(DataFormat::Zlib),
+            packed,
+            &mut decoded,
+            MZFlush::Finish,
+        );
+        if result.status != Ok(MZStatus::StreamEnd)
+            || result.bytes_consumed != packed.len()
+            || result.bytes_written != length
+        {
+            return Err("invalid scheduled archive stream or length".into());
+        }
+        Ok(decoded)
+    }
 
     pub(crate) struct Scheduled<'a> {
         pub(crate) manifest: &'a str,
@@ -600,7 +674,10 @@ mod runtime {
         let candidate = head(root, &reader)?;
         let raw = method.manifest_at(root, &candidate, &reader)?;
         let request = request(&raw, Some((&method, &candidate)))?;
-        execute(root, &raw, &request, true, &reader, output)
+        let mut archive = ArchiveBuffer::default();
+        let result = execute(root, &raw, &request, true, &reader, &mut archive);
+        archive.publish(output)?;
+        result
     }
 
     fn execute(
@@ -766,7 +843,8 @@ mod runtime {
         if let Some((registry, operation)) = registration {
             check_registration(registry, operation, &request, candidate, method)?;
         }
-        let lines = archive
+        let decoded = unpack_archive(archive)?;
+        let lines = decoded
             .strip_suffix(b"\n")
             .ok_or("incomplete cross-crate archive")?;
         let mut rows = lines.split(|&byte| byte == b'\n');

@@ -3308,7 +3308,7 @@ fn scheduled_cross_verus_uses_explicit_relative_git_checkout() {
         manifest("deps/library").to_string(),
     )
     .unwrap();
-    commit(&host, &["lib.rs", "proof.json"]);
+    let candidate = commit(&host, &["lib.rs", "proof.json"]);
     fs::write(host.join("proof.json"), "uncommitted manifest").unwrap();
     // The compiler mock deliberately has no valid Verus report. Reaching its
     // original establishes that the manifest selected the fixed producer.
@@ -3319,10 +3319,49 @@ fn scheduled_cross_verus_uses_explicit_relative_git_checkout() {
         "{}",
         String::from_utf8_lossy(&accepted.stderr)
     );
-    let original: Value = serde_json::from_slice(&accepted.stdout).unwrap();
-    assert_eq!(original["revision"], pin);
-    assert_eq!(original["crate_name"], "producer");
-    assert_eq!(original["error"], "missing original Verus report");
+    const HEADER: &[u8] = b"chrono-verus-cross-zlib-v1\n";
+    assert!(accepted.stdout.starts_with(HEADER));
+    let archive = root.join("proof.archive");
+    let replay = |bytes: &[u8]| {
+        fs::write(&archive, bytes).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+            .current_dir(&host)
+            .env("PATH", &paths)
+            .args([
+                "verus-cross-replay-v1",
+                &candidate,
+                archive.to_str().unwrap(),
+                &chrono_harness::sha256(bytes),
+                "--scheduled",
+                "proof.json",
+                &digest,
+                "lib.rs",
+            ])
+            .output()
+            .unwrap()
+    };
+    let failed = replay(&accepted.stdout);
+    assert_eq!(failed.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&failed.stderr)
+            .contains("original disagrees with selected successful producer")
+    );
+    let mut trailing = accepted.stdout.clone();
+    trailing.push(0);
+    let mut oversized = accepted.stdout.clone();
+    oversized[HEADER.len()..HEADER.len() + 8].copy_from_slice(&u64::MAX.to_be_bytes());
+    let mut incorrect_length = accepted.stdout.clone();
+    incorrect_length[HEADER.len()..HEADER.len() + 8].copy_from_slice(&1u64.to_be_bytes());
+    for bytes in [
+        &trailing[..],
+        &accepted.stdout[..accepted.stdout.len() - 1],
+        &oversized,
+        &incorrect_length,
+    ] {
+        let rejected = replay(bytes);
+        assert_eq!(rejected.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("scheduled archive"));
+    }
 
     // A nested ordinary directory may otherwise resolve Git against the host.
     fs::create_dir(host.join("plain")).unwrap();
