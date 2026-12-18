@@ -73,6 +73,8 @@ CI 输入生产者可用 `validate-preparation-request` 核对当前检出的请
 | `runner_cli`、`runner_cli_tests` | CLI 选择、参数解码、判官请求和输出；发布失败会保留产生它的写入或 flush 阶段。诊断回执按代码、原生错误码及消息匹配队头，Rust 调用方优先取得实际写入错误。两个输出均失败时保留主次错误，短检查显示失败或阻塞的操作并给出原始报告路径 |
 | `runner_fixture_tests` | 原生测试的进程替身与输入预期，由测试框架使用 |
 
+`chrono-harness verus-cross-v1 MANIFEST` 为固定 Git 源提供独立的跨库验证入口。由接收方提供 JSON 清单，顶层填写 `compiler`、`compiler_sha256`、Verus `version`、Verus `commit` 和按依赖顺序排列的 `units`。每项填写 `name`、本地 Git `repository`、完整源码 `commit`、`root`、明确的 `sources` 和已在前面声明的 `imports`。末项是消费根。入口按清单从 Git 对象物化源码，以固定 Rust 2021 参数验证各整库。编译器报告及逐文件 dep-info 都需通过，后续库只导入本次亲自编译并校验的配对 VIR 与 rlib。stdout 每库写一份 JSON 原件，包含实际参数、退出、原始输出及成功配对摘要。产物由同一次调用私有持有，退出后释放。宿主的正式证明计划、归档重放与发布采用见 [#438](https://github.com/chrono-harness/chrono-harness-runner/issues/438)。
+
 登记 Cargo 整根的操作在 `check.sh --cargo-verus-roots ROOT ...` 中列出根，并声明 Verus 版本与提交。该操作在 stdout 返回同一次串行 Cargo 调用的压缩原输出、构建回执和各根的编译器 dep-info。runner 用 FILEMAP 和固定候选 Git 源码核对这些原件。运行 `mise exec -- ./check.sh --native` 可查看所有根的原生报告。
 
 宿主检查的 Rust 源码位于 [runner-check](.chrono-harness/runner-check)。工作树随附 macOS arm64、Linux x86_64 和 Linux arm64 的可执行文件，直接调用和登记的 Bash 入口都可在首次检出时选择本机程序。Cargo 档案及逐根源文件按 [宿主登记](.chrono-harness/runner-check/sources.json) 的顺序检查。维护使用的两个旧格式程序由 host-bootstrap 发布。

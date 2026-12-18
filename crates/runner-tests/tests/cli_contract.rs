@@ -3177,3 +3177,48 @@ fn cargo_bin_reads_complete_stream_and_keeps_selection_failure_order() {
     }
     assert_eq!(select(&valid, None), (Ok(()), path.as_bytes().to_vec()));
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cross_verus_rejects_forward_and_duplicate_dependencies_before_compiling() {
+    let exe = env!("CARGO_BIN_EXE_chrono-harness-test-cli");
+    let dir = tempfile::tempdir().unwrap();
+    let pin = "a".repeat(40);
+    let unit = |name: &str, imports: &[&str]| {
+        json!({
+            "name": name, "repository": ".", "commit": pin, "root": "lib.rs",
+            "sources": ["lib.rs"], "imports": imports
+        })
+    };
+    for (units, expected) in [
+        (
+            vec![unit("a", &["b"]), unit("b", &["a"])],
+            "unavailable prior producer b",
+        ),
+        (
+            vec![unit("a", &[]), unit("b", &["a", "a"])],
+            "duplicate import a",
+        ),
+        (
+            vec![unit("a", &[]), unit("a", &["a"])],
+            "duplicate crate name a",
+        ),
+        (vec![unit("a", &[]), unit("b", &[])], "unused producer a"),
+    ] {
+        let request = json!({
+            "compiler": "/absent/verus", "compiler_sha256": "b".repeat(64),
+            "version": "test", "commit": pin, "units": units
+        });
+        let path = dir.path().join("proof.json");
+        fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+        let status = Command::new(&exe)
+            .arg("verus-cross-v1")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(status.status.code(), Some(2));
+        let stderr = String::from_utf8(status.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(status.stdout.is_empty());
+    }
+}

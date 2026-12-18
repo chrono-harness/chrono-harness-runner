@@ -66,6 +66,8 @@ pub fn load_selected_config(root: &Path, path: &str) -> Result<Value, String> {
 #[cfg(not(verus_keep_ghost))]
 pub mod command_stream;
 #[cfg(not(verus_keep_ghost))]
+mod cross_verus;
+#[cfg(not(verus_keep_ghost))]
 mod facts_inputs;
 #[cfg(not(verus_keep_ghost))]
 pub mod full;
@@ -2924,6 +2926,23 @@ pub fn cli_main() -> std::process::ExitCode {
         let error = command.exec();
         eprintln!("{error}");
         return 2.into();
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("verus-cross-v1")) {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        let [manifest] = args.as_slice() else {
+            eprintln!("E_USAGE: verus-cross-v1 MANIFEST");
+            return 2.into();
+        };
+        return match std::env::current_dir()
+            .map_err(|e| e.to_string())
+            .and_then(|root| cross_verus::run(&root, Path::new(manifest), std::io::stdout().lock()))
+        {
+            Ok(code) => code.into(),
+            Err(error) => {
+                eprintln!("E_VERUS_CROSS: {error}");
+                2.into()
+            }
+        };
     }
     if mode.as_deref() == Some(std::ffi::OsStr::new("native-source-v1")) {
         let args: Option<Vec<_>> = std::env::args_os()
