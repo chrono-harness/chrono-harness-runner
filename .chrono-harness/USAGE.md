@@ -1,25 +1,36 @@
-# chrono-harness-runner 使用说明
+# Develop chrono-harness-runner
 
-组件的用途、开发仓库和示例见 [Chrono Harness 用户与开发者入口](https://github.com/chrono-harness/chrono-harness-main)。
+[简体中文](USAGE.zh-CN.md) · [Product guide](../README.md) · [Contributor guide](../CLAUDE.md) · [Project directory](https://github.com/chrono-harness/chrono-harness-main)
 
-`chrono-harness-runner` 提供 `chrono-harness` 命令和同名 Rust 库。宿主提供检查配置，runner 调用判官并返回真实退出状态与报告。
+Use `dev` for development and pull requests. Stable versions ship from `main`.
 
-开发分支为 `dev`。日常 PR 合入开发分支，正式版从 `main` 发布。
+## Install the tools
 
-首次检出运行 `mise trust` 和 `mise run harness-setup`。本仓默认安装策略为 `pinned`。固定配方读取 [.config/mise/conf.d/chrono-harness.toml](../.config/mise/conf.d/chrono-harness.toml)。模板答案 `tool_versions` 可以为每个工具选择 stable、preview 或精确标签。临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 会为已选组织工具安装各自最新测试版，也可以把 `preview` 换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。各分支、标签和 detached HEAD 使用相同规则。
+From the checkout root, trust this configuration once. At the start of a task, run setup and reread [AGENTS.md](../AGENTS.md) or [CLAUDE.md](../CLAUDE.md) after it succeeds. Setup refreshes the managed English instructions.
 
-开始任务时运行 `mise run harness-setup` 刷新根指南，成功后重新阅读本仓的 `AGENTS.md` 或 `CLAUDE.md`。完整规则和本仓开发步骤见根 [CLAUDE.md](../CLAUDE.md)。
+```sh
+mise trust
+mise run harness-setup
+```
 
-用 `mise exec -- chrono-pr pr-reminders` 查看本地提醒，再运行 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。
+The default `pinned` policy reads the [mise recipe](../.config/mise/conf.d/chrono-harness.toml). In [template answers](template-answers.yml), `tool_versions` selects `stable`, `preview` or an exact tag per tool. To try each selected organization tool's latest preview, run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. Substitute `stable` or an exact `v` tag as needed. Restore the repository selection with ordinary setup. The same rules apply on branches, tags and detached HEAD.
 
-## 本仓验证
+<a id="本仓验证"></a>
+## Verify a change
 
-产品位于 [`crates/runner`](../crates/runner)。原生测试位于 [`crates/runner-tests`](../crates/runner-tests)。检查配置位于 [`.chrono-harness/check.json`](../.chrono-harness/check.json)，本仓 PR 会用已发布的 runner 检查候选。在仓库根目录运行 `mise exec -- ./check.sh`。已提交的开发分支以本地 `origin/dev` 的共同祖先为基线，已合入的提交检查其第一父提交。工作树有待提交文件时，执行当前源码的原生检查。
+From the repository root run `mise exec -- ./check.sh`. See the [product](../crates/runner) and [native tests](../crates/runner-tests).
 
-本仓 PR 使用已发布的 runner 核对候选。复验特定范围时，在干净候选检出中运行 `CHRONO_CHECK_BASE="$base_oid" mise exec -- ./check.sh`。没有本地目标分支或父提交时，提供已有的固定基线。要执行当前源码的完整原生检查，运行 `mise exec -- ./check.sh --native`。
+PRs check the candidate with a released Runner and [check.json](check.json). For a committed development branch, the baseline is the merge base with local `origin/dev`. An integrated commit uses its first parent. Uncommitted changes select native checks of the current source.
 
-## 工作树自动维护
+To reproduce a fixed range from a clean candidate, set `base_oid` to the full ID of an available baseline and run `CHRONO_CHECK_BASE="$base_oid" mise exec -- ./check.sh`. Supply a fixed baseline when the target branch or parent is missing. For a full native check of current source, run `mise exec -- ./check.sh --native`.
 
-在主检出运行 `mise run harness-setup` 会安装[固定版本](maintenance-worker.toml)的维护程序，每两小时检查一次[本仓登记](cleanup.json)。关联工作树连续闲置六小时后，维护程序核对使用者并先保全源码。原分支保持不变。未解除保护的目录继续保留。需要恢复时按[工作树恢复说明](https://github.com/chrono-harness/chrono-harness-worktree/blob/v0.1.36/README.md#到期工作树在哪一轮进入清理)读取回执中的原提交、暂存和工作区引用。
+## Check a pull request
 
-CI 和关联检出跳过安装。`CHRONO_WORKTREE_TIMER=off mise run harness-setup` 只跳过本次安装。停用已有服务请从主检出执行 `mise exec -- chrono-worktree host-maintenance-uninstall --host-root . --label-prefix chrono.worktree`。
+Run `mise exec -- chrono-pr pr-reminders` for local reminders. Query GitHub with `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` using the PR number and full head commit.
+
+<a id="工作树自动维护"></a>
+## Automatic worktree maintenance
+
+Running `mise run harness-setup` from the main checkout installs the [pinned worker](maintenance-worker.toml). Every two hours it checks this repository's [cleanup policy](cleanup.json). After six continuous idle hours in a linked worktree, the worker checks for active users and preserves the source before cleanup. The original branch stays unchanged. Protected directories stay in place. For recovery, use the [worktree instructions](https://github.com/chrono-harness/chrono-harness-worktree/blob/v0.1.36/README.md#到期工作树在哪一轮进入清理) to find the original commit, index and working tree references in the receipt.
+
+CI and linked checkouts skip installation. `CHRONO_WORKTREE_TIMER=off mise run harness-setup` skips installation for this invocation only. To disable an installed service, run `mise exec -- chrono-worktree host-maintenance-uninstall --host-root . --label-prefix chrono.worktree` from the main checkout.
