@@ -336,6 +336,17 @@
       }
     },
     {
+      "path": "docs/licenses/methodology-attribution.zh-CN.md",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": "docs/licenses/trureturing-Apache-2.0.txt",
       "owner": "runner",
       "surface": "documentation",
