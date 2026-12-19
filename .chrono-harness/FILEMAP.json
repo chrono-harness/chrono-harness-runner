@@ -50,6 +50,17 @@
       }
     },
     {
+      "path": "spec/catalog.zh-CN.json",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".chrono-harness/installer/chrono-distribution-linux-aarch64",
       "owner": "runner",
       "surface": "product",
@@ -314,6 +325,17 @@
       }
     },
     {
+      "path": "CLAUDE.zh-CN.md",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".github/workflows/dependabot-auto-merge.yml",
       "owner": "runner",
       "surface": "product",
@@ -347,7 +369,29 @@
       }
     },
     {
+      "path": ".github/ISSUE_TEMPLATE/bug.zh-CN.yml",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".github/ISSUE_TEMPLATE/documentation.yml",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/documentation.zh-CN.yml",
       "owner": "runner",
       "surface": "documentation",
       "cost": "unmeasured",
@@ -369,6 +413,17 @@
       }
     },
     {
+      "path": ".github/ISSUE_TEMPLATE/enhancement.zh-CN.yml",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".github/ISSUE_TEMPLATE/question.yml",
       "owner": "runner",
       "surface": "documentation",
@@ -380,7 +435,29 @@
       }
     },
     {
+      "path": ".github/ISSUE_TEMPLATE/question.zh-CN.yml",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".github/PULL_REQUEST_TEMPLATE.md",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".github/PULL_REQUEST_TEMPLATE.zh-CN.md",
       "owner": "runner",
       "surface": "documentation",
       "cost": "unmeasured",
@@ -460,6 +537,17 @@
     },
     {
       "path": ".chrono-harness/USAGE.md",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/USAGE.zh-CN.md",
       "owner": "runner",
       "surface": "documentation",
       "cost": "unmeasured",
@@ -736,6 +824,17 @@
     },
     {
       "path": "README.md",
+      "owner": "runner",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "README.zh-CN.md",
       "owner": "runner",
       "surface": "documentation",
       "cost": "unmeasured",

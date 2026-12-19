@@ -2242,19 +2242,56 @@ pub fn dispatch(args: &[&str]) -> CliOutput {
     )
 }
 #[cfg(not(verus_keep_ghost))]
-pub fn dispatch_observed(args: &[&str], entry: Value) -> CliOutput {
-    match args{
-    []|["help"]|["--help"]|["-h"]=>CliOutput{exit_code:0,stdout:"chrono-harness check\nchrono-harness check --unit ID\nchrono-harness check --collect\nchrono-harness check --config PROFILE --base OID --candidate OID\nConfigured short checks read .chrono-harness/config.json and produce their inputs automatically. Legacy explicit spelling is accepted only by legacy registered contracts. Full independent scopes require registered execution_units.\nUse --initial without --base for a parentless candidate. Use --context P for chrono-judge/v1 external judges. Use an explicit chrono-initial-check/v1 profile for root registry inventory. The configured-judges report records each selected judge, its process result and its verdict.\n".into(),stderr:String::new()},
-    ["--version"]|["-V"]=>CliOutput{exit_code:0,stdout:format!("chrono-harness {}\n",env!("CARGO_PKG_VERSION")),stderr:String::new()},
-    ["check",rest @ ..]=>match check(rest, entry){Ok(output)=>output,Err(e)=>CliOutput{exit_code:2,stdout:String::new(),stderr:format!("E_CHECK: {e}\n")}},
-    ["retention",rest @ ..]=>retained_artifacts::retention_command::command(rest),
-    ["retained-artifacts-v1"]=>retained_artifacts::session::command(),
-    ["retained-artifacts-v1", "--maintenance-round"] => {
-        let _round = maintenance_signal::RoundGuard::enter();
-        retained_artifacts::session::command()
+fn cli_message(english: &'static str, chinese: &'static str) -> &'static str {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty());
+    match locale.as_deref() {
+        Some("zh" | "zh-CN") => chinese,
+        Some(value) if value.starts_with("zh_CN") => chinese,
+        _ => english,
     }
-    _=>CliOutput{exit_code:2,stdout:String::new(),stderr:"E_USAGE: use --help\n".into()}
 }
+#[cfg(not(verus_keep_ghost))]
+pub fn dispatch_observed(args: &[&str], entry: Value) -> CliOutput {
+    match args {
+        [] | ["help"] | ["--help"] | ["-h"] => CliOutput {
+            exit_code: 0,
+            stdout: format!(
+                "chrono-harness check\nchrono-harness check --unit ID\nchrono-harness check --collect\nchrono-harness check --config PROFILE --base OID --candidate OID\n{}",
+                cli_message(
+                    "Configured short checks read .chrono-harness/config.json and produce their inputs automatically. Legacy explicit spelling is accepted only by legacy registered contracts. Full independent scopes require registered execution_units.\nUse --initial without --base for a parentless candidate. Use --context P for chrono-judge/v1 external judges. Use an explicit chrono-initial-check/v1 profile for root registry inventory. The configured-judges report records each selected judge, its process result and its verdict.\n",
+                    "短命令读取 .chrono-harness/config.json 并自动准备输入。旧式显式参数仅适用于对应的旧登记合同。完整的独立范围需要登记 execution_units。\n没有父提交时使用 --initial 并省略 --base。外部 chrono-judge/v1 判官使用 --context P。首次盘点根登记时显式指定 chrono-initial-check/v1 配置。configured-judges 报告列出每个选中判官、进程结果和判定。\n"
+                )
+            ),
+            stderr: String::new(),
+        },
+        ["--version"] | ["-V"] => CliOutput {
+            exit_code: 0,
+            stdout: format!("chrono-harness {}\n", env!("CARGO_PKG_VERSION")),
+            stderr: String::new(),
+        },
+        ["check", rest @ ..] => match check(rest, entry) {
+            Ok(output) => output,
+            Err(e) => CliOutput {
+                exit_code: 2,
+                stdout: String::new(),
+                stderr: format!("E_CHECK: {e}\n"),
+            },
+        },
+        ["retention", rest @ ..] => retained_artifacts::retention_command::command(rest),
+        ["retained-artifacts-v1"] => retained_artifacts::session::command(),
+        ["retained-artifacts-v1", "--maintenance-round"] => {
+            let _round = maintenance_signal::RoundGuard::enter();
+            retained_artifacts::session::command()
+        }
+        _ => CliOutput {
+            exit_code: 2,
+            stdout: String::new(),
+            stderr: cli_message("E_USAGE: use --help\n", "E_USAGE: 请用 --help 查看用法\n").into(),
+        },
+    }
 }
 #[cfg(not(verus_keep_ghost))]
 fn check(args: &[&str], entry: Value) -> Result<CliOutput, String> {
