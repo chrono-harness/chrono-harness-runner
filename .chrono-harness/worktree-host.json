@@ -1,0 +1,17 @@
+{
+  "registries": {
+    "filemap": ".chrono-harness/FILEMAP.json",
+    "projects": ".chrono-harness/projects.json",
+    "workflow": ".chrono-harness/worktree-branches.json"
+  },
+  "artifacts": [
+    {
+      "path": ".chrono-harness/bin/",
+      "tracked": false
+    },
+    {
+      "path": ".chrono-harness/state/",
+      "tracked": false
+    }
+  ]
+}
