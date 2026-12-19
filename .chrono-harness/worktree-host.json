@@ -2,7 +2,8 @@
   "registries": {
     "filemap": ".chrono-harness/FILEMAP.json",
     "projects": ".chrono-harness/projects.json",
-    "workflow": ".chrono-harness/worktree-branches.json"
+    "workflow": ".chrono-harness/worktree-branches.json",
+    "judges": ".chrono-harness/check.json"
   },
   "artifacts": [
     {
