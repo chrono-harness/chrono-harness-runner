@@ -1730,7 +1730,7 @@ impl Inventory {
         self.maintain_slots_reporting(slots, None)
     }
 
-    pub(super) fn maintain_slots_reporting(
+    pub(crate) fn maintain_slots_reporting(
         &self,
         slots: &[String],
         observer: Option<&mut dyn FnMut(&Value) -> Result<(), String>>,
