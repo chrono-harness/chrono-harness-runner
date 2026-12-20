@@ -608,6 +608,22 @@ pub fn valid_oid(bytes: &[u8]) -> (valid: bool)
     nonzero
 }
 
+/// Reject the wrong record shape before diagnosing the object ID.
+pub fn batch_blob_id(text: &str, width: usize, kind: Option<&str>) -> (out: Result<(), String>)
+    ensures
+        out.is_ok() == (text.spec_bytes().len() == width && (kind matches Some(k) && k@ == "blob"@)
+            && oid(text.spec_bytes())),
+        out.is_err() ==> out.unwrap_err()@ ==
+            if text.spec_bytes().len() != width || !(kind matches Some(k) && k@ == "blob"@) {
+                "expected exact blob metadata"@
+            } else { "expected full nonzero lowercase commit OID"@ },
+{
+    if text.as_bytes().len() != width || !matches!(kind, Some(k) if k == "blob") {
+        return Err("expected exact blob metadata".to_string());
+    }
+    full_oid(text)
+}
+
 /// 完整文本准入及原固定诊断；调用方不再另行维护成功／失败分支。
 pub fn full_oid(text: &str) -> (out: Result<(), String>)
     ensures

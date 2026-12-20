@@ -1,5 +1,7 @@
 //! A sealed producer tree, not a discovery list assembled during deletion.
 #![allow(unexpected_cfgs)]
+#[path = "seal_policy.rs"]
+pub mod seal_policy;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
@@ -208,14 +210,14 @@ fn stamp(m: &fs::Metadata) -> String {
 pub(super) fn observe(root: &Path, path: &str) -> Result<Entry, String> {
     let physical = entry_path(root, path)?;
     let m = fs::symlink_metadata(&physical).map_err(|e| e.to_string())?;
-    if !m.is_dir() && !m.is_file() && !m.file_type().is_symlink() {
-        return Err("special tree entry; preserve original".into());
-    }
+    let bytes =
+        seal_policy::entry_bytes(m.is_dir(), m.is_file(), m.file_type().is_symlink(), m.len())
+            .ok_or("special tree entry; preserve original")?;
     Ok(Entry {
         path: path.into(),
         identity: identity(&physical)?,
         stamp: stamp(&m),
-        bytes: if m.is_dir() { 0 } else { m.len() },
+        bytes,
         directory: m.is_dir(),
         allocated_bytes: {
             use std::os::unix::fs::MetadataExt;
@@ -286,12 +288,14 @@ impl Manifest {
                     self.sealed = true;
                 }
             }
-            Some(name) if name == "." || name == ".." => {
-                cursor.offset = next_offset;
-            }
             Some(name) => {
-                if self.entries.len() >= limit {
-                    return Err(SealError::TreeCapacity);
+                match seal_policy::child(&name, self.entries.len(), limit) {
+                    seal_policy::Child::Skip => {
+                        cursor.offset = next_offset;
+                        return Ok(());
+                    }
+                    seal_policy::Child::Full => return Err(SealError::TreeCapacity),
+                    seal_policy::Child::Observe => {}
                 }
                 let entry = observe(root, &format!("{}/{name}", cursor.entry.path))?;
                 let bytes = self

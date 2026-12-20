@@ -14,6 +14,22 @@ use vstd::vpanic as panic;
 
 verus! {
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn command_fields_reject_nul_and_only_keys_reject_equals_or_empty() {
+    let empty: [u8; 0] = [];
+    let equals = [97u8, 61u8, 98u8];
+    let nul = [97u8, 0u8];
+    expect_limit_true(!policy::valid_field(&empty, true));
+    expect_limit_true(policy::valid_field(&empty, false));
+    expect_limit_true(!policy::valid_field(&equals, true));
+    expect_limit_true(policy::valid_field(&equals, false));
+    expect_limit_true(!policy::valid_field(&nul, false));
+    let args: Vec<String> = Vec::new();
+    expect_limit_true(!policy::command_arguments(&empty, &args));
+    expect_limit_true(!policy::command_arguments(&nul, &args));
+    expect_limit_true(policy::command_arguments(&equals, &args));
+}
+
 // 前置条件由独立预期证明，普通 Rust 同时执行失败分支。
 fn expect_limit_true(actual: bool)
     requires actual,

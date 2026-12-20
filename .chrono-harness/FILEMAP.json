@@ -4,7 +4,7 @@
   "files": [
     {
       "path": "crates/runner/src/native_source.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -1291,7 +1291,7 @@
     },
     {
       "path": ".chrono-harness/runner-check/src/legacy.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -1344,7 +1344,7 @@
     },
     {
       "path": ".chrono-harness/native-commands/src/main.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -1565,7 +1565,7 @@
     },
     {
       "path": ".chrono-harness/runner-check/src/main.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -1586,7 +1586,7 @@
     },
     {
       "path": ".chrono-harness/runner-check/src/github.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -1607,7 +1607,7 @@
     },
     {
       "path": ".chrono-harness/runner-check/src/native.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -1628,7 +1628,7 @@
     },
     {
       "path": ".chrono-harness/runner-check/src/roots.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -1649,7 +1649,7 @@
     },
     {
       "path": ".chrono-harness/runner-check/src/policy.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -1768,6 +1768,26 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:identifiers"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
         }
       ],
       "verification": {
@@ -2473,7 +2493,7 @@
     },
     {
       "path": "crates/runner-tests/tests/verified_limits.rs",
-      "owner": "runner",
+      "owner": "resource-limits-tests",
       "surface": "test",
       "cost": "unmeasured",
       "edges": [
@@ -2484,6 +2504,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
         }
       ],
       "verification": {
@@ -2590,7 +2614,7 @@
     },
     {
       "path": "crates/runner-tests/tests/verified_sealed_member.rs",
-      "owner": "runner",
+      "owner": "sealed-member-tests",
       "surface": "test",
       "cost": "unmeasured",
       "edges": [
@@ -2601,6 +2625,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
         }
       ],
       "verification": {
@@ -2680,8 +2708,16 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:identifiers"
         }
-      ]
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     },
     {
       "path": "crates/proofs/verifier/Cargo.toml",
@@ -2728,6 +2764,22 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
         }
       ],
       "verification": {
@@ -2737,7 +2789,7 @@
     },
     {
       "path": "crates/runner/src/artifact_disposal.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -2762,7 +2814,7 @@
     },
     {
       "path": "crates/runner/src/canonical_request.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -2783,7 +2835,7 @@
     },
     {
       "path": "crates/runner/src/checkout.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -2804,7 +2856,7 @@
     },
     {
       "path": "crates/runner/src/command_stream.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -2837,7 +2889,7 @@
     },
     {
       "path": "crates/runner/src/observed_command.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -2870,7 +2922,7 @@
     },
     {
       "path": "crates/runner/src/facts.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -2895,7 +2947,7 @@
     },
     {
       "path": "crates/runner/src/git_facts_output.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -2920,7 +2972,7 @@
     },
     {
       "path": "crates/runner/src/git_facts_session.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -2949,7 +3001,7 @@
     },
     {
       "path": "crates/runner/src/judge_evidence.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -2974,13 +3026,17 @@
     },
     {
       "path": "crates/runner/src/facts_binding.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:identifiers"
         }
       ],
       "verification": {
@@ -3003,7 +3059,7 @@
     },
     {
       "path": "crates/runner/src/finding_registry.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3028,7 +3084,7 @@
     },
     {
       "path": "crates/runner/src/facts_configs.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3053,7 +3109,7 @@
     },
     {
       "path": "crates/runner/src/facts_inputs.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3078,7 +3134,7 @@
     },
     {
       "path": "crates/runner/src/full.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3103,7 +3159,7 @@
     },
     {
       "path": "crates/runner/src/judge_schedule.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3128,7 +3184,7 @@
     },
     {
       "path": "crates/runner/src/initial.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3149,7 +3205,7 @@
     },
     {
       "path": "crates/runner/src/input_file.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3174,7 +3230,7 @@
     },
     {
       "path": "crates/runner/src/installed_query.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3195,7 +3251,7 @@
     },
     {
       "path": "crates/runner/src/tool_version.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3220,7 +3276,7 @@
     },
     {
       "path": "crates/runner/src/invocation_query.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3245,7 +3301,7 @@
     },
     {
       "path": "crates/runner/src/lib.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3264,6 +3320,14 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits-tests"
         }
       ],
       "verification": {
@@ -3294,7 +3358,7 @@
     },
     {
       "path": "crates/runner/src/maintenance_signal.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3319,7 +3383,7 @@
     },
     {
       "path": "crates/runner/src/observation.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3344,7 +3408,7 @@
     },
     {
       "path": "crates/runner/src/ownership.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3369,7 +3433,7 @@
     },
     {
       "path": "crates/runner/src/prepared.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3394,7 +3458,7 @@
     },
     {
       "path": "crates/runner/src/prepared_artifacts.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3419,7 +3483,7 @@
     },
     {
       "path": "crates/runner/src/prepared_binding.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3444,7 +3508,7 @@
     },
     {
       "path": "crates/runner/src/process_child.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3477,7 +3541,7 @@
     },
     {
       "path": "crates/runner/src/diagnostic_session.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3502,7 +3566,7 @@
     },
     {
       "path": "crates/runner/src/trace_source.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3527,7 +3591,7 @@
     },
     {
       "path": "crates/runner/src/process_error.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3552,7 +3616,7 @@
     },
     {
       "path": "crates/runner/src/process_fds.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3585,7 +3649,7 @@
     },
     {
       "path": "crates/runner/src/process_ownership.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3606,7 +3670,7 @@
     },
     {
       "path": "crates/runner/src/publication.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3631,7 +3695,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3656,7 +3720,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/manifest.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3697,7 +3761,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/partition.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3722,7 +3786,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/retention.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3747,7 +3811,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/retention_command.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3772,7 +3836,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/session.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3805,7 +3869,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/session/directory.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3830,7 +3894,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/session/descriptors.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3863,7 +3927,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/session/inventory.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3888,7 +3952,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/session/publication.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3913,7 +3977,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/verified_release.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3938,7 +4002,7 @@
     },
     {
       "path": "crates/runner/src/route_evidence.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3963,7 +4027,7 @@
     },
     {
       "path": "crates/runner/src/scoped_report.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3988,7 +4052,7 @@
     },
     {
       "path": "crates/runner/src/short_console.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4013,7 +4077,7 @@
     },
     {
       "path": "crates/runner/src/source_coverage.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4038,7 +4102,7 @@
     },
     {
       "path": "crates/runner/src/source_endpoints.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4063,7 +4127,7 @@
     },
     {
       "path": "crates/runner/src/units.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4088,7 +4152,7 @@
     },
     {
       "path": "crates/runner/src/verified_cli.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4113,7 +4177,7 @@
     },
     {
       "path": "crates/proofs/verifier/src/verified_continuity.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4134,7 +4198,7 @@
     },
     {
       "path": "crates/runner/src/verified_export.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4159,7 +4223,7 @@
     },
     {
       "path": "crates/runner/src/verified_git_binding.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4184,7 +4248,7 @@
     },
     {
       "path": "crates/runner/src/verified_limits.rs",
-      "owner": "runner",
+      "owner": "resource-limits",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4250,7 +4314,7 @@
     },
     {
       "path": "crates/proofs/identifiers/src/lib.rs",
-      "owner": "runner",
+      "owner": "identifier-library",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4285,13 +4349,17 @@
           {
             "path": "crates/runner-tests/tests/verified_paths.rs",
             "operation": "verify.report-paths-tests"
+          },
+          {
+            "path": "crates/runner-tests/tests/blob_metadata.rs",
+            "operation": "verify.blob-metadata-tests"
           }
         ]
       }
     },
     {
       "path": "crates/runner/src/verified_paths.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4332,7 +4400,7 @@
     },
     {
       "path": "crates/runner/src/verified_scope.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4357,7 +4425,7 @@
     },
     {
       "path": "crates/proofs/verifier/src/verified_source_pipeline.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4378,7 +4446,7 @@
     },
     {
       "path": "crates/proofs/verifier/src/verified_sources.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4399,7 +4467,7 @@
     },
     {
       "path": "crates/runner/src/verified_status.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4424,7 +4492,7 @@
     },
     {
       "path": "crates/proofs/verifier/src/lib.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4445,7 +4513,7 @@
     },
     {
       "path": "crates/runner/src/wire.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4478,7 +4546,7 @@
     },
     {
       "path": "crates/test-process/src/lib.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4543,7 +4611,7 @@
     },
     {
       "path": ".chrono-harness/ci/host_adapters.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4606,7 +4674,7 @@
     },
     {
       "path": ".chrono-harness/ci/cargo-root-proof.rs",
-      "owner": "runner",
+      "owner": "runner-core",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4642,6 +4710,22 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
         }
       ],
       "verification": {
@@ -4699,6 +4783,64 @@
           {
             "path": "crates/runner-tests/tests/verified_cargo_admission.rs",
             "operation": "verify.cargo-admission-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/runner-tests/tests/blob_metadata.rs",
+      "owner": "identifiers",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:identifiers"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/blob_metadata.rs",
+            "operation": "verify.blob-metadata-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/runner/src/retained_artifacts/seal_policy.rs",
+      "owner": "sealed-member",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/retained_artifacts/manifest.rs",
+            "operation": "verify.sealed-member"
+          },
+          {
+            "path": "crates/runner-tests/tests/verified_sealed_member.rs",
+            "operation": "verify.sealed-member-tests"
           }
         ]
       }
@@ -4775,20 +4917,22 @@
     },
     "test:identifiers": {
       "operations": [
-        "verify.identifiers"
+        "verify.identifiers",
+        "verify.blob-metadata-tests"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
     },
     "test:resource-limits": {
       "operations": [
-        "verify.resource-limits"
+        "validate.rust-contracts.resource-limits"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
     },
     "test:resource-limits-tests": {
       "operations": [
+        "verify.resource-limits",
         "verify.resource-limits-tests"
       ],
       "timeout_seconds": 1800,
@@ -4796,13 +4940,14 @@
     },
     "test:sealed-member": {
       "operations": [
-        "verify.sealed-member"
+        "validate.rust-contracts.sealed-member"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
     },
     "test:sealed-member-tests": {
       "operations": [
+        "verify.sealed-member",
         "verify.sealed-member-tests"
       ],
       "timeout_seconds": 1800,

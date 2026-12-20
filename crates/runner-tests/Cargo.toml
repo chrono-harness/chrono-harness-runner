@@ -148,6 +148,10 @@ name = "maintenance_signal"
 path = "tests/maintenance_signal.rs"
 
 [[test]]
+name = "blob_metadata"
+path = "tests/blob_metadata.rs"
+
+[[test]]
 name = "verified_identifiers"
 path = "tests/verified_identifiers.rs"
 
