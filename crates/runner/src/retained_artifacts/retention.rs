@@ -362,7 +362,7 @@ struct Ledger {
     retired_leases: Vec<Node>,
 }
 #[cfg(not(verus_keep_ghost))]
-thread_local! {
+::std::thread_local! {
     static READ_SCOPES: RefCell<Vec<Weak<ReadInputs>>> = const { RefCell::new(Vec::new()) };
 }
 #[cfg(not(verus_keep_ghost))]
@@ -498,7 +498,9 @@ impl RoundClock {
     }
 }
 #[cfg(all(not(verus_keep_ghost), not(target_os = "macos")))]
-fn volume_attachment(_: &Path) -> Result<Option<String>, String> {
+use self::no_volume_attachment as volume_attachment;
+#[cfg(all(not(verus_keep_ghost), not(target_os = "macos")))]
+fn no_volume_attachment(_: &Path) -> Result<Option<String>, String> {
     Ok(None)
 }
 
@@ -5204,7 +5206,9 @@ fn clone_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> 
 }
 
 #[cfg(all(not(verus_keep_ghost), target_os = "linux"))]
-fn clone_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
+use self::reflink_into as clone_into;
+#[cfg(all(not(verus_keep_ghost), target_os = "linux"))]
+fn reflink_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let file = fs::OpenOptions::new()
         .create_new(true)
@@ -5284,7 +5288,7 @@ fn reserve_payload(file: &fs::File, length: u64) -> Result<(), String> {
 }
 
 #[cfg(all(feature = "retention-test", not(verus_keep_ghost)))]
-thread_local! {
+::std::thread_local! {
     static RESERVATION_ERROR: Cell<Option<std::io::Error>> = const { Cell::new(None) };
 }
 
