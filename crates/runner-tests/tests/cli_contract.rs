@@ -1513,10 +1513,9 @@ fn retained_reference_local_fixture_preserves_assertions_under_each_enclosing_so
 #[cfg(not(verus_keep_ghost))]
 fn retained_cli_config() -> Value {
     let shell = env!("CARGO_BIN_EXE_chrono-test-cli-child");
-    let shell_hash = chrono_harness::sha256(&fs::read(shell).unwrap());
     let producer = env!("CARGO_BIN_EXE_chrono-test-prepared-producer");
     json!({
-        "schema_version": 4,
+        "schema_version": 5,
         "runner": {"path": "chrono-harness"},
         "canonical_check": {
             "operation": "validate.delta",
@@ -1533,14 +1532,14 @@ fn retained_cli_config() -> Value {
         },
         "facts_git": {"tool": "git", "input": "git-bytes"},
         "tools": [
-            {"id": "git", "program": shell, "resolution": "PATH-once", "version_argv": ["git-version"], "expected_version": "git"},
-            {"id": "producer", "program": producer, "resolution": "PATH-once", "version_argv": ["version"], "expected_version": "prepared-producer 0.1.0"}
+            {"id": "git", "program": shell, "resolution": "PATH-once", "version_argv": ["git-version"]},
+            {"id": "producer", "program": producer, "resolution": "PATH-once", "version_argv": ["version"]}
         ],
         "environment": {
             "inherit": ["PATH", "CHRONO_CHECK_SOURCE", "CHRONO_TEST_AUTHENTICATION", "CHRONO_TEST_AUTHENTICATION_ABSENT"],
             "credential_environment": ["CHRONO_TEST_AUTHENTICATION", "CHRONO_TEST_AUTHENTICATION_ABSENT"],
             "values": {},
-            "inputs": [{"id": "git-bytes", "location": shell, "presence": "present", "sha256": shell_hash}]
+            "inputs": [{"id": "git-bytes", "location": shell, "presence": "present"}]
         },
         "artifacts": [{"path": ".chrono-harness/state/", "owner": "host", "kind": "evidence", "tracked": false}],
         "protocol": {"timeout_seconds": 15, "stdout_limit_bytes": 65536}
@@ -1574,12 +1573,31 @@ fn tool_version_query_applies_only_selected_minima_and_rejects_malformed_input()
         ("compile", "2.9.0"),
         ("compile", "git version 2.39.5 (Apple Git-154)"),
         ("lint", "unparsed"),
+        (
+            "compile",
+            "GNU bash, version 3.2.57(1)-release (arm64-apple-darwin24)\nCopyright (C) 2007 Free Software Foundation, Inc.\n",
+        ),
     ] {
         let output = query("2.9.0", consumer, observed);
         assert!(output.status.success(), "{output:?}");
         assert_eq!(
             serde_json::from_slice::<Value>(&output.stdout).unwrap(),
             json!({"ok":true})
+        );
+    }
+    for (version, ok) in [
+        ("2.99.9", false),
+        ("3.0.0", true),
+        ("5.2.1", true),
+        ("3.0.0-rc.1", false),
+    ] {
+        let line = format!(
+            "GNU bash, version {version}(1)-release (x86_64-pc-linux-gnu)\nCopyright (C) 2026\n"
+        );
+        assert_eq!(
+            query("3.0.0", "compile", &line).status.success(),
+            ok,
+            "{line}"
         );
     }
     for observed in [
@@ -1684,7 +1702,7 @@ fn prepared_request_preserves_first_policy_failure_and_both_profiles() {
         request.validate().unwrap_err(),
         "initial profile disagrees with binding"
     );
-    let initial_data = json!({"schema":"chrono-initial-check/v1","host_config":entry,"judges":[{"id":"registration","executable":".chrono-harness/bin/test-registration","version":"1","sha256":"a".repeat(64),"argv":[],"selector":"every-initial","after":[],"modes":["inventory"]}],"timeout_seconds":1,"stdout_limit_bytes":1024});
+    let initial_data = json!({"schema":"chrono-initial-check/v2","host_config":entry,"judges":[{"id":"registration","executable":".chrono-harness/bin/test-registration","argv":[],"selector":"every-initial","after":[],"modes":["inventory"]}],"timeout_seconds":1,"stdout_limit_bytes":1024});
     request.initial_profile = Some(ProfileBinding {
         path: initial.into(),
         sha256: write(initial, &initial_data),
@@ -1845,7 +1863,11 @@ fn prepare_enforces_only_the_selected_features_and_distinguishes_command_failure
     )
     .unwrap();
     let mut config = retained_cli_config();
-    fs::write(dir.path().join(".chrono-harness/ci/check.json"), b"{}").unwrap();
+    fs::write(
+        dir.path().join(".chrono-harness/ci/check.json"),
+        br#"{"schema":"chrono-ci-check/v3","policy":{"registration_config":".chrono-harness/config.json","facts_config":".chrono-harness/config.json"}}"#,
+    )
+    .unwrap();
     let run = |config: &Value| {
         fs::write(
             dir.path().join(".chrono-harness/config.json"),
@@ -2332,7 +2354,11 @@ fn full_unit_selector_rejects_legacy_profile_before_launch() {
         "one",
     ]);
     assert_eq!(r.exit_code, 2);
-    assert!(r.stderr.contains("full-v3"));
+    assert!(
+        r.stderr.contains("migrate active config to v5"),
+        "{}",
+        r.stderr
+    );
 }
 
 #[test]
@@ -2908,7 +2934,7 @@ fn selector_alias_and_parent_traversal_preserve_below_root_guards() {
         let marker = root.join(".chrono-harness/facts-launches");
         let tool = root.join(".chrono-harness/git-fixture");
         native_executable::install(CHILD, &tool).unwrap();
-        let target = json!({"schema_version":3,"facts_git":{"tool":"git","input":"git-bytes"},"tools":[{"id":"git","program":tool,"resolution":"PATH-once","version_argv":["--version"],"expected_version":"expected"}],"environment":{"inherit":[],"values":{},"inputs":[{"id":"git-bytes","location":tool,"presence":"present","sha256":chrono_harness::sha256(&fs::read(&tool).unwrap())}]},"protocol":{"timeout_seconds":5,"stdout_limit_bytes":4096}});
+        let target = json!({"schema_version":5,"facts_git":{"tool":"git","input":"git-bytes"},"tools":[{"id":"git","program":tool,"resolution":"PATH-once","version_argv":["--version"]}],"environment":{"inherit":[],"values":{},"inputs":[{"id":"git-bytes","location":tool,"presence":"present"}]},"protocol":{"timeout_seconds":5,"stdout_limit_bytes":4096}});
         fs::write(
             root.join(".chrono-harness/direct.json"),
             serde_json::to_vec(&target).unwrap(),

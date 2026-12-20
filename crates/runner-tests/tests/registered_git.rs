@@ -78,7 +78,10 @@ mod registry_receipts;
 use super::*;
 #[cfg(not(verus_keep_ghost))]
 use std::os::unix::fs::PermissionsExt;
-#[cfg(not(verus_keep_ghost))]
+#[cfg(verus_keep_ghost)]
+#[path = "registry_snapshot.rs"]
+mod snapshot_contract;
+
 #[path = "registered_git_inputs.rs"]
 mod git_inputs;
 
@@ -128,9 +131,6 @@ impl BoundHost {
         fs::create_dir_all(&state).unwrap();
         let program = state.join("chosen Git λ");
         let trace = state.join("chosen-git.trace");
-        let real = super::fixture_git();
-        let version = Command::new(&real).arg("--version").output().unwrap();
-        assert!(version.status.success());
         let helper = env!("CHRONO_TEST_GIT_PROFILE_BIN");
         fs::copy(helper, &program).unwrap();
         let shadow = state.join("ambient-bin");
@@ -143,15 +143,15 @@ impl BoundHost {
         fs::copy(helper, shadow.join("git")).unwrap();
         let mut config: Value =
             serde_json::from_slice(&fs::read(root.join(CONFIG)).unwrap()).unwrap();
-        config["schema_version"] = json!(3);
+        config["schema_version"] = json!(5);
         config["facts_git"] = json!({"tool":"facts-git","input":"facts-git-bytes"});
         config["tools"] = json!([{"id":"facts-git","program":program,"resolution":"PATH-once",
-            "version_argv":["--version"],"expected_version":String::from_utf8(version.stdout).unwrap().trim()}]);
+            "version_argv":["--version"]}]);
         config["environment"] = json!({"inherit":[],"values":{"PATH":std::env::var("PATH").unwrap(),
             "CHRONO_FACTS_TRACE":trace,"BOUND_FACTS_VALUE":"declared",
             "CHRONO_TEST_GIT_PROFILE":"registration","FACTS_GIT_MODE":mode,
             "GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null"},
-            "inputs":[{"id":"facts-git-bytes","location":program,"presence":"present","sha256":sha256(&fs::read(&program).unwrap())}]});
+            "inputs":[{"id":"facts-git-bytes","location":program,"presence":"present"}]});
         config["input_closure"] = json!({
             "status": "declared-complete",
             "unresolved": [],
@@ -486,28 +486,14 @@ fn registered_git_rejects_digest_and_version_before_object_acquisition() {
         let (exit, report, error) = h.run(false);
         assert_ne!(exit, 0, "{fault}: {report}");
         assert!(
-            error.contains("E_GIT_FACTS"),
+            error.contains("unexpected field in v5"),
             "named binding failure required: {fault}: {error} {report}"
         );
         assert!(
             !h.trace().contains("rev-parse"),
             "no objects may be read after binding failure"
         );
-        if fault == "digest" {
-            assert!(
-                h.trace().is_empty(),
-                "digest mismatch must precede any invocation"
-            );
-        } else {
-            assert_eq!(h.trace().trim(), "--version");
-            let processes = error_processes(&error);
-            assert!(
-                processes[0]["stdout"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("git version")
-            );
-        }
+        assert!(h.trace().is_empty(), "unexpected Git launch for {fault}");
     }
 }
 

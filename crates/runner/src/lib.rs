@@ -794,7 +794,7 @@ pub fn run_process(root: &Path, s: &CommandSpec, input: &[u8]) -> Result<Process
             root,
             s,
             input,
-            None,
+            Launch::Inherited,
             Duration::from_secs(s.timeout_seconds),
             None,
         )
@@ -825,7 +825,7 @@ pub fn run_process_observed(
         root,
         s,
         input,
-        Some(digest),
+        Launch::Observed(digest),
         Duration::from_secs(s.timeout_seconds),
         None,
     ))
@@ -843,7 +843,7 @@ pub fn run_process_observed_for(
         root,
         s,
         input,
-        Some(digest),
+        Launch::Observed(digest),
         timeout,
         None,
     ))
@@ -872,7 +872,7 @@ pub fn run_process_observed_forwarded_for(
         root,
         s,
         input,
-        Some(digest),
+        Launch::Observed(digest),
         timeout,
         s.output_limit_bytes,
         None,
@@ -886,13 +886,13 @@ pub(crate) fn run_process_observed_detailed(
     root: &Path,
     s: &CommandSpec,
     input: &[u8],
-    digest: &str,
+    digest: Option<&str>,
 ) -> Result<ProcessResult, ProcessFailure> {
     run_process_inner(
         root,
         s,
         input,
-        Some(digest),
+        digest.map_or(Launch::First, Launch::Observed),
         Duration::from_secs(s.timeout_seconds),
         None,
     )
@@ -1058,7 +1058,7 @@ pub fn run_process_observed_retained_for(
         root,
         s,
         input,
-        Some(digest),
+        Launch::Observed(digest),
         timeout,
         Some(evidence),
     ))
@@ -1227,7 +1227,7 @@ pub fn run_process_observed_data(
         root,
         s,
         input,
-        Some(digest),
+        Launch::Observed(digest),
         Duration::from_secs(s.timeout_seconds),
         stdout_limit,
         None,
@@ -1235,11 +1235,29 @@ pub fn run_process_observed_data(
     ))
 }
 #[cfg(not(verus_keep_ghost))]
+#[derive(Clone, Copy)]
+enum Launch<'a> {
+    Inherited,
+    First,
+    Observed(&'a str),
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl<'a> Launch<'a> {
+    fn digest(self) -> Option<&'a str> {
+        match self {
+            Self::Observed(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn run_process_inner(
     root: &Path,
     s: &CommandSpec,
     input: &[u8],
-    expected: Option<&str>,
+    launch: Launch<'_>,
     timeout: Duration,
     evidence: Option<&ProcessEvidence<'_>>,
 ) -> Result<ProcessResult, ProcessFailure> {
@@ -1247,7 +1265,7 @@ fn run_process_inner(
         root,
         s,
         input,
-        expected,
+        launch,
         timeout,
         s.output_limit_bytes,
         evidence,
@@ -1266,7 +1284,10 @@ fn run_process_inner(
             )
             .at("cwd", root.to_string_lossy().into_owned())
             .at("stdin_sha256", sha256(input))
-            .at("expected_executable_sha256", serde_json::json!(expected))
+            .at(
+                "expected_executable_sha256",
+                serde_json::json!(launch.digest()),
+            )
             .at("operation_started", false);
         failure
     })
@@ -1291,7 +1312,7 @@ fn run_process_inner_with_stdout(
     root: &Path,
     s: &CommandSpec,
     input: &[u8],
-    expected: Option<&str>,
+    launch: Launch<'_>,
     timeout: Duration,
     stdout_limit: usize,
     evidence: Option<&ProcessEvidence<'_>>,
@@ -1312,10 +1333,10 @@ fn run_process_inner_with_stdout(
     if !verified_limits::valid_output_limit(stdout_limit) {
         return Err("invalid immutable input transport bound".into());
     }
-    if expected.is_some() && !Path::new(&s.program).is_absolute() {
+    if !matches!(launch, Launch::Inherited) && !Path::new(&s.program).is_absolute() {
         return Err("bound executable must be absolute; no ambient PATH resolution".into());
     }
-    let executable = if expected.is_some() {
+    let executable = if !matches!(launch, Launch::Inherited) {
         PathBuf::from(&s.program)
     } else {
         resolve_program(root, &s.program, s.env.get("PATH").map(String::as_str))?
@@ -1348,7 +1369,7 @@ fn run_process_inner_with_stdout(
             publication,
         });
     let launcher_pid = std::process::id();
-    let mut environment = if expected.is_some() {
+    let mut environment = if !matches!(launch, Launch::Inherited) {
         s.env.clone()
     } else {
         let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
@@ -1356,9 +1377,9 @@ fn run_process_inner_with_stdout(
         env
     };
     let stdin_sha256 = sha256(input);
-    let hash = executable_digest(&executable, expected)?;
+    let hash = executable_digest(&executable, launch.digest())?;
     let mut command = Command::new(&executable);
-    if expected.is_some() {
+    if !matches!(launch, Launch::Inherited) {
         command.env_clear();
     }
     command
@@ -2261,8 +2282,8 @@ pub fn dispatch_observed(args: &[&str], entry: Value) -> CliOutput {
             stdout: format!(
                 "chrono-harness check\nchrono-harness check --unit ID\nchrono-harness check --collect\nchrono-harness check --config PROFILE --base OID --candidate OID\n{}",
                 cli_message(
-                    "Configured short checks read .chrono-harness/config.json and produce their inputs automatically. Legacy explicit spelling is accepted only by legacy registered contracts. Full independent scopes require registered execution_units.\nUse --initial without --base for a parentless candidate. Use --context P for chrono-judge/v1 external judges. Use an explicit chrono-initial-check/v1 profile for root registry inventory. The configured-judges report records each selected judge, its process result and its verdict.\n",
-                    "短命令读取 .chrono-harness/config.json 并自动准备输入。旧式显式参数仅适用于对应的旧登记合同。完整的独立范围需要登记 execution_units。\n没有父提交时使用 --initial 并省略 --base。外部 chrono-judge/v1 判官使用 --context P。首次盘点根登记时显式指定 chrono-initial-check/v1 配置。configured-judges 报告列出每个选中判官、进程结果和判定。\n"
+                    "Configured short checks read .chrono-harness/config.json and produce their inputs automatically. Legacy explicit spelling is accepted only by legacy registered contracts. Full independent scopes require registered execution_units.\nUse --initial without --base for a parentless candidate. Use --context P for chrono-judge/v1 external judges. Use an explicit chrono-initial-check/v2 profile for root registry inventory. The configured-judges report records each selected judge, its process result and its verdict.\n",
+                    "短命令读取 .chrono-harness/config.json 并自动准备输入。旧式显式参数仅适用于对应的旧登记合同。完整的独立范围需要登记 execution_units。\n没有父提交时使用 --initial 并省略 --base。外部 chrono-judge/v1 判官使用 --context P。首次盘点根登记时显式指定 chrono-initial-check/v2 配置。configured-judges 报告列出每个选中判官、进程结果和判定。\n"
                 )
             ),
             stderr: String::new(),
@@ -2638,15 +2659,16 @@ fn execute_check(
                 launch: &launch_path,
                 publication: None,
             };
-            run_process_observed_retained(
+            finish_detailed(run_process_inner(
                 &root,
                 &judge,
                 &input,
-                &file_identity(&path)?.0,
-                &evidence,
-            )
+                Launch::First,
+                Duration::from_secs(judge.timeout_seconds),
+                Some(&evidence),
+            ))
         } else {
-            run_process_observed(&root, &judge, &input, &file_identity(&path)?.0)
+            finish_detailed(run_process_observed_detailed(&root, &judge, &input, None))
         }
     } else {
         // The unprepared judge inherits its execution environment. Publish
@@ -2674,7 +2696,7 @@ fn execute_check(
             &root,
             &c.judge,
             &input,
-            None,
+            Launch::Inherited,
             Duration::from_secs(c.judge.timeout_seconds),
             evidence.as_ref(),
         )

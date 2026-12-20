@@ -314,8 +314,6 @@ fn fixture(case: serde_json::Value) -> (tempfile::TempDir, wire::Request, wire::
     let binding = wire::Binding {
         id: "fixture".into(),
         executable: "judge".into(),
-        version: "fixture".into(),
-        sha256: Some(sha256(&fs::read(path).unwrap())),
         argv: vec![],
         selector: "every-delta".into(),
         after: vec![],
@@ -455,7 +453,7 @@ fn judge_evidence_unit_tests_select_one_registered_unit_and_recover_after_errors
 fn independent_initial_judge_checks_the_sealed_request_and_profile() {
     let (_dir, mut request, binding) = initial_fixture(value!({}));
     let mut profile = value!({
-        "schema":"chrono-initial-check/v1","host_config":request.config_path,
+        "schema":"chrono-initial-check/v2","host_config":request.config_path,
         "judges":[binding],"timeout_seconds":1,"stdout_limit_bytes":4096
     });
     let valid_request = value!({"operation":"validate-initial-request","request":request});
@@ -546,14 +544,14 @@ fn initial_transport_has_one_endpoint_and_preserves_real_response_failures() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
-fn initial_transport_rejects_wrong_mode_digest_and_base_placeholder_before_launch() {
+fn initial_transport_rejects_wrong_mode_path_and_base_placeholder_before_launch() {
     let (dir, request, original) = initial_fixture(value!({"marker":"ran"}));
-    for case in ["mode", "digest", "base", "request"] {
+    for case in ["mode", "path", "base", "request"] {
         let mut binding = original.clone();
         let mut request = request.clone();
         match case {
             "mode" => binding.modes = vec!["evaluate".into()],
-            "digest" => binding.sha256 = Some("0".repeat(64)),
+            "path" => binding.executable = "../outside".into(),
             "base" => binding.argv.push("{base}".into()),
             "request" => request.candidate.commit = "f".repeat(40),
             _ => unreachable!(),
@@ -590,7 +588,7 @@ fn configure_bound_fixture(
         .unwrap(),
     )
     .unwrap();
-    binding.sha256 = Some(sha256(&fs::read(dir.join("judge")).unwrap()));
+    assert_eq!(binding.executable, "judge");
 }
 #[cfg(not(verus_keep_ghost))]
 fn assert_bound_evidence(failure: wire::TransportFailure, timeout: bool) {
@@ -759,7 +757,7 @@ fn evidence_exists_and_is_bound_to_bytes() {
 }
 #[test]
 #[cfg(not(verus_keep_ghost))]
-fn digest_checked_before_launch_environment_cleared_and_literal_argv() {
+fn independent_execution_reobserves_image_clears_environment_and_preserves_literal_argv() {
     let literal = "literal $HOME `whoami` ' \"";
     let (dir, r, mut b) = fixture(value!({"kind":"environment", "argument":literal}));
     b.argv = vec![literal.into()];
@@ -767,18 +765,10 @@ fn digest_checked_before_launch_environment_cleared_and_literal_argv() {
     let outcome = wire::invoke(&r, &b, &env, FIXTURE_TIMEOUT_SECONDS, 8192);
     assert!(outcome.is_ok(), "{outcome:?}");
     let replacement_digest = sha256(&fs::read(PROCESS_FIXTURE).unwrap());
-    assert_ne!(b.sha256.as_deref(), Some(replacement_digest.as_str()));
+    assert_ne!(outcome.unwrap().1.sha256, replacement_digest);
     replace_judge(dir.path(), PROCESS_FIXTURE);
     b.argv = vec!["marker".into(), "launched".into()];
-    assert!(
-        wire::invoke(&r, &b, &env, FIXTURE_TIMEOUT_SECONDS, 8192)
-            .unwrap_err()
-            .contains("digest")
-    );
-    assert!(!dir.path().join("launched").exists());
-    // The substituted native executable can actually produce the forbidden
-    // effect; an invalid executable must not make the negative check vacuous.
-    b.sha256 = Some(replacement_digest);
+    // A fresh invocation observes this new executable and still rejects its invalid response.
     assert!(wire::invoke(&r, &b, &env, FIXTURE_TIMEOUT_SECONDS, 8192).is_err());
     assert_eq!(fs::read(dir.path().join("launched")).unwrap(), b"yes");
 }
@@ -1094,9 +1084,7 @@ fn execution_self_diagnostic_rejects_forged_transport_failure_for_valid_executio
 #[cfg(not(verus_keep_ghost))]
 fn execution_self_diagnostic_rejects_mutated_prelaunch_error_records() {
     let (_dir, request, mut binding) = fixture(value!({}));
-    // A bad executable digest fails before a child is launched and therefore
-    // exercises the error-record branch rather than the executed branch.
-    binding.sha256 = Some("0".repeat(64));
+    binding.executable = "missing-judge".into();
     let (status, records) = chrono_harness::full::execute(
         &request,
         std::slice::from_ref(&binding),
@@ -1146,13 +1134,12 @@ fn execution_self_diagnostic_rejects_mutated_prelaunch_error_records() {
 #[cfg(not(verus_keep_ghost))]
 fn prelaunch_diagnostics_retain_native_causes_and_unstarted_context() {
     use std::os::unix::fs::PermissionsExt;
-    for case in ["missing", "permission", "digest"] {
-        let (dir, request, mut binding) = fixture(value!({"marker":"must-not-run"}));
+    for case in ["missing", "permission"] {
+        let (dir, request, binding) = fixture(value!({"marker":"must-not-run"}));
         let path = dir.path().join("judge");
         match case {
             "missing" => fs::remove_file(&path).unwrap(),
             "permission" => fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap(),
-            "digest" => binding.sha256 = Some("0".repeat(64)),
             _ => unreachable!(),
         }
         let (status, rows) = chrono_harness::full::execute(
@@ -1184,12 +1171,10 @@ fn prelaunch_diagnostics_retain_native_causes_and_unstarted_context() {
             match case {
                 "missing" => "E_PROCESS_EXECUTABLE_READ",
                 "permission" => "E_PROCESS_SPAWN",
-                _ => "E_PROCESS_EXECUTABLE_DIGEST",
+                _ => unreachable!(),
             }
         );
-        if case == "digest" {
-            assert!(cause["source"].is_null());
-        } else {
+        {
             assert_eq!(cause["source"]["source"]["type"], "std::io::Error");
             assert_eq!(
                 cause["source"]["source"]["native_code"],
@@ -1258,7 +1243,6 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
     use std::process::Command;
     for case in [
         "missing",
-        "digest",
         "healthy",
         "publication",
         "publication-both",
@@ -1268,7 +1252,6 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
         "publication-adopted",
         "publication-healthy-adopted",
         "missing-adopted",
-        "digest-adopted",
     ] {
         let adopted = case.ends_with("-adopted");
         let case = case.strip_suffix("-adopted").unwrap_or(case);
@@ -1314,18 +1297,18 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
         if case == "missing" {
             binding.executable = "unstarted-judge".into();
         }
-        if case == "digest" {
-            binding.sha256 = Some("0".repeat(64));
-        }
         let mut blocked = binding.clone();
         blocked.id = "dependent".into();
         blocked.after = vec![binding.id.clone()];
         for (name, bytes) in [
             (
                 "config",
-                value!({"schema_version":2,"registries":{"judges":".chrono-harness/judges.json","projects":".chrono-harness/projects.json","filemap":".chrono-harness/filemap.json","workflow":".chrono-harness/workflow.json"},"environment":{"inherit":[],"values":{}},"protocol":{"id":"chrono-judge/v1","encoding":"UTF-8","timeout_seconds":30,"stdout_limit_bytes":16384},"artifacts":[{"path":".chrono-harness/state/"}]}),
+                value!({"schema_version":5,"facts_git":{"tool":"git"},"tools":[{"id":"git","program":chrono_harness::resolve_program(root,"git",None).unwrap(),"resolution":"PATH-once","version_argv":["--version"]}],"registries":{"judges":".chrono-harness/judges.json","projects":".chrono-harness/projects.json","filemap":".chrono-harness/filemap.json","workflow":".chrono-harness/workflow.json"},"environment":{"inherit":[],"values":{}},"protocol":{"id":"chrono-judge/v1","encoding":"UTF-8","timeout_seconds":30,"stdout_limit_bytes":16384},"artifacts":[{"path":".chrono-harness/state/"}]}),
             ),
-            ("judges", value!({"judges":[binding,blocked]})),
+            (
+                "judges",
+                value!({"schema_version":2,"judges":[binding,blocked]}),
+            ),
             ("projects", value!({})),
             ("filemap", value!({})),
             ("workflow", value!({})),
@@ -1772,8 +1755,6 @@ fn scoped_requests_seal_admitted_unit_assignments() {
     let mut binding = wire::Binding {
         id: "routes".into(),
         executable: "routes".into(),
-        version: "fixture".into(),
-        sha256: None,
         argv: vec![],
         selector: "every-delta".into(),
         after: vec![],
@@ -2261,7 +2242,7 @@ fn retained_launch_publication_failure_preserves_original_process() {
         dir.path(),
         &spec,
         &[],
-        binding.sha256.as_deref().unwrap(),
+        &sha256(&fs::read(dir.path().join(&binding.executable)).unwrap()),
         &chrono_harness::ProcessEvidence {
             root: dir.path(),
             stdout: &dir.path().join("original.stdout"),
@@ -2277,7 +2258,10 @@ fn retained_launch_publication_failure_preserves_original_process() {
     assert_eq!(result.argv, [spec.program]);
     assert_eq!(result.cwd, fs::canonicalize(dir.path()).unwrap());
     assert_eq!(result.environment, spec.env);
-    assert_eq!(result.sha256, binding.sha256.unwrap());
+    assert_eq!(
+        result.sha256,
+        sha256(&fs::read(dir.path().join(&binding.executable)).unwrap())
+    );
     assert!(
         result
             .failure
@@ -2414,7 +2398,10 @@ fn retained_stream_publication_failure_preserves_bytes_after_partial_write() {
     assert_eq!(result.argv, [dir.path().join("judge").to_string_lossy()]);
     assert_eq!(result.cwd, fs::canonicalize(dir.path()).unwrap());
     assert_eq!(result.environment["BOUND_VALUE"], "retained");
-    assert_eq!(result.sha256, binding.sha256.unwrap());
+    assert_eq!(
+        result.sha256,
+        sha256(&fs::read(dir.path().join(&binding.executable)).unwrap())
+    );
     let failure = result.failure.as_deref().unwrap();
     for source in ["stdout original:", "stderr original:"] {
         assert!(failure.contains(source), "{failure}");
@@ -3817,7 +3804,6 @@ fn signal_termination_preserves_actual_pid_and_streams_without_reclassifying_nor
 fn signal_termination_precedes_json_decode_for_delta_and_initial_transport() {
     let (dir, request, mut binding) = fixture(value!({}));
     replace_judge(dir.path(), PROCESS_FIXTURE);
-    binding.sha256 = Some(sha256(&fs::read(PROCESS_FIXTURE).unwrap()));
     binding.argv = vec!["terminated".into(), "empty".into()];
     let failure = wire::invoke_detailed(
         &request,
@@ -3837,7 +3823,6 @@ fn signal_termination_precedes_json_decode_for_delta_and_initial_transport() {
 
     let (dir, request, mut binding) = initial_fixture(value!({}));
     replace_judge(dir.path(), PROCESS_FIXTURE);
-    binding.sha256 = Some(sha256(&fs::read(PROCESS_FIXTURE).unwrap()));
     binding.argv = vec!["terminated".into(), "empty".into()];
     let failure = chrono_harness::initial::invoke(
         &request,
@@ -4322,7 +4307,6 @@ fn initial_and_full_judges_run_a_digest_pinned_installed_executable() {
     let alias = bin.join("judge");
     symlink(&target, &alias).unwrap();
     binding.executable = ".chrono-harness/bin/judge".into();
-    binding.version = "fixture".into();
     let run = |b: &wire::Binding| {
         chrono_harness::initial::invoke(
             &initial,
@@ -4377,25 +4361,14 @@ fn initial_and_full_judges_run_a_digest_pinned_installed_executable() {
     binding.selector = "every-initial".into();
     binding.modes = vec!["inventory".into()];
     fs::remove_file(root.path().join("ran")).unwrap();
-    for (version, digest) in [
-        ("wrong", binding.sha256.clone()),
-        ("fixture", Some("0".repeat(64))),
-        ("fixture", None),
+    for (field, value) in [
+        ("version", value!("fixture")),
+        ("sha256", value!(null)),
+        ("size", value!(0)),
     ] {
-        let invalid = wire::Binding {
-            version: version.into(),
-            sha256: digest,
-            ..binding.clone()
-        };
-        let failure = run(&invalid).unwrap_err();
-        if version == "wrong" {
-            assert_eq!(
-                failure.diagnostic().error.error.context["version_process"]["stdout"],
-                "judge fixture\n"
-            );
-        } else {
-            assert!(query(&invalid)["Err"].is_string());
-        }
+        let mut invalid = serde_json::to_value(&binding).unwrap();
+        invalid[field] = value;
+        assert!(serde_json::from_value::<wire::Binding>(invalid).is_err());
         assert!(!root.path().join("ran").exists());
     }
     assert!(chrono_harness::no_symlink_parents(root.path(), &binding.executable).is_err());

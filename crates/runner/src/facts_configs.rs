@@ -68,7 +68,6 @@ pub(crate) struct Selection {
 #[cfg(not(verus_keep_ghost))]
 pub(crate) struct RegistryTarget<'a> {
     pub path: &'a str,
-    pub sha256: Option<&'a str>,
     pub platform: Option<&'a str>,
 }
 
@@ -85,6 +84,120 @@ pub struct Identity {
     pub selection: Option<Value>,
 }
 
+/// Admission is checked before any configured tool can run. Registration
+/// owns the complete cross-document graph and the semantics of each locator.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn current(config: &Value) -> Result<(), String> {
+    if config["schema_version"] != 5 {
+        return Err("schema_version: migrate active config to v5".into());
+    }
+    let fields = |row: &Value, path: &str, allowed: &[&str]| -> Result<(), String> {
+        let object = row
+            .as_object()
+            .ok_or_else(|| format!("{path}: expected object"))?;
+        if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+            return Err(format!("{path}.{key}: unexpected field in v5"));
+        }
+        Ok(())
+    };
+    fields(
+        config,
+        "$",
+        &[
+            "schema_version",
+            "status",
+            "enforcement",
+            "runner",
+            "registries",
+            "tools",
+            "artifacts",
+            "facts_git",
+            "protocol",
+            "canonical_check",
+            "environment",
+            "input_closure",
+            "semantic_fields",
+            "execution_units",
+        ],
+    )?;
+    if let Some(runner) = config.get("runner") {
+        fields(runner, "runner", &["path"])?;
+        crate::relative_path(runner["path"].as_str().ok_or("runner.path")?)?;
+    }
+    for (i, tool) in config["tools"]
+        .as_array()
+        .ok_or("tools: expected array")?
+        .iter()
+        .enumerate()
+    {
+        let path = format!("tools[{i}]");
+        fields(
+            tool,
+            &path,
+            &[
+                "id",
+                "program",
+                "resolution",
+                "version_argv",
+                "version_requirements",
+            ],
+        )?;
+        crate::tool_version::validate(tool).map_err(|e| format!("{path}: {e}"))?;
+    }
+    let env = &config["environment"];
+    fields(
+        env,
+        "environment",
+        &["inherit", "values", "credential_environment", "inputs"],
+    )?;
+    if let Some(inputs) = env.get("inputs") {
+        for (i, input) in inputs
+            .as_array()
+            .ok_or("environment.inputs: expected array")?
+            .iter()
+            .enumerate()
+        {
+            let path = format!("environment.inputs[{i}]");
+            fields(
+                input,
+                &path,
+                &[
+                    "id",
+                    "location",
+                    "presence",
+                    "relative_to_tool",
+                    "relative_to_sysroot",
+                    "sdk_alias",
+                    "system_alias",
+                    "xcrun_tool",
+                ],
+            )?;
+            if let Some(sysroot) = input.get("relative_to_sysroot") {
+                fields(
+                    sysroot,
+                    &format!("{path}.relative_to_sysroot"),
+                    &["tool", "target"],
+                )?;
+            }
+            for name in ["sdk_alias", "system_alias"] {
+                if let Some(alias) = input.get(name) {
+                    let path = format!("{path}.{name}");
+                    fields(alias, &path, &["platform", "sdk_root", "resolved", "links"])?;
+                    for (index, link) in alias["links"]
+                        .as_array()
+                        .ok_or("alias.links")?
+                        .iter()
+                        .enumerate()
+                    {
+                        fields(link, &format!("{path}.links[{index}]"), &["path", "target"])?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A direct policy keeps its original semantics. A selector has one level only;
 /// all paths are host declarations, and unsupported platforms have no fallback.
 #[cfg(not(verus_keep_ghost))]
@@ -93,9 +206,27 @@ pub(crate) fn load(
     path: &str,
 ) -> Result<(String, Vec<u8>, Value, Option<Selection>), String> {
     let bytes = fs::read(no_symlink_parents(root, path)?).map_err(|e| e.to_string())?;
-    resolve(path, bytes, |target| {
+    let resolved = resolve(path, bytes, |target| {
         fs::read(no_symlink_parents(root, target)?).map_err(|e| e.to_string())
     })
+    .map_err(|e| format!("{path}: {e}"))?;
+    if resolved.2["schema"] == "chrono-initial-check/v1" {
+        return Err(format!(
+            "{path}.schema: migrate initial profile to chrono-initial-check/v2"
+        ));
+    }
+    if !matches!(
+        resolved.2["schema"].as_str(),
+        Some(
+            "chrono-ci-check/v1"
+                | "chrono-ci-check/v2"
+                | "chrono-ci-check/v3"
+                | crate::initial::PROFILE
+        )
+    ) {
+        current(&resolved.2).map_err(|e| format!("{}: {e}", resolved.0))?;
+    }
+    Ok(resolved)
 }
 
 /// Resolve a selector from bytes belonging to a fixed endpoint.  The reader
@@ -166,24 +297,15 @@ pub(crate) fn resolve_target(
             .as_str()
             .ok_or("Git selector program required")?;
         let rows = host["configurations"].as_array().unwrap();
-        let index = if let Some(target) = target {
-            // Current executable identities retain each endpoint's explicit
-            // target. Otherwise only the candidate-declared data path is eligible;
-            // it never admits an executable or selects an unregistered policy.
-            select_git_target(&JsonTargetRows(rows), target.sha256, Some(target.path)).ok_or_else(
-                || {
-                    format!(
-                        "Git config selector has no bound registry policy path for {platform}: {}",
-                        target.path
-                    )
-                },
-            )?
-        } else {
-            let hash =
-                sha256(&fs::read(program).map_err(|e| format!("Git selector executable: {e}"))?);
-            select_git_target(&JsonTargetRows(rows), Some(&hash), None)
-                .ok_or_else(|| format!("Git config selector has no registered executable identity for {platform}: {program} sha256={hash}"))?
-        };
+        let target = target
+            .ok_or("migrate active Git selector to chrono-git-configs/v1 (platform paths)")?;
+        let index =
+            select_git_target(&JsonTargetRows(rows), None, Some(target.path)).ok_or_else(|| {
+                format!(
+                    "Git config selector has no bound registry policy path for {platform}: {}",
+                    target.path
+                )
+            })?;
         let row = &rows[index];
         identity = Some((program, row["sha256"].as_str().unwrap()));
         if version3 {
@@ -200,13 +322,30 @@ pub(crate) fn resolve_target(
         selected_config.get("schema").is_some(),
     )?;
     if let Some((program, hash)) = identity {
-        let declared = crate::facts_binding::declaration(&selected_config)?;
-        let (tool, input) = (declared.tool, declared.input);
+        // Historical selectors are data only. Check their original links
+        // without granting the historical policy execution authority.
+        let lookup = |rows: &Value, name: &str| -> Result<Value, String> {
+            let key = selected_config["facts_git"][name]
+                .as_str()
+                .ok_or("missing historical reference")?;
+            let mut matches = rows
+                .as_array()
+                .ok_or("historical reference array")?
+                .iter()
+                .filter(|row| row["id"] == key);
+            let first = matches.next().ok_or("missing historical reference")?;
+            if matches.next().is_some() {
+                return Err("ambiguous historical reference".into());
+            }
+            Ok(first.clone())
+        };
+        let tool = lookup(&selected_config["tools"], "tool")?;
+        let input = lookup(&selected_config["environment"]["inputs"], "input")?;
         admit_selector_binding(
             program,
             hash,
             tool["program"].as_str(),
-            input.map(|value| (value["location"].as_str(), value["sha256"].as_str())),
+            Some((input["location"].as_str(), input["sha256"].as_str())),
         )?;
     }
     let mut observation = value!({"schema":"chrono-git-config-selection/v1",
@@ -274,13 +413,11 @@ pub(crate) fn identity_for_selection(
                 &targets,
                 &CapturedRegistry(values),
             )?,
-            sha256: None,
             platform: Some(platform),
         })
     } else {
         source.map(|_| RegistryTarget {
             path,
-            sha256: None,
             platform: Some(platform),
         })
     };
@@ -342,7 +479,6 @@ pub(crate) fn unit_target<'a>(
         return Ok(RegistryTarget {
             path: selected,
             platform: Some(platform),
-            sha256: None,
         });
     }
     if host["program"] != program {
@@ -364,7 +500,6 @@ pub(crate) fn unit_target<'a>(
     Ok(RegistryTarget {
         path: selection["registry_path"].as_str().unwrap_or(selected),
         platform: Some(platform),
-        sha256: Some(digest),
     })
 }
 

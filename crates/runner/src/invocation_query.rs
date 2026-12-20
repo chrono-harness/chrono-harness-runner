@@ -75,7 +75,7 @@ pub(super) fn serve(input: impl Read, mut output: impl Write) -> Result<(), Stri
             config,
             admit_entry,
         } => {
-            let short = config["schema_version"] == 4;
+            let short = config["schema_version"] == 5;
             let initial = request.base.is_none();
             if initial && !short {
                 return Err("initial scoped invocation requires short configuration".into());
@@ -150,7 +150,7 @@ pub(super) fn serve(input: impl Read, mut output: impl Write) -> Result<(), Stri
                 &argv,
                 &json!({"base":request.base.commit,"candidate":request.candidate.commit}),
             )?;
-            if config["schema_version"] == 4 {
+            if config["schema_version"] == 5 {
                 crate::prepared::validate_binding(
                     &request.candidate.root,
                     &config,

@@ -62,6 +62,18 @@ mod adapter {
     // Metadata such as "(Apple Git-154)" cannot supply a second release.
     fn observed(stdout: &str) -> Option<Version> {
         let text = stdout.trim();
+        // Bash prints licensing text after its release and build number.
+        if let Some(bash) = text.strip_prefix("GNU bash, version ") {
+            let (release, build) = bash.lines().next()?.split_once('(')?;
+            let (number, target) = build.split_once(")-release (")?;
+            if number.is_empty()
+                || !number.bytes().all(|b| b.is_ascii_digit())
+                || target.strip_suffix(')')?.is_empty()
+            {
+                return None;
+            }
+            return triple(release);
+        }
         if text.contains(['\r', '\n']) {
             return None;
         }
@@ -128,16 +140,8 @@ mod adapter {
     }
 
     fn requirements(tool: &Value) -> Result<Vec<Requirement>, String> {
-        match tool.get("expected_version") {
-            Some(Value::String(exact)) if !exact.trim().is_empty() => {
-                if tool.get("version_requirements").is_some() {
-                    return Err(
-                        "expected_version and version_requirements are mutually exclusive".into(),
-                    );
-                }
-            }
-            None | Some(Value::Null) => (),
-            _ => return Err("expected_version must be omitted, null or nonempty text".into()),
+        if tool.get("expected_version").is_some() {
+            return Err("unexpected expected_version in v5 tool declaration".into());
         }
         let Some(rows) = tool.get("version_requirements") else {
             return Ok(vec![]);
@@ -159,7 +163,12 @@ mod adapter {
     }
 
     pub(crate) fn serve(input: impl Read, output: impl Write) -> Result<(), String> {
-        let query: Query = serde_json::from_reader(input).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        input
+            .take(64 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        let query: Query = crate::decode(&bytes)?;
         let consumers = query
             .consumers
             .iter()

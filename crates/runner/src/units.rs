@@ -443,7 +443,7 @@ pub fn full_execution_units(
         profile
             .get("schema_version")
             .and_then(serde_json::Value::as_u64),
-        Some(3 | 4)
+        Some(3 | 4 | 5)
     ) {
         return Ok(None);
     }
@@ -525,7 +525,7 @@ pub fn artifact_path(path: &str) -> Result<(), String> {
 #[cfg(not(verus_keep_ghost))]
 impl Scope {
     pub fn contract_argv(&self, profile: &serde_json::Value) -> Vec<String> {
-        if profile["schema_version"] == 4 {
+        if profile["schema_version"] == 5 {
             self.short_argv()
         } else {
             self.argv().to_vec()

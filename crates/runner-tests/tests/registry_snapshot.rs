@@ -1,16 +1,38 @@
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+fn expected_inventory_delta(has_baseline: bool) -> (count: Option<usize>)
+    ensures count == if has_baseline { Some(1usize) } else { None },
+{
+    if has_baseline { Some(1) } else { None }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[path = "support/git_fixture.rs"]
 mod git_fixture;
+#[cfg(not(verus_keep_ghost))]
 #[path = "support/native_executable.rs"]
 mod native_executable;
+#[cfg(not(verus_keep_ghost))]
 use chrono_harness::facts;
+#[cfg(not(verus_keep_ghost))]
 use serde_json::json;
+#[cfg(not(verus_keep_ghost))]
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
+#[cfg(not(verus_keep_ghost))]
 #[path = "checkout.rs"]
 mod checkout;
 
+#[cfg(not(verus_keep_ghost))]
 const CONFIG: &str = ".chrono-harness/config with spaces.json";
 
+#[cfg(not(verus_keep_ghost))]
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new(git_fixture::program())
         .arg("-C")
@@ -39,12 +61,14 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(result.stdout).unwrap().trim().into()
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn commit(root: &Path) -> String {
     git(root, &["add", "--all"]);
     git(root, &["commit", "-qm", "fixture"]);
     git(root, &["rev-parse", "HEAD"])
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn fixture() -> (tempfile::TempDir, BTreeMap<String, Vec<u8>>, String) {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join(".chrono-harness")).unwrap();
@@ -280,8 +304,22 @@ fn registration_inventory_uses_the_observed_candidate_and_optional_baseline() {
     ) {
         return;
     }
-    let (dir, _, before) = fixture();
+    let (dir, _, _) = fixture();
     let root = fs::canonicalize(dir.path()).unwrap();
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(CONFIG)).unwrap()).unwrap();
+    config.as_object_mut().unwrap().remove("future_field");
+    config["schema_version"] = json!(5);
+    config["facts_git"] = json!({"tool":"git"});
+    config["tools"] = json!([{"id":"git","program":env!("CHRONO_TEST_GIT"),"resolution":"PATH-once","version_argv":["--version"]}]);
+    config["environment"] = json!({"inherit":["PATH"],"values":{},"inputs":[]});
+    config["protocol"] = json!({"timeout_seconds":30,"stdout_limit_bytes":1048576});
+    fs::write(root.join(CONFIG), serde_json::to_vec(&config).unwrap()).unwrap();
+    let before = commit(&root);
+    let observed = chrono_harness::facts::Reader::for_config(&root, CONFIG)
+        .unwrap()
+        .observation();
+    let facts = json!({"environment":observed["environment"],"git_facts":observed});
     let path = "registered café.txt";
     fs::write(root.join(path), b"added\n").unwrap();
     let candidate = commit(&root);
@@ -314,8 +352,8 @@ fn registration_inventory_uses_the_observed_candidate_and_optional_baseline() {
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
     };
-    let initial = run(None, json!({}));
-    assert_eq!(initial[0], Ok(json!({"bound":false})));
+    let initial = run(None, facts.clone());
+    assert_eq!(initial[0], Ok(json!({"bound":true})));
     assert_eq!(
         initial[9],
         Err("E_PROTOCOL: no registered CI output binding".into())
@@ -335,16 +373,23 @@ fn registration_inventory_uses_the_observed_candidate_and_optional_baseline() {
     );
     assert_eq!(initial[1], Ok(json!(root)));
     let inventory = initial[2].as_ref().unwrap();
+    assert_eq!(
+        inventory["delta"].as_array().map(Vec::len),
+        expected_inventory_delta(false)
+    );
     assert!(inventory["delta"].is_null());
     assert_eq!(
         inventory["entries"][path],
         json!({"kind":"blob","mode":"100644"})
     );
     assert!(initial[3].is_err());
-    assert_eq!(initial[4], Ok(serde_json::Value::Null));
-    let pair = run(Some(&before), json!({}));
+    assert_eq!(initial[4].as_ref().unwrap()["binding"], observed["binding"]);
+    let pair = run(Some(&before), facts);
     let delta = &pair[2].as_ref().unwrap()["delta"];
-    assert_eq!(delta.as_array().unwrap().len(), 1);
+    assert_eq!(
+        delta.as_array().map(Vec::len),
+        expected_inventory_delta(true)
+    );
     assert_eq!(delta[0]["kind"], "A");
     assert_eq!(delta[0]["path"], path);
     let entries = pair[5].as_ref().unwrap();
@@ -362,7 +407,10 @@ fn registration_inventory_uses_the_observed_candidate_and_optional_baseline() {
         .unwrap(),
         registered["values"][CONFIG]
     );
-    let refused = run(None, json!({"git_facts":{"schema":"wrong"}}));
+    let refused = run(
+        None,
+        json!({"environment":observed["environment"],"git_facts":{"schema":"wrong"}}),
+    );
     assert_eq!(refused.len(), 1);
     assert!(refused[0].as_ref().unwrap_err().contains("binding"));
 }

@@ -28,13 +28,12 @@ pub fn retained_process_matches<D, T, E>(
 }
 
 #[cfg(not(verus_keep_ghost))]
-use crate::{CommandSpec, ProcessResult, resolve_program, run_process_observed, sha256};
+use crate::{CommandSpec, ProcessResult, resolve_program, run_process_observed_detailed, sha256};
 #[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize};
 #[cfg(not(verus_keep_ghost))]
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
 #[cfg(not(verus_keep_ghost))]
@@ -65,7 +64,6 @@ pub fn tool(
         program,
         Some(env.get("PATH").map(String::as_str).unwrap_or("")),
     )?;
-    let hash = sha256(&fs::read(&path).map_err(|e| e.to_string())?);
     let spec = CommandSpec {
         program: path.to_str().ok_or("tool path UTF-8")?.into(),
         args: version_argv.to_vec(),
@@ -73,7 +71,7 @@ pub fn tool(
         timeout_seconds: timeout,
         output_limit_bytes: limit,
     };
-    let version = run_process_observed(root, &spec, &[], &hash)?;
+    let version = crate::finish_detailed(run_process_observed_detailed(root, &spec, &[], None))?;
     Ok(Tool {
         program: program.into(),
         basename: path
@@ -83,7 +81,7 @@ pub fn tool(
             .ok_or("tool basename UTF-8")?
             .into(),
         path,
-        sha256: hash,
+        sha256: version.sha256.clone(),
         version,
     })
 }

@@ -66,8 +66,6 @@ impl Host {
             .output()
             .unwrap();
         assert!(result.status.success());
-        let version = Command::new(&git).arg("--version").output().unwrap();
-        assert!(version.status.success());
         native_executable::install(env!("CARGO_BIN_EXE_chrono-test-git-input"), &tool).unwrap();
         case["root"] = json!(root);
         fs::write(
@@ -76,14 +74,14 @@ impl Host {
         )
         .unwrap();
         let config = json!({
-            "schema_version":3,
+            "schema_version":5,
             "facts_git":{"tool":"git","input":"git-binary","guard":{
                 "schema":"chrono-git-inputs/v1","inputs":["git-config","no-extra-config"]}},
             "tools":[{"id":"git","program":"git-wrapper","resolution":"PATH-once",
-                "version_argv":["--version"],"expected_version":String::from_utf8(version.stdout).unwrap().trim()}],
+                "version_argv":["--version"]}],
             "environment":{"inherit":[],"values":{"PATH":tools,"GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null"},
-                "inputs":[{"id":"git-binary","location":tool,"presence":"present","sha256":sha256(&fs::read(&tool).unwrap())},
-                    {"id":"git-config","location":".git/config","presence":"present","sha256":sha256(&fs::read(root.join(".git/config")).unwrap())},
+                "inputs":[{"id":"git-binary","location":tool,"presence":"present"},
+                    {"id":"git-config","location":".git/config","presence":"present"},
                     {"id":"no-extra-config","location":".git/config.worktree","presence":"absent"}]},
             "protocol":{"timeout_seconds":30,"stdout_limit_bytes":1048576}
         });
@@ -186,9 +184,9 @@ fn observed_host() -> Host {
     )
     .unwrap();
     let config = json!({
-        "schema_version":4,"facts_git":{"tool":"git"},
+        "schema_version":5,"facts_git":{"tool":"git"},
         "tools":[{"id":"git","program":"git-wrapper","resolution":"PATH-once",
-            "version_argv":["--version"],"expected_version":null}],
+            "version_argv":["--version"]}],
         "environment":{"inherit":[],"values":{"PATH":tools},"inputs":[]},
         "protocol":{"timeout_seconds":30,"stdout_limit_bytes":1048576}
     });
@@ -420,11 +418,21 @@ fn scoped_observation_keeps_explicit_expectations_and_full_input_requirements() 
     h.config["schema_version"] = json!(3);
     assert!(h.open().is_err());
     assert!(!h.root.join("trace").exists());
-    h.config["schema_version"] = json!(4);
-    h.config["tools"][0]["expected_version"] = json!("different version");
-    assert!(h.open().err().unwrap().message.contains("version mismatch"));
-    h.config["tools"][0]["expected_version"] = Value::Null;
-    fs::remove_file(h.root.join("trace")).unwrap();
+    h.config["schema_version"] = json!(5);
+    for value in [json!("different version"), Value::Null] {
+        h.config["tools"][0]["expected_version"] = value;
+        assert!(
+            h.open()
+                .err()
+                .unwrap()
+                .message
+                .contains("tools[0].expected_version")
+        );
+    }
+    h.config["tools"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_version");
     h.config["facts_git"]["input"] = json!("git-binary");
     h.config["environment"]["inputs"] = json!([{"id":"git-binary","location":h.tool,
         "presence":"present","sha256":"f".repeat(64)}]);
@@ -433,7 +441,7 @@ fn scoped_observation_keeps_explicit_expectations_and_full_input_requirements() 
             .err()
             .unwrap()
             .message
-            .contains("declared digest mismatch")
+            .contains("environment.inputs[0].sha256")
     );
     assert!(!h.root.join("trace").exists());
 }
@@ -851,14 +859,16 @@ fn identity_selection(h: &Host) -> Value {
 }
 
 #[test]
-fn exact_host_identity_selects_registered_policy_and_preserves_guards() {
-    if !git_fixture::isolated("exact_host_identity_selects_registered_policy_and_preserves_guards")
-    {
+fn platform_selection_rejects_identity_and_preserves_guards() {
+    if !git_fixture::isolated("platform_selection_rejects_identity_and_preserves_guards") {
         return;
     }
     let mut h = Host::new(json!({"mode":"repository"}));
     h.config["tools"][0]["program"] = json!(h.tool);
     select(&h, &identity_selection(&h));
+    assert!(Reader::for_config(&h.root, SELECTOR).is_err());
+    assert!(!h.root.join("trace").exists());
+    select(&h, &selection());
     let candidate = commit(&h);
     let reader = Reader::for_config(&h.root, SELECTOR).unwrap();
     reader.verify_config(&h.root, &candidate).unwrap();
@@ -866,7 +876,7 @@ fn exact_host_identity_selects_registered_policy_and_preserves_guards() {
     assert_eq!(observed["selection"]["config_path"], CONFIG);
     assert_eq!(
         observed["binding"]["sha256"],
-        h.config["environment"]["inputs"][0]["sha256"]
+        sha256(&fs::read(&h.tool).unwrap())
     );
     Reader::from_observations(
         &h.root,
@@ -915,7 +925,7 @@ fn fixed_selector_data_does_not_require_the_retired_executable() {
     let mismatched = commit(&h);
 
     h.config = current;
-    select(&h, &identity_selection(&h));
+    select(&h, &selection());
     let candidate = commit(&h);
     let reader = Reader::for_config(&h.root, SELECTOR).unwrap();
     reader.verify_config(&h.root, &candidate).unwrap();
@@ -979,14 +989,12 @@ fn unit_registry_uses_the_producing_platform_at_both_endpoints() {
     let source_path = ".chrono-harness/foreign.json";
     let program = "/foreign/registered/git";
     let digest = "a".repeat(64);
-    let mut selector = identity_selection(&h);
-    selector["platforms"]["foreign-native"] = json!({"program":program,
-        "configurations":[{"sha256":digest,"path":source_path}]});
+    let mut selector = selection();
+    selector["platforms"]["foreign-native"] = json!(source_path);
     select(&h, &selector);
     let mut foreign = h.config.clone();
     foreign["tools"][0]["program"] = json!(program);
     foreign["environment"]["inputs"][0]["location"] = json!(program);
-    foreign["environment"]["inputs"][0]["sha256"] = json!(digest);
     fs::write(
         h.root.join(source_path),
         serde_json::to_vec(&foreign).unwrap(),
@@ -1001,7 +1009,7 @@ fn unit_registry_uses_the_producing_platform_at_both_endpoints() {
     let mut base_read = operation.clone();
     base_read["endpoint"] = json!("base");
     let mut bad_binding = operation.clone();
-    bad_binding["source_binding"]["sha256"] = json!("c".repeat(64));
+    bad_binding["source_binding"]["sha256"] = json!(null);
     let mut bad_selector = operation.clone();
     bad_selector["source_selection"]["sha256"] = json!("b".repeat(64));
     let mut frames = Vec::new();
@@ -1050,6 +1058,28 @@ fn unit_registry_uses_the_producing_platform_at_both_endpoints() {
     }
 
     // A v1 source selects by platform, even when the baseline still uses v2.
+    let mut historical_selector = identity_selection(&h);
+    historical_selector["platforms"]["foreign-native"] =
+        json!({"program":program,"configurations":[{"sha256":digest,"path":source_path}]});
+    foreign["schema_version"] = json!(4);
+    foreign["environment"]["inputs"][0]["sha256"] = json!(digest);
+    fs::write(
+        h.root.join(source_path),
+        serde_json::to_vec(&foreign).unwrap(),
+    )
+    .unwrap();
+    select(&h, &historical_selector);
+    let candidate = commit(&h);
+    foreign["schema_version"] = json!(5);
+    foreign["environment"]["inputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sha256");
+    fs::write(
+        h.root.join(source_path),
+        serde_json::to_vec(&foreign).unwrap(),
+    )
+    .unwrap();
     let mut by_platform = json!({"schema":"chrono-git-configs/v1",
         "platforms":{"foreign-native":source_path}});
     by_platform["platforms"][platform()] = json!(CONFIG);
@@ -1153,26 +1183,14 @@ fn registered_data_paths_cover_each_current_executable_without_runtime_fallback(
             serde_json::to_vec(&h.config).unwrap(),
         )
         .unwrap();
+        assert!(Reader::for_config(&h.root, SELECTOR).is_err());
+        select(&h, &selection());
         let candidate = commit(&h);
         let reader = Reader::for_config(&h.root, SELECTOR).unwrap();
         reader.verify_config(&h.root, &candidate).unwrap();
         let old = reader.registry_snapshot(&h.root, &base, SELECTOR).unwrap();
-        assert_eq!(old.effective_path, CONFIG);
         assert_eq!(old.values[CONFIG], retired);
-        assert_eq!(
-            chrono_harness::facts::registry_identity(&old.values, SELECTOR)
-                .unwrap()
-                .effective_path,
-            CONFIG
-        );
-        assert!(!retired_program.exists());
-        let candidate_values = reader
-            .registry_snapshot(&h.root, &candidate, SELECTOR)
-            .unwrap();
-        assert_eq!(candidate_values.effective_path, effective);
-        assert_eq!(candidate_values.values[effective], h.config);
         let observed = reader.observation();
-        assert_eq!(observed["selection"]["registry_path"], CONFIG);
         let mut supplied = json!({"environment":observed["environment"],"git_facts":observed});
         supplied["git_facts"]["selection"]["registry_path"] = json!(ADDITIONAL);
         let trace = fs::read(h.root.join("trace")).unwrap();
@@ -1438,7 +1456,12 @@ fn collection_baselines_belong_to_one_live_session() {
         });
         for role in ["judges", "projects", "filemap", "workflow"] {
             let path = format!(".chrono-harness/{role}.json");
-            fs::write(root.join(&path), br#"{"judges":[]}"#).unwrap();
+            let registry = if role == "judges" {
+                br#"{"schema_version":2,"judges":[]}"#.as_slice()
+            } else {
+                br#"{"judges":[]}"#.as_slice()
+            };
+            fs::write(root.join(&path), registry).unwrap();
             host.config["registries"][role] = json!(path);
         }
         if mode != "none" {
