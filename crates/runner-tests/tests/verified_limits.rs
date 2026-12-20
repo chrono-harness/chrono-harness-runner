@@ -22,7 +22,117 @@ fn insufficient_rights_capacity_never_calls_the_socket() {
     );
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn rejected_requests_and_empty_frames_skip_external_actions() {
+    let header = policy::read_request::<(), _, _>(
+        b"{}",
+        true,
+        |_| panic!("decoded an incomplete line"),
+        |_| panic!("read body before a complete line"),
+    );
+    assert_eq!(
+        header.unwrap_err(),
+        "observed command requires a JSON line of at most 1 MiB"
+    );
+    let invalid = policy::read_request::<(), _, _>(
+        b"{}\n",
+        false,
+        |_| Err("decode".into()),
+        |_| panic!("read body after decode failure"),
+    );
+    assert_eq!(invalid.unwrap_err(), "decode");
+    let failed = policy::deliver::<(), _>(Err("launch".into()), |_| panic!("published on error"));
+    assert_eq!(failed.unwrap_err(), "launch");
+    let empty = policy::forward_frame::<(), _>(b'E', &[], |_, _| panic!("wrote an empty frame"));
+    assert_eq!(empty, Ok(0));
+}
+
 verus! {
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn decode_failure_precedes_body_and_the_limit_reads_one_excess_byte() {
+    let line = [10u8];
+    let rejected = policy::read_request(&line, false,
+        |_: &[u8]| -> (r: Result<u8, String>)
+            ensures r is Err && r->Err_0@ == "decode"@
+        { Err("decode".to_string()) },
+        |_: u64| -> (r: Result<Vec<u8>, String>)
+            ensures r is Err && r->Err_0@ == "read"@
+        { Err("read".to_string()) });
+    match rejected {
+        Err(e) => expect_limit_true(e.as_str() == "decode"),
+        Ok(_) => { panic!(); },
+    }
+    let accepted = policy::read_request(&line, true,
+        |header: &[u8]| -> (r: Result<u8, String>)
+            requires header.len() == 1,
+            ensures r == Ok::<u8, String>(header@[0]),
+        { Ok(header[0]) },
+        |limit: u64| -> (r: Result<Vec<u8>, String>)
+            requires limit == 67_108_865,
+            ensures r is Ok && r->Ok_0.len() == 0,
+        { expect_limit_true(limit == 67_108_865); Ok(Vec::new()) });
+    match accepted {
+        Ok((token, bytes)) => expect_limit_true(token == 10 && bytes.is_empty()),
+        Err(_) => { panic!(); },
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn launch_identity_and_process_failure_have_distinct_delivery_rules() {
+    let bound = policy::launch(Some("abc"),
+        |s: &str| -> (n: usize)
+            requires s@ == "abc"@,
+            ensures n == 3,
+        { expect_limit_true(s == "abc"); 3 },
+        || -> (n: usize) ensures n == 7 { 7 });
+    let plain = policy::launch(None,
+        |_: &str| -> (n: usize) ensures n == 3 { 3 },
+        || -> (n: usize) ensures n == 7 { 7 });
+    expect_limit_true(bound == 3 && plain == 7);
+    let absent = policy::record_bound(None, |_: &str| -> (r: Result<u8, String>)
+        ensures r == Ok::<u8, String>(1)
+    { Ok(1) });
+    match absent {
+        Err(e) => expect_limit_true(e.as_str() == "E_PROCESS: record-command-v1 requires expected_sha256"),
+        Ok(_) => { panic!(); },
+    }
+    let failed = policy::stream_result(Some("timeout".to_string()), (137, Vec::new(), Vec::new()));
+    let written = policy::deliver(failed, |_| -> (r: Result<(), String>)
+        ensures r is Ok
+    { Ok(()) });
+    match written {
+        Err(e) => expect_limit_true(e.as_str() == "timeout"),
+        Ok(_) => { panic!(); },
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn timeout_and_frame_forwarding_preserve_exact_boundaries_and_write_errors() {
+    match policy::admit_observed(1, 0, 1, 37u8) {
+        Ok(id) => expect_limit_true(id == 37),
+        Err(_) => { panic!(); },
+    }
+    match policy::admit_observed(1, 1, 1, 37u8) {
+        Err(e) => expect_limit_true(e.as_str() == "acquisition timeout exceeds the declared command bound"),
+        Ok(_) => { panic!(); },
+    }
+    let empty = policy::forward_frame(79, &[], |_: u8, _: &[u8]| -> (r: Result<(), u8>)
+        ensures r == Err::<(), u8>(41)
+    { Err(41) });
+    match empty { Ok(n) => expect_limit_true(n == 0), Err(_) => { panic!(); } }
+    let payload = [0u8, 255u8];
+    let sent = policy::forward_frame(79, &payload, |tag: u8, bytes: &[u8]| -> (r: Result<(), u8>)
+        requires tag == 79 && bytes.len() == 2 && bytes@[0] == 0 && bytes@[1] == 255,
+        ensures r is Ok,
+    { expect_limit_true(tag == 79 && bytes[0] == 0 && bytes[1] == 255); Ok(()) });
+    match sent { Ok(n) => expect_limit_true(n == 2), Err(_) => { panic!(); } }
+    let failed = policy::forward_frame(69, &payload, |_: u8, _: &[u8]| -> (r: Result<(), u8>)
+        ensures r == Err::<(), u8>(41)
+    { Err(41) });
+    match failed { Err(e) => expect_limit_true(e == 41), Ok(_) => { panic!(); } }
+}
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn command_fields_reject_nul_and_only_keys_reject_equals_or_empty() {

@@ -2856,7 +2856,7 @@
     },
     {
       "path": "crates/runner/src/command_stream.rs",
-      "owner": "runner-core",
+      "owner": "resource-limits",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -2889,7 +2889,7 @@
     },
     {
       "path": "crates/runner/src/observed_command.rs",
-      "owner": "runner-core",
+      "owner": "resource-limits",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
