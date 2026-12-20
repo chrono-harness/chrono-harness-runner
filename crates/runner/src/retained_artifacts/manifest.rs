@@ -263,7 +263,7 @@ impl Manifest {
             let physical = entry_path(root, &cursor.entry.path)?;
             let mut names = Vec::new();
             for item in fs::read_dir(physical).map_err(|e| e.to_string())? {
-                if names.len() >= limit {
+                if !seal_policy::directory_slot(names.len(), limit) {
                     return Err(SealError::DirectoryCapacity);
                 }
                 let name = item
@@ -298,12 +298,12 @@ impl Manifest {
                     seal_policy::Child::Observe => {}
                 }
                 let entry = observe(root, &format!("{}/{name}", cursor.entry.path))?;
-                let bytes = self
-                    .bytes
-                    .checked_add(entry.bytes)
-                    .ok_or("tree byte overflow")?;
-                self.bytes = bytes;
-                cursor.offset = next_offset;
+                seal_policy::account_child(
+                    &mut self.bytes,
+                    &mut cursor.offset,
+                    next_offset,
+                    entry.bytes,
+                )?;
                 self.entries.push(entry.clone());
                 if entry.directory {
                     self.pending.push(Cursor {
