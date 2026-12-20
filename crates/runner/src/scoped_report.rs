@@ -69,11 +69,19 @@ pub(crate) struct Publication {
 
 #[cfg(not(verus_keep_ghost))]
 fn slot_digest(root: &Path, slot: &str) -> Result<Option<String>, String> {
+    use std::io::Read;
+    crate::units::artifact_path(slot)?;
+    let _input = crate::retained_artifacts::retention::read_guard(root, slot)?;
     let path = crate::no_symlink_parents(root, slot)?;
     match std::fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => {
-            let raw = crate::units::read_bounded(root, slot, 64 * 1024 * 1024)?;
-            Ok(Some(sha256(&raw)))
+            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            let (digest, length) =
+                crate::copy_hashed(file.take(metadata.len().saturating_add(1)), std::io::sink())?;
+            if length != metadata.len() {
+                return Err("report slot length changed during snapshot".into());
+            }
+            Ok(Some(digest))
         }
         // A conflicting directory remains a real write failure. After its
         // owner repairs the destination, recovery still requires an empty slot.
@@ -152,13 +160,35 @@ pub(crate) fn recover(root: &Path, original: &prepared::Original) -> Result<Valu
         .ok_or("report recovery requires the original retained producer")?;
     let _reader = retention::read_guard(root, &original.path)?
         .ok_or("original report is unavailable or not enrolled; preserve recovery")?;
-    let raw = prepared::read_original(root, original, None)?;
-    if !inventory.published_original(&original.path, &original.sha256, raw.len() as u64)? {
+    let path = prepared::original_path(original, None)?;
+    let length = std::fs::symlink_metadata(crate::no_symlink_parents(root, &path)?)
+        .map_err(|e| e.to_string())?
+        .len();
+    if !inventory.published_original(&path, &original.sha256, length)? {
         return Err(
             "original report is not sealed or its physical identity changed; preserve recovery"
                 .into(),
         );
     }
+    // A full aggregate can exceed the bound on each individual original.
+    // Admit only the sealed length, under the matching producer's output policy.
+    let raw = if length > 64 * 1024 * 1024 {
+        let status = inventory.producer_status("full-original", Some(&path))?;
+        if !inventory
+            .output_limit("full-original", &path)
+            .is_some_and(|limit| length <= limit)
+            || status["records"].as_array().map(Vec::len) != Some(1)
+        {
+            return Err("large report is outside the full producer's output policy".into());
+        }
+        let bytes = crate::units::read_bounded(root, &path, length)?;
+        if bytes.len() as u64 != length || sha256(&bytes) != original.sha256 {
+            return Err("original full report length or digest mismatch".into());
+        }
+        bytes
+    } else {
+        prepared::read_original(root, original, None)?
+    };
     let report = crate::full::expand_scoped_report(crate::json(&raw)?)?;
     let publication: Publication = serde_json::from_value(report["publication"].clone())
         .map_err(|e| format!("original report publication obligation: {e}"))?;
