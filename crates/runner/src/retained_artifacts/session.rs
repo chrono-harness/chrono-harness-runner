@@ -26,6 +26,44 @@ pub fn acquire_removal<T, E, F>(already_open: bool, acquire: F)
         Err(error) => Err(AcquisitionError::Owner(error)),
     }
 }
+
+pub const MAX_FRAME: u64 = 128 * 1024 * 1024;
+
+pub enum Frame { End, Invalid, Ready }
+
+pub fn frame_state(line: &[u8]) -> (state: Frame)
+    ensures
+        (state is End) == (line.len() == 0),
+        (state is Ready) == (0 < line.len() <= 134217728 && line@[line.len() - 1] == 10u8),
+        (state is Invalid) == (line.len() > 0 &&
+            (line.len() > 134217728 || line@[line.len() - 1] != 10u8)),
+{
+    if line.is_empty() { Frame::End }
+    else if line.len() as u64 > MAX_FRAME || line[line.len() - 1] != 10 { Frame::Invalid }
+    else { Frame::Ready }
+}
+
+/// Never request a body before its declared length fits the remaining budget.
+pub fn collect_original<F>(length: u64, limit: u64, read: F) -> (out: Result<Vec<u8>, String>)
+    where F: FnOnce(u64) -> Result<Vec<u8>, String>,
+    requires length <= limit ==> read.requires((length,)),
+    ensures if length > limit {
+        out is Err && out->Err_0@ == "original exceeds collection bound"@
+    } else {
+        exists|body: Result<Vec<u8>, String>| #[trigger] read.ensures((length,), body)
+            && match body {
+                Err(e) => out == Err::<Vec<u8>, String>(e),
+                Ok(bytes) => if bytes.len() == length { out == body }
+                    else { out is Err && out->Err_0@ == "truncated collection original"@ },
+            }
+    },
+{
+    if length > limit { return Err("original exceeds collection bound".to_string()); }
+    match read(length) {
+        Ok(bytes) if bytes.len() as u64 != length => Err("truncated collection original".to_string()),
+        body => body,
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -872,24 +910,20 @@ fn requested_original(
         .take(MAX_FRAME + 1)
         .read_line(&mut header)
         .map_err(|error| error.to_string())?;
-    if header.len() as u64 > MAX_FRAME || !header.ends_with('\n') {
+    if !matches!(frame_state(header.as_bytes()), Frame::Ready) {
         return Err("invalid original reader header".into());
     }
     let length = serde_json::from_str::<Result<u64, String>>(&header)
         .map_err(|error| error.to_string())??;
-    if length > limit {
-        return Err("original exceeds collection bound".into());
-    }
-    write_frame(output, &json!({"send_original":true}))?;
-    let mut bytes = Vec::new();
-    input
-        .take(length)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 != length {
-        return Err("truncated collection original".into());
-    }
-    Ok(bytes)
+    collect_original(length, limit, |count| {
+        write_frame(output, &json!({"send_original":true}))?;
+        let mut bytes = Vec::new();
+        input
+            .take(count)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        Ok(bytes)
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -900,9 +934,6 @@ fn write_frame(output: &mut impl Write, frame: &impl serde::Serialize) -> Result
         .and_then(|()| output.flush())
         .map_err(|e| e.to_string())
 }
-
-#[cfg(not(verus_keep_ghost))]
-const MAX_FRAME: u64 = 128 * 1024 * 1024;
 
 #[cfg(not(verus_keep_ghost))]
 pub fn serve(root: &Path, mut input: impl BufRead, mut output: impl Write) -> Result<(), String> {
@@ -922,11 +953,10 @@ pub fn serve(root: &Path, mut input: impl BufRead, mut output: impl Write) -> Re
             .take(MAX_FRAME + 1)
             .read_until(b'\n', &mut line)
             .map_err(|e| e.to_string())?;
-        if line.is_empty() {
-            return Ok(());
-        }
-        if line.len() as u64 > MAX_FRAME || !line.ends_with(b"\n") {
-            return Err("invalid retained operation frame".into());
+        match frame_state(&line) {
+            Frame::End => return Ok(()),
+            Frame::Invalid => return Err("invalid retained operation frame".into()),
+            Frame::Ready => {}
         }
         let result = decode(&line).and_then(|op| session.apply(op, &mut input, &mut output));
         write_frame(&mut output, &result)?;

@@ -63,9 +63,13 @@ pub use descriptor_batch::{
 #[rustfmt::skip]
 mod removal_session;
 #[cfg(not(verus_keep_ghost))]
-pub use crate::retained_artifacts::session::{AcquisitionError, acquire_removal};
+pub use crate::retained_artifacts::session::{
+    AcquisitionError, Frame, acquire_removal, collect_original, frame_state,
+};
 #[cfg(verus_keep_ghost)]
-pub use removal_session::{AcquisitionError, acquire_removal};
+pub use removal_session::{
+    AcquisitionError, Frame, acquire_removal, collect_original, frame_state,
+};
 
 verus! {
 

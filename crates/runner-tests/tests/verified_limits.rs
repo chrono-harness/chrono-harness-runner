@@ -77,6 +77,34 @@ fn terminal_and_pending_paths_do_not_touch_the_other_owner() {
 verus! {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn collection_distinguishes_eof_invalid_frame_budget_and_truncated_body() {
+    use policy::Frame;
+    match policy::frame_state(&[]) { Frame::End => {}, _ => { panic!(); } }
+    match policy::frame_state(&[97u8]) { Frame::Invalid => {}, _ => { panic!(); } }
+    match policy::frame_state(&[97u8, 10]) { Frame::Ready => {}, _ => { panic!(); } }
+    let exact = policy::collect_original(0, 0, |len: u64| -> (r: Result<Vec<u8>, String>)
+        requires len == 0,
+        ensures r is Ok && r->Ok_0.len() == 0,
+    { expect_limit_true(len == 0); Ok(Vec::new()) });
+    expect_limit_true(exact.is_ok());
+    let short = policy::collect_original(1, 1, |len: u64| -> (r: Result<Vec<u8>, String>)
+        requires len == 1,
+        ensures r is Ok && r->Ok_0.len() == 0,
+    { expect_limit_true(len == 1); Ok(Vec::new()) });
+    match short {
+        Err(e) => expect_limit_true(e.as_str() == "truncated collection original"),
+        _ => { panic!(); }
+    }
+    let over = policy::collect_original(2, 1, |_: u64| -> (r: Result<Vec<u8>, String>)
+        ensures r is Ok
+    { Ok(Vec::new()) });
+    match over {
+        Err(e) => expect_limit_true(e.as_str() == "original exceeds collection bound"),
+        _ => { panic!(); }
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn cached_status_precedes_waiter_and_pending_waiter_blocks_direct_probe() {
     let mut cached = Some(7u8);
     let known = policy::resolve_status(&mut cached, true, (),
