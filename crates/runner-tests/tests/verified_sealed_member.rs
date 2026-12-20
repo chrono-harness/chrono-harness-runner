@@ -12,6 +12,20 @@ use vstd::prelude::*;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn overflow_preserves_both_byte_total_and_the_next_unconsumed_name() {
+    use accounting::seal_policy::{account_child, directory_slot};
+    let room = directory_slot(1, 2);
+    let full = directory_slot(2, 2);
+    assert(room && !full);
+    let mut total = u64::MAX - 1;
+    let mut offset = 3usize;
+    let last = account_child(&mut total, &mut offset, 4, 1);
+    assert(last is Ok && total == u64::MAX && offset == 4);
+    let excess = account_child(&mut total, &mut offset, 5, 1);
+    assert(excess is Err && total == u64::MAX && offset == 4);
+}
+
+#[cfg(verus_keep_ghost)]
 fn directory_entries_and_capacity_are_distinct() {
     use accounting::seal_policy::{child, entry_bytes};
     let directory = entry_bytes(true, false, false, 64);

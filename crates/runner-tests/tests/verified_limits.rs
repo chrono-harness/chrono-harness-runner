@@ -48,7 +48,138 @@ fn rejected_requests_and_empty_frames_skip_external_actions() {
     assert_eq!(empty, Ok(0));
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn terminal_and_pending_paths_do_not_touch_the_other_owner() {
+    let mut status = Some(7);
+    let result: Result<_, ()> = policy::resolve_status(
+        &mut status,
+        true,
+        (),
+        |_| panic!("joined again"),
+        |_| panic!("probed a reaped child"),
+    );
+    assert_eq!(result, Ok(Some(7)));
+    let pending = policy::collect_probe::<i32, (), _>(None, || panic!("joined before publication"));
+    assert_eq!(pending, Ok(None));
+    policy::cleanup_child(
+        true,
+        (),
+        |_| panic!("killed twice"),
+        |_| panic!("waited twice"),
+    );
+    let mut reaped = false;
+    let direct = policy::apply_probe::<_, (), _, _, _>(
+        policy::ProbeAction::Reaped(19),
+        &mut reaped,
+        |done| *done = true,
+        |_| panic!("transferred after reap"),
+    );
+    assert!(reaped);
+    assert_eq!(direct, Ok(Some(19)));
+}
+
 verus! {
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn collection_distinguishes_eof_invalid_frame_budget_and_truncated_body() {
+    use policy::Frame;
+    match policy::frame_state(&[]) { Frame::End => {}, _ => { panic!(); } }
+    match policy::frame_state(&[97u8]) { Frame::Invalid => {}, _ => { panic!(); } }
+    match policy::frame_state(&[97u8, 10]) { Frame::Ready => {}, _ => { panic!(); } }
+    let exact = policy::collect_original(0, 0, |len: u64| -> (r: Result<Vec<u8>, String>)
+        requires len == 0,
+        ensures r is Ok && r->Ok_0.len() == 0,
+    { expect_limit_true(len == 0); Ok(Vec::new()) });
+    expect_limit_true(exact.is_ok());
+    let short = policy::collect_original(1, 1, |len: u64| -> (r: Result<Vec<u8>, String>)
+        requires len == 1,
+        ensures r is Ok && r->Ok_0.len() == 0,
+    { expect_limit_true(len == 1); Ok(Vec::new()) });
+    match short {
+        Err(e) => expect_limit_true(e.as_str() == "truncated collection original"),
+        _ => { panic!(); }
+    }
+    let over = policy::collect_original(2, 1, |_: u64| -> (r: Result<Vec<u8>, String>)
+        ensures r is Ok
+    { Ok(Vec::new()) });
+    match over {
+        Err(e) => expect_limit_true(e.as_str() == "original exceeds collection bound"),
+        _ => { panic!(); }
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn cached_status_precedes_waiter_and_pending_waiter_blocks_direct_probe() {
+    let mut cached = Some(7u8);
+    let known = policy::resolve_status(&mut cached, true, (),
+        |_: ()| -> (r: Result<Option<u8>, u8>) ensures r == Err::<Option<u8>, u8>(1) { Err(1) },
+        |_: ()| -> (r: Result<Option<u8>, u8>) ensures r == Err::<Option<u8>, u8>(2) { Err(2) });
+    match known { Ok(Some(s)) => expect_limit_true(s == 7), _ => { panic!(); } }
+    let mut status: Option<u8> = None;
+    let pending = policy::resolve_status(&mut status, true, (),
+        |_: ()| -> (r: Result<Option<u8>, u8>) ensures r == Ok::<Option<u8>, u8>(None) { Ok(None) },
+        |_: ()| -> (r: Result<Option<u8>, u8>) ensures r == Err::<Option<u8>, u8>(3) { Err(3) });
+    expect_limit_true(status.is_none());
+    match pending { Ok(None) => {}, _ => { panic!(); } }
+    let failed = policy::resolve_status(&mut status, true, (),
+        |_: ()| -> (r: Result<Option<u8>, u8>) ensures r == Err::<Option<u8>, u8>(4) { Err(4) },
+        |_: ()| -> (r: Result<Option<u8>, u8>) ensures r == Err::<Option<u8>, u8>(5) { Err(5) });
+    expect_limit_true(status.is_none());
+    match failed { Err(e) => expect_limit_true(e == 4), _ => { panic!(); } }
+    let result = policy::resolve_status(&mut status, false, 42u8,
+        |_: u8| -> (r: Result<Option<u8>, u8>) ensures r == Err::<Option<u8>, u8>(6) { Err(6) },
+        |id: u8| -> (r: Result<Option<u8>, u8>)
+            ensures r == Ok::<Option<u8>, u8>(Some(id))
+        { Ok(Some(id)) });
+    match result { Ok(Some(s)) => expect_limit_true(s == 42), _ => { panic!(); } }
+    match status { Some(s) => expect_limit_true(s == 42), _ => { panic!(); } }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn join_error_precedes_wait_error_and_spawn_failure_restores_the_owner() {
+    let result = policy::collect_probe::<u8, u8, _>(Some(Err(11)),
+        || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(12) { Err(12) });
+    match result { Err(e) => expect_limit_true(e == 12), _ => { panic!(); } }
+    let actual = policy::collect_probe::<u8, u8, _>(Some(Err(11)),
+        || -> (r: Result<(), u8>) ensures r is Ok { Ok(()) });
+    match actual { Err(e) => expect_limit_true(e == 11), _ => { panic!(); } }
+    let mut child: Option<u8> = None;
+    let mut waiter: Option<u8> = None;
+    let failed = policy::install_waiter(&mut child, &mut waiter, Err(9u8),
+        || -> (x: Option<u8>) ensures x == Some(61u8) { Some(61) });
+    match failed { Err(e) => expect_limit_true(e == 9), _ => { panic!(); } }
+    match child { Some(id) => expect_limit_true(id == 61), _ => { panic!(); } }
+    expect_limit_true(waiter.is_none());
+    let mut transferred: Option<u8> = None;
+    let ok = policy::install_waiter(&mut transferred, &mut waiter, Ok::<u8, u8>(3),
+        || -> (x: Option<u8>) ensures x == Some(64u8) { Some(64) });
+    expect_limit_true(ok.is_ok() && transferred.is_none());
+    match waiter { Some(id) => expect_limit_true(id == 3), _ => { panic!(); } }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn only_a_live_direct_owner_can_signal_and_failed_wait_does_not_disarm_cleanup() {
+    let mut joined = false;
+    let failure = policy::mark_waited(&mut joined, Err::<u8, u8>(7));
+    expect_limit_true(!joined && failure.is_err());
+    let live = policy::signal_owned(joined, Some(23u8), |pid: u8| -> (r: Result<(), u8>)
+        ensures r == Err::<(), u8>(pid)
+    { Err(pid) });
+    match live { Err(e) => expect_limit_true(e == 23), _ => { panic!(); } }
+    let status = policy::mark_waited(&mut joined, Ok::<u8, u8>(17));
+    expect_limit_true(joined && status.is_ok());
+    let done = policy::signal_owned(joined, Some(23u8), |pid: u8| -> (r: Result<(), u8>)
+        ensures r == Err::<(), u8>(pid)
+    { Err(pid) });
+    let moved = policy::signal_owned(false, None, |pid: u8| -> (r: Result<(), u8>)
+        ensures r == Err::<(), u8>(pid)
+    { Err(pid) });
+    expect_limit_true(done.is_ok() && moved.is_ok());
+    policy::cleanup_child(false, 1u8,
+        |i: u8| -> (j: u8) requires i == 1, ensures j == 2, { expect_limit_true(i == 1); 2 },
+        |i: u8| requires i == 2, { expect_limit_true(i == 2); });
+}
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn decode_failure_precedes_body_and_the_limit_reads_one_excess_byte() {

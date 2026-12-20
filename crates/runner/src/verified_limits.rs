@@ -28,9 +28,15 @@ pub use observed_command::{acquisition_within, admit_observed, forward_frame};
 #[path = "process_child.rs"]
 mod process_child;
 #[cfg(not(verus_keep_ghost))]
-pub use crate::process_child::{ProbeAction, probe_action};
+pub use crate::process_child::{
+    ProbeAction, apply_probe, cleanup_child, collect_probe, install_waiter, mark_waited,
+    probe_action, resolve_status, signal_owned,
+};
 #[cfg(verus_keep_ghost)]
-pub use process_child::{ProbeAction, probe_action};
+pub use process_child::{
+    ProbeAction, apply_probe, cleanup_child, collect_probe, install_waiter, mark_waited,
+    probe_action, resolve_status, signal_owned,
+};
 
 #[cfg(verus_keep_ghost)]
 #[path = "process_fds.rs"]
@@ -57,9 +63,13 @@ pub use descriptor_batch::{
 #[rustfmt::skip]
 mod removal_session;
 #[cfg(not(verus_keep_ghost))]
-pub use crate::retained_artifacts::session::{AcquisitionError, acquire_removal};
+pub use crate::retained_artifacts::session::{
+    AcquisitionError, Frame, acquire_removal, collect_original, frame_state,
+};
 #[cfg(verus_keep_ghost)]
-pub use removal_session::{AcquisitionError, acquire_removal};
+pub use removal_session::{
+    AcquisitionError, Frame, acquire_removal, collect_original, frame_state,
+};
 
 verus! {
 
