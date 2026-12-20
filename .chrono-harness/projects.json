@@ -91,7 +91,7 @@
     {
       "id": "runner-core",
       "kind": "production",
-      "path": "crates/runner/src/lib.rs",
+      "path": "crates/runner/src/main.rs",
       "test_project": "runner",
       "actions": {
         "verify_coverage_endpoints": {

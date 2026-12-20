@@ -2713,7 +2713,11 @@
           "kind": "test-execution",
           "to": "test:identifiers"
         }
-      ]
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     },
     {
       "path": "crates/proofs/verifier/Cargo.toml",
@@ -3342,7 +3346,7 @@
     },
     {
       "path": "crates/runner/src/main.rs",
-      "owner": "runner-core",
+      "owner": "runner",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
