@@ -642,15 +642,21 @@ fn observed_command_forwards_binary_streams_and_original_terminal_evidence() {
     assert_eq!(result["stdout_size"], 1);
     assert_eq!(result["stderr_size"], 2);
     assert!(raw.is_empty());
-    let result = serve(request.as_slice(), Vec::new(), |_, _, _, _, _| {
+    output.clear();
+    let result = serve(request.as_slice(), &mut output, |_, _, _, _, _| {
         Err("prelaunch error".into())
     });
     assert_eq!(result, Err("prelaunch error".into()));
+    assert!(output.is_empty());
     let oversized = b"{\"command\":{\"program\":\"/tool\",\"timeout_seconds\":1,\"output_limit_bytes\":1},\"expected_sha256\":\"d\",\"timeout\":{\"secs\":1,\"nanos\":1}}\n";
-    let result = serve(oversized.as_slice(), Vec::new(), |_, _, _, _, _| {
+    let unread = [&oversized[..], b"untouched"].concat();
+    let mut input = unread.as_slice();
+    let result = serve(&mut input, &mut output, |_, _, _, _, _| {
         panic!("out-of-bounds command reached the launcher")
     });
     assert!(result.unwrap_err().contains("timeout exceeds"));
+    assert_eq!(input, b"untouched");
+    assert!(output.is_empty());
 }
 
 #[test]
