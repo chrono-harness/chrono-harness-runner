@@ -202,6 +202,24 @@ fn a_rejected_request_never_invokes_the_reader() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn adoption_only_recognizes_exact_unclassified_regular_blobs() {
+    let eligible = |classified, rust, mode: &str, oid: &str| {
+        policy::existing_at_adoption(classified, rust, "blob", "100644", "a", "blob", mode, oid)
+    };
+    assert!(eligible(false, false, "100644", "a"));
+    assert!(!eligible(true, false, "100644", "a"));
+    assert!(!eligible(false, true, "100644", "a"));
+    assert!(!eligible(false, false, "100755", "a"));
+    assert!(!eligible(false, false, "100644", "b"));
+    for mode in ["120000", "160000", "040000"] {
+        assert!(!policy::existing_at_adoption(
+            false, false, "blob", mode, "a", "blob", mode, "a",
+        ));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn coverage_authenticates_persisted_wire_bytes_before_reading_git() {
     use chrono_harness::wire;
     use serde_json::{Value, json, value::RawValue};
