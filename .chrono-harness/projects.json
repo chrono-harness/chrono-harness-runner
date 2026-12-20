@@ -12,7 +12,81 @@
     "cargo-admission",
     "cargo-admission-tests"
   ],
-  "projects": [],
+  "projects": [
+    {
+      "id": "shallow-reads",
+      "kind": "production",
+      "path": "crates/runner/src/verified_shallow_reads.rs",
+      "test_project": "shallow-reads-tests",
+      "actions": {
+        "verify": {
+          "operation": "verify.shallow-reads",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.shallow-reads.rlib,dep-info={operation_state}/verify.shallow-reads.rlib.d",
+            "crates/runner/src/verified_shallow_reads.rs",
+            "-o",
+            "{operation_state}/verify.shallow-reads.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "shallow-reads-tests",
+      "kind": "test",
+      "path": "crates/runner-tests/tests/verified_shallow_reads.rs",
+      "tests_for": "shallow-reads",
+      "test_groups": {
+        "shallow-reads": "contracts",
+        "shallow-reads-tests": "execute"
+      },
+      "actions": {
+        "contracts": {
+          "operation": "validate.rust-contracts.shallow-reads",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "shallow-reads"
+          ]
+        },
+        "execute": {
+          "operation": "verify.shallow-reads-tests",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.shallow-reads-tests.rlib,dep-info={operation_state}/verify.shallow-reads-tests.rlib.d",
+            "crates/runner-tests/tests/verified_shallow_reads.rs",
+            "-o",
+            "{operation_state}/verify.shallow-reads-tests.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    }
+  ],
   "scripts": [
     {
       "id": "runner",
@@ -461,62 +535,6 @@
             "crates/runner-tests/tests/verified_sealed_member.rs",
             "-o",
             "{operation_state}/verify.sealed-member-tests.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        }
-      }
-    },
-    {
-      "id": "shallow-reads",
-      "path": "crates/runner/src/verified_shallow_reads.rs",
-      "actions": {
-        "execute": {
-          "operation": "verify.shallow-reads",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.shallow-reads.rlib,dep-info={operation_state}/verify.shallow-reads.rlib.d",
-            "crates/runner/src/verified_shallow_reads.rs",
-            "-o",
-            "{operation_state}/verify.shallow-reads.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        }
-      }
-    },
-    {
-      "id": "shallow-reads-tests",
-      "path": "crates/runner-tests/tests/verified_shallow_reads.rs",
-      "actions": {
-        "execute": {
-          "operation": "verify.shallow-reads-tests",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.shallow-reads-tests.rlib,dep-info={operation_state}/verify.shallow-reads-tests.rlib.d",
-            "crates/runner-tests/tests/verified_shallow_reads.rs",
-            "-o",
-            "{operation_state}/verify.shallow-reads-tests.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
