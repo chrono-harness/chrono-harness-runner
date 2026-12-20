@@ -1970,11 +1970,9 @@ pub(crate) fn prepare_request_with_snapshot(
         checkout,
         runner: runner.clone(),
     };
-    if scope.is_some() {
-        req.observations["git_process_encoding"] = value!(REQUEST_GIT_PROCESS);
-        req.observations["git_environment_from_request"] = value!(true);
-        req.observations["verified_registry_batches"] = value!(true);
-    }
+    req.observations["git_process_encoding"] = value!(REQUEST_GIT_PROCESS);
+    req.observations["git_environment_from_request"] = value!(true);
+    req.observations["verified_registry_batches"] = value!(true);
     Ok((req, bindings, reader, cfg.clone()))
 }
 #[allow(clippy::too_many_arguments)]

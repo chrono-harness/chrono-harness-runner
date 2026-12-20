@@ -291,6 +291,31 @@ fn full_check_uses_registered_git_for_acquisition_and_registration() {
         "registered facts must ignore ambient Git/environment: {error} {report}"
     );
     assert_eq!(report["status"], "pass");
+    let observations = &report["request"]["observations"];
+    assert!(report["request"]["scope"].is_null());
+    assert_eq!(
+        observations["git_process_encoding"],
+        chrono_harness::full::REQUEST_GIT_PROCESS
+    );
+    assert_eq!(observations["git_environment_from_request"], true);
+    assert_eq!(observations["verified_registry_batches"], true);
+    let sealed = &observations["git_facts"];
+    let processes = report["judges"][0]["response"]["outputs"]["git_facts"]["processes"]
+        .as_array()
+        .unwrap();
+    assert!(processes.iter().any(|p| p["stdout_from_request"].is_u64()));
+    assert!(
+        processes
+            .iter()
+            .any(|p| p["environment_from_request"].is_u64())
+    );
+    for row in processes {
+        let restored = chrono_harness::full::resolve_git_process(row.clone(), sealed).unwrap();
+        let expanded = chrono_harness::full::expand_process(&restored).unwrap();
+        assert_eq!(expanded["exit_code"], row["exit_code"]);
+        assert_eq!(expanded["stdout_sha256"], row["stdout_sha256"]);
+        assert_eq!(expanded["environment_digest"], row["environment_digest"]);
+    }
     assert_eq!(report["git_facts"]["binding"]["path"], json!(h.program));
     assert_eq!(
         report["judges"][0]["response"]["outputs"]["git_facts"]["binding"]["path"],
@@ -370,7 +395,12 @@ fn full_and_initial_artifact_inventory_respects_git_bounds_without_listing_outpu
                 .collect();
             assert!(!inventories.is_empty());
             for inventory in inventories {
-                let inventory = chrono_harness::full::expand_process(inventory).unwrap();
+                let original = chrono_harness::full::resolve_git_process(
+                    inventory.clone(),
+                    &report["request"]["observations"]["git_facts"],
+                )
+                .unwrap();
+                let inventory = chrono_harness::full::expand_process(&original).unwrap();
                 assert_eq!(inventory["stdout_bytes"], json!([]));
                 assert_eq!(inventory["stdout_sha256"], sha256(b""));
                 assert_eq!(inventory["exit_code"], 0);
