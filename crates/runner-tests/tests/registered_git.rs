@@ -78,7 +78,10 @@ mod registry_receipts;
 use super::*;
 #[cfg(not(verus_keep_ghost))]
 use std::os::unix::fs::PermissionsExt;
-#[cfg(not(verus_keep_ghost))]
+#[cfg(verus_keep_ghost)]
+#[path = "registry_snapshot.rs"]
+mod snapshot_contract;
+
 #[path = "registered_git_inputs.rs"]
 mod git_inputs;
 

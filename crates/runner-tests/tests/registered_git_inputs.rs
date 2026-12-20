@@ -1,3 +1,4 @@
+#[cfg(not(verus_keep_ghost))]
 use super::*;
 
 #[test]
@@ -45,11 +46,16 @@ fn full_consumer_adopts_guard_without_rewriting_history_and_rejects_drift_before
     let active = facts::Reader::for_config(&root, CONFIG).unwrap();
     fs::write(&config_file, "[core]\n  abbrev = 9\n").unwrap();
     fs::write(&h.trace, "").unwrap();
-    let error = active.git(&root, &["status"]).unwrap_err();
+    let result = active.git(&root, &["status"]);
+    assert!(guard_outcome(false, result.is_ok(), !h.trace().is_empty()));
+    let error = result.unwrap_err();
     assert!(error.contains("Git input observation changed"), "{error}");
     assert_eq!(h.trace(), "", "mismatched input launched the selected Git");
     let (exit, next) = run_with_endpoint_inputs(&h);
-    assert_eq!(exit, 0, "{next}");
+    assert!(
+        guard_outcome(true, exit == 0, !h.trace().is_empty()),
+        "{next}"
+    );
     let new_inputs = &next["git_facts"]["inputs"];
     assert_ne!(new_inputs, inputs);
     assert_eq!(
@@ -74,4 +80,16 @@ fn initial_inventory_uses_the_same_git_input_guard() {
         report["git_facts"]["inputs"]["files"]["facts-git-bytes"]["presence"],
         "present"
     );
+}
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+fn guard_outcome(fresh: bool, successful: bool, launched: bool) -> (ok: bool)
+    ensures ok == (if fresh { successful && launched } else { !successful && !launched }),
+{
+    successful == fresh && launched == fresh
+}
 }

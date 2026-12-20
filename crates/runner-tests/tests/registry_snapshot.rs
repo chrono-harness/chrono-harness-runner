@@ -1,16 +1,38 @@
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+fn expected_inventory_delta(has_baseline: bool) -> (count: Option<usize>)
+    ensures count == if has_baseline { Some(1usize) } else { None },
+{
+    if has_baseline { Some(1) } else { None }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[path = "support/git_fixture.rs"]
 mod git_fixture;
+#[cfg(not(verus_keep_ghost))]
 #[path = "support/native_executable.rs"]
 mod native_executable;
+#[cfg(not(verus_keep_ghost))]
 use chrono_harness::facts;
+#[cfg(not(verus_keep_ghost))]
 use serde_json::json;
+#[cfg(not(verus_keep_ghost))]
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
+#[cfg(not(verus_keep_ghost))]
 #[path = "checkout.rs"]
 mod checkout;
 
+#[cfg(not(verus_keep_ghost))]
 const CONFIG: &str = ".chrono-harness/config with spaces.json";
 
+#[cfg(not(verus_keep_ghost))]
 fn git(root: &Path, args: &[&str]) -> String {
     let result = Command::new(git_fixture::program())
         .arg("-C")
@@ -39,12 +61,14 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(result.stdout).unwrap().trim().into()
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn commit(root: &Path) -> String {
     git(root, &["add", "--all"]);
     git(root, &["commit", "-qm", "fixture"]);
     git(root, &["rev-parse", "HEAD"])
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn fixture() -> (tempfile::TempDir, BTreeMap<String, Vec<u8>>, String) {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join(".chrono-harness")).unwrap();
@@ -349,6 +373,10 @@ fn registration_inventory_uses_the_observed_candidate_and_optional_baseline() {
     );
     assert_eq!(initial[1], Ok(json!(root)));
     let inventory = initial[2].as_ref().unwrap();
+    assert_eq!(
+        inventory["delta"].as_array().map(Vec::len),
+        expected_inventory_delta(false)
+    );
     assert!(inventory["delta"].is_null());
     assert_eq!(
         inventory["entries"][path],
@@ -358,7 +386,10 @@ fn registration_inventory_uses_the_observed_candidate_and_optional_baseline() {
     assert_eq!(initial[4].as_ref().unwrap()["binding"], observed["binding"]);
     let pair = run(Some(&before), facts);
     let delta = &pair[2].as_ref().unwrap()["delta"];
-    assert_eq!(delta.as_array().unwrap().len(), 1);
+    assert_eq!(
+        delta.as_array().map(Vec::len),
+        expected_inventory_delta(true)
+    );
     assert_eq!(delta[0]["kind"], "A");
     assert_eq!(delta[0]["path"], path);
     let entries = pair[5].as_ref().unwrap();

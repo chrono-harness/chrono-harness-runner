@@ -1096,7 +1096,16 @@
           "kind": "test-execution",
           "to": "test:runner"
         }
-      ]
+      ],
+      "verification": {
+        "role": "specification",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/registered_git.rs",
+            "operation": "verify.registered-git-trace-tests"
+          }
+        ]
+      }
     },
     {
       "path": "README.md",
@@ -1709,7 +1718,16 @@
           "kind": "test-execution",
           "to": "test:runner"
         }
-      ]
+      ],
+      "verification": {
+        "role": "specification",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/registered_git.rs",
+            "operation": "verify.registered-git-trace-tests"
+          }
+        ]
+      }
     },
     {
       "path": "crates/runner-tests/tests/fixtures/host-registries.json",
