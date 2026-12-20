@@ -1,70 +1,9 @@
 //! Retain adopted artifact capabilities for the lifetime of an external producer.
-#[cfg(not(verus_keep_ghost))]
-use verus_builtin_macros::verus;
-#[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
-
-verus! {
-pub enum AcquisitionError<E> { AlreadyOpen, Owner(E) }
-
-/// The current removal scope stays owned when a second open is rejected.
-pub fn acquire_removal<T, E, F>(already_open: bool, acquire: F)
-    -> (out: Result<Option<T>, AcquisitionError<E>>)
-    where F: FnOnce() -> Result<Option<T>, E>,
-    requires !already_open ==> acquire.requires(()),
-    ensures if already_open { out == Err::<Option<T>, AcquisitionError<E>>(AcquisitionError::AlreadyOpen) } else {
-        exists|original: Result<Option<T>, E>| #[trigger] acquire.ensures((), original)
-            && out == match original {
-                Ok(scope) => Ok::<Option<T>, AcquisitionError<E>>(scope),
-                Err(e) => Err(AcquisitionError::Owner(e)),
-            }
-    },
-{
-    if already_open { return Err(AcquisitionError::AlreadyOpen); }
-    match acquire() {
-        Ok(scope) => Ok(scope),
-        Err(error) => Err(AcquisitionError::Owner(error)),
-    }
-}
-
-pub const MAX_FRAME: u64 = 128 * 1024 * 1024;
-
-pub enum Frame { End, Invalid, Ready }
-
-pub fn frame_state(line: &[u8]) -> (state: Frame)
-    ensures
-        (state is End) == (line.len() == 0),
-        (state is Ready) == (0 < line.len() <= 134217728 && line@[line.len() - 1] == 10u8),
-        (state is Invalid) == (line.len() > 0 &&
-            (line.len() > 134217728 || line@[line.len() - 1] != 10u8)),
-{
-    if line.is_empty() { Frame::End }
-    else if line.len() as u64 > MAX_FRAME || line[line.len() - 1] != 10 { Frame::Invalid }
-    else { Frame::Ready }
-}
-
-/// Never request a body before its declared length fits the remaining budget.
-pub fn collect_original<F>(length: u64, limit: u64, read: F) -> (out: Result<Vec<u8>, String>)
-    where F: FnOnce(u64) -> Result<Vec<u8>, String>,
-    requires length <= limit ==> read.requires((length,)),
-    ensures if length > limit {
-        out is Err && out->Err_0@ == "original exceeds collection bound"@
-    } else {
-        exists|body: Result<Vec<u8>, String>| #[trigger] read.ensures((length,), body)
-            && match body {
-                Err(e) => out == Err::<Vec<u8>, String>(e),
-                Ok(bytes) => if bytes.len() == length { out == body }
-                    else { out is Err && out->Err_0@ == "truncated collection original"@ },
-            }
-    },
-{
-    if length > limit { return Err("original exceeds collection bound".to_string()); }
-    match read(length) {
-        Ok(bytes) if bytes.len() as u64 != length => Err("truncated collection original".to_string()),
-        body => body,
-    }
-}
-}
+#[path = "session/protocol.rs"]
+pub mod protocol;
+pub use protocol::{
+    AcquisitionError, Frame, MAX_FRAME, acquire_removal, collect_original, frame_state,
+};
 
 #[cfg(not(verus_keep_ghost))]
 #[path = "session/descriptors.rs"]
@@ -589,10 +528,7 @@ impl Session<'_> {
                 // Reuse the session even when the owner rejected or already owned this address.
                 std::io::copy(&mut body, &mut std::io::sink())
                     .map_err(|error| error.to_string())?;
-                if body.limit() != 0 {
-                    return Err("incomplete original content frame".into());
-                }
-                result.map(|published| json!(published))
+                protocol::finish_publication(body.limit(), result).map(|published| json!(published))
             }
             Operation::PublishText {
                 producer,
@@ -802,8 +738,7 @@ impl Session<'_> {
             Operation::RestoreScopedProcess { process, mut limit } => {
                 let restored = crate::scoped_report::restore_process(&process, |original| {
                     let bytes = requested_original(input, output, original, limit)?;
-                    limit -= bytes.len() as u64;
-                    Ok(bytes)
+                    protocol::charge_original(&mut limit, bytes)
                 })?;
                 serde_json::to_value(restored).map_err(|error| error.to_string())
             }
@@ -855,10 +790,9 @@ impl Session<'_> {
                     transport.as_ref(),
                     &mut bounded,
                 )?;
-                if copied != length || bounded.remaining != 0 {
-                    return Err("staged source length changed".into());
-                }
-                destination.sync_all().map_err(|e| e.to_string())?;
+                protocol::complete_copy(length, copied, bounded.remaining, || {
+                    destination.sync_all().map_err(|e| e.to_string())
+                })?;
                 Ok(json!({"sha256":digest,"length":copied}))
             }
         }
@@ -885,12 +819,12 @@ struct Bounded<'a> {
 #[cfg(not(verus_keep_ghost))]
 impl Write for Bounded<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() as u64 > self.remaining {
-            return Err(std::io::Error::other("source exceeds declared length"));
-        }
-        let written = self.file.write(bytes)?;
-        self.remaining -= written as u64;
-        Ok(written)
+        protocol::bounded_write(
+            &mut self.remaining,
+            bytes.len(),
+            || self.file.write(bytes),
+            || std::io::Error::other("source exceeds declared length"),
+        )
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.file.flush()

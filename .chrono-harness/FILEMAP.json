@@ -3951,6 +3951,39 @@
       }
     },
     {
+      "path": "crates/runner/src/retained_artifacts/session/protocol.rs",
+      "owner": "resource-limits",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/verified_limits.rs",
+            "operation": "verify.resource-limits"
+          },
+          {
+            "path": "crates/runner-tests/tests/verified_limits.rs",
+            "operation": "verify.resource-limits-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/runner/src/retained_artifacts/session/publication.rs",
       "owner": "runner-core",
       "surface": "product",

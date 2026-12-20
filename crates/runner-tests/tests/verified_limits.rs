@@ -79,7 +79,63 @@ fn terminal_and_pending_paths_do_not_touch_the_other_owner() {
     assert_eq!(direct, Ok(Some(19)));
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn exhausted_budget_never_writes_and_incomplete_copy_never_syncs() {
+    let mut left = 0;
+    let excess = policy::protocol::bounded_write(&mut left, 1, || panic!("write"), || 17);
+    assert_eq!(excess, Err(17));
+    for (copied, remaining) in [(2, 0), (3, 1)] {
+        let failed = policy::protocol::complete_copy(3, copied, remaining, || panic!("sync"));
+        assert_eq!(failed.unwrap_err(), "staged source length changed");
+    }
+}
+
 verus! {
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn partial_writes_charge_actual_bytes_and_failed_writes_preserve_the_budget() {
+    use policy::protocol::bounded_write;
+    let mut left = 5u64;
+    let written = bounded_write(&mut left, 5,
+        || -> (r: Result<usize, u8>) ensures r == Ok::<usize, u8>(3) { Ok(3) },
+        || -> (e: u8) ensures e == 9 { 9 });
+    match written { Ok(n) => expect_limit_true(n == 3 && left == 2), _ => { panic!(); } }
+    let failed = bounded_write(&mut left, 2,
+        || -> (r: Result<usize, u8>) ensures r == Err::<usize, u8>(7) { Err(7) },
+        || -> (e: u8) ensures e == 9 { 9 });
+    match failed { Err(e) => expect_limit_true(e == 7 && left == 2), _ => { panic!(); } }
+    let invalid = bounded_write(&mut left, 1,
+        || -> (r: Result<usize, u8>) ensures r == Ok::<usize, u8>(2) { Ok(2) },
+        || -> (e: u8) ensures e == 9 { 9 });
+    match invalid { Err(e) => expect_limit_true(e == 9 && left == 2), _ => { panic!(); } }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn collection_enforces_cumulative_budget_and_truncation_precedes_owner_failure() {
+    use policy::protocol::{charge_original, complete_copy, finish_publication};
+    let mut left = 1u64;
+    let mut first = Vec::new();
+    first.push(9u8);
+    let accepted = charge_original(&mut left, first);
+    expect_limit_true(accepted.is_ok() && left == 0);
+    let mut extra = Vec::new();
+    extra.push(3u8);
+    let rejected = charge_original(&mut left, extra);
+    expect_limit_true(rejected.is_err() && left == 0);
+    match finish_publication::<u8>(1, Err("owner".to_string())) {
+        Err(e) => expect_limit_true(e.as_str() == "incomplete original content frame"),
+        _ => { panic!(); }
+    }
+    match finish_publication::<u8>(0, Err("owner".to_string())) {
+        Err(e) => expect_limit_true(e.as_str() == "owner"),
+        _ => { panic!(); }
+    }
+    let synced = complete_copy(5, 5, 0, || -> (r: Result<(), String>)
+        ensures r is Err && r->Err_0@ == "sync"@
+    { Err("sync".to_string()) });
+    match synced { Err(e) => expect_limit_true(e.as_str() == "sync"), _ => { panic!(); } }
+}
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn collection_distinguishes_eof_invalid_frame_budget_and_truncated_body() {
