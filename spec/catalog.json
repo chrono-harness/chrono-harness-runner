@@ -169,7 +169,7 @@
         "The bound aggregation Git session reads both endpoint registrations using the fixed candidate's source platform selector, Git executable and digest. Reconstruct the same registration identity from captured documents. Reject tampered selection or origin bindings.",
         "The receiver can reconstruct Git calls and exits from the same request. Missing original facts remain insufficient input.",
         "For two full commit OIDs, the workflow judge can count commits reachable from include but unreachable from exclude. The bound Git reader keeps originals for the count command. Invalid inputs, malformed output and Git failures produce errors.",
-        "When unit judges repeatedly observe stdout identical to the original request, the collector can reconstruct each actual Git process's output, environment and exit from that request. Reject missing, truncated or substituted originals."
+        "In v0.1.54, local full checks and scoped checks both negotiate verified registry batches and references to identical Git stdout and environments in the original request. Reconstruct each actual Git process's output, environment and exit. Reject missing, truncated or substituted originals."
       ],
       "requires": []
     },
