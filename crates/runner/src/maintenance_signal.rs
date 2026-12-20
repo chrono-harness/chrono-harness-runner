@@ -320,7 +320,7 @@ pub fn adopted(root: &Path) -> Result<Option<(Policy, Vec<u8>)>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-thread_local! { static IN_ROUND: Cell<usize> = const { Cell::new(0) }; }
+::std::thread_local! { static IN_ROUND: Cell<usize> = const { Cell::new(0) }; }
 /// Maintenance's own report publication/release is not new external work.
 /// The guard is local to the executing thread and never suppresses callers.
 #[cfg(not(verus_keep_ghost))]
@@ -429,8 +429,13 @@ pub fn send(socket: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 #[cfg(not(unix))]
 #[cfg(not(verus_keep_ghost))]
-pub fn send(_: &Path, _: &[u8]) -> Result<(), String> {
-    Err("maintenance activation requires an adopted Unix socket provider".into())
+pub use self::unsupported::send;
+#[cfg(not(unix))]
+#[cfg(not(verus_keep_ghost))]
+mod unsupported {
+    pub fn send(_: &std::path::Path, _: &[u8]) -> Result<(), String> {
+        Err("maintenance activation requires an adopted Unix socket provider".into())
+    }
 }
 
 /// Void APIs retain their original result and expose activation separately.

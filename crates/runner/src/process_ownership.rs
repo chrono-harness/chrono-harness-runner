@@ -1,9 +1,27 @@
 //! Unix runner-owned launch tree. Anonymous inherited descriptors carry ownership,
 //! never argv/environment policy. Each launcher reaps its own children on cancellation.
-#[cfg(all(not(verus_keep_ghost), target_os = "macos"))]
+#[cfg(all(not(verus_keep_ghost), any(target_os = "macos", target_os = "linux")))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+
+#[cfg(any(target_os = "linux", verus_keep_ghost))]
+verus! {
+// An even cookie identifies a child. After exit, keep its descriptor
+// for the hangup notification without requesting further reads.
+fn pidfd_transition(cookie: usize, terminal: bool, reaped: bool, interests: i16)
+    -> (next: (bool, i16))
+    ensures
+        next.0 == (if cookie % 2 == 0 { !reaped } else { !terminal }),
+        next.1 == (if cookie % 2 == 0 && terminal { 0i16 } else { interests }),
+{
+    if cookie % 2 != 0 {
+        (!terminal, interests)
+    } else {
+        (!reaped, if terminal { 0i16 } else { interests })
+    }
+}
+}
 
 #[cfg(any(target_os = "macos", verus_keep_ghost))]
 verus! {
@@ -1218,13 +1236,13 @@ fn register_exit(
 
 #[cfg(target_os = "macos")]
 #[cfg(not(verus_keep_ghost))]
-struct ExitIdentities(Vec<(File, usize, i16)>);
+struct KqueueIdentities(Vec<(File, usize, i16)>);
 #[cfg(target_os = "macos")]
 #[cfg(not(verus_keep_ghost))]
-impl ExitIdentities {
-    fn new() -> Result<Self, ProcessFailure> {
-        Ok(Self(Vec::new()))
-    }
+type ExitIdentities = KqueueIdentities;
+#[cfg(target_os = "macos")]
+#[cfg(not(verus_keep_ghost))]
+impl KqueueIdentities {
     fn register(&mut self, pid: i32, launcher: i32, cookie: usize) -> std::io::Result<()> {
         let fd = unsafe { libc::kqueue() };
         if fd < 0 {
@@ -1261,9 +1279,6 @@ impl ExitIdentities {
         }
         self.0.push((queue, cookie, libc::POLLIN));
         Ok(())
-    }
-    fn retain(&mut self, mut active: impl FnMut(usize) -> bool) {
-        self.0.retain(|(_, cookie, _)| active(*cookie));
     }
     fn completed(&mut self, mut accept: impl FnMut(usize, bool)) {
         // One kernel readiness query for the declared handles; do not repeatedly
@@ -1316,10 +1331,19 @@ impl ExitIdentities {
 }
 #[cfg(target_os = "linux")]
 #[cfg(not(verus_keep_ghost))]
-struct ExitIdentities(Vec<(File, usize, i16)>);
+struct PidfdIdentities(Vec<(File, usize, i16)>);
+#[cfg(target_os = "linux")]
+#[cfg(not(verus_keep_ghost))]
+type ExitIdentities = PidfdIdentities;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cfg(not(verus_keep_ghost))]
 impl ExitIdentities {
+    fn new() -> Result<Self, ProcessFailure> {
+        Ok(Self(Vec::new()))
+    }
+    fn retain(&mut self, mut active: impl FnMut(usize) -> bool) {
+        self.0.retain(|(_, cookie, _)| active(*cookie));
+    }
     fn wait(&self, registration: i32) {
         let mut pending: Vec<_> = std::iter::once(libc::pollfd {
             fd: registration,
@@ -1341,10 +1365,7 @@ impl ExitIdentities {
 }
 #[cfg(target_os = "linux")]
 #[cfg(not(verus_keep_ghost))]
-impl ExitIdentities {
-    fn new() -> Result<Self, ProcessFailure> {
-        Ok(Self(Vec::new()))
-    }
+impl PidfdIdentities {
     fn register(&mut self, pid: i32, launcher: i32, cookie: usize) -> std::io::Result<()> {
         let open = |pid: libc::pid_t| {
             let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
@@ -1361,9 +1382,6 @@ impl ExitIdentities {
             (owner, cookie + 1, libc::POLLIN),
         ]);
         Ok(())
-    }
-    fn retain(&mut self, mut active: impl FnMut(usize) -> bool) {
-        self.0.retain(|(_, cookie, _)| active(*cookie));
     }
     fn completed(&mut self, mut accept: impl FnMut(usize, bool)) {
         let mut ready: Vec<_> = self
@@ -1390,13 +1408,9 @@ impl ExitIdentities {
             if reaped {
                 accept(*cookie, true);
             }
-            if *cookie % 2 != 0 {
-                return !terminal;
-            }
-            if terminal {
-                *interests = 0;
-            }
-            !reaped
+            let (retain, next) = pidfd_transition(*cookie, terminal, reaped, *interests);
+            *interests = next;
+            retain
         });
     }
 }
