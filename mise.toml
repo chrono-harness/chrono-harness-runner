@@ -1,7 +1,7 @@
 [tools."http:chrono-harness"]
-version = "0.1.55"
+version = "0.2.0"
 bin = "chrono-harness"
 [tools."http:chrono-harness".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-runner/releases/download/v0.1.55/chrono-harness-linux-x86_64", checksum = "sha256:1b8a5afbf357f307046400fa2122add8fd14d58899db0d7626d0437006a29903" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-runner/releases/download/v0.1.55/chrono-harness-macos-aarch64", checksum = "sha256:aaedc62a9fd99a922527c488c7bef085be56a163bce61bf0dd624bc4b1a28d0c" }
-linux-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-runner/releases/download/v0.1.55/chrono-harness-linux-aarch64", checksum = "sha256:df785a23f70964e5ea56576a77e5b34b4d32d6b646886336eeb26fb9770cf96d" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-runner/releases/download/v0.2.0/chrono-harness-linux-x86_64", checksum = "sha256:8857b84dcb3abe85efee5be81fe0a8619fde68816d05f33800e8f2110fee9166" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-runner/releases/download/v0.2.0/chrono-harness-macos-aarch64", checksum = "sha256:bf3c071bdfb65d0137d2708340b6b1ed313d46c3a24e1661b0f91ea7ce36aa50" }
+linux-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-runner/releases/download/v0.2.0/chrono-harness-linux-aarch64", checksum = "sha256:dcb4abca704d0e095e5d913cb58149ef848a912342b0b3d0ddfbbd0755e884e0" }
