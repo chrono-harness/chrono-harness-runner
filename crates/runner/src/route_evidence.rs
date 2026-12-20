@@ -255,11 +255,11 @@ enum Compiler {
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub(crate) fn cargo_roots(args: &[String]) -> Option<&[String]> {
-    args.get(1)
-        .filter(|arg| arg.as_str() == "--cargo-verus-roots")
-        .map(|_| &args[2..])
-}
+pub(crate) use crate::verified_cargo_admission::cargo_roots;
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_cargo_admission::{
+    ArchiveRoot, collector_size, registered_order, within_group_bounds,
+};
 
 #[cfg(not(verus_keep_ghost))]
 type Bindings = BTreeMap<String, BTreeMap<String, (String, usize)>>;
@@ -270,15 +270,7 @@ type Bindings = BTreeMap<String, BTreeMap<String, (String, usize)>>;
 struct CargoArchive {
     receipt: serde_json::Value,
     cargo_stdout_zlib_hex: serde_json::Value,
-    roots: Vec<ArchiveRoot>,
-}
-
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct ArchiveRoot<T = serde_json::Value> {
-    path: String,
-    original: T,
+    roots: Vec<ArchiveRoot<serde_json::Value>>,
 }
 
 // Python's compact JSON protocol escapes every code point outside printable ASCII.
@@ -473,8 +465,7 @@ pub(crate) fn validate_cargo(
     candidate: Option<&Bindings>,
     root: &std::path::Path,
 ) -> Result<(), String> {
-    if roots.is_empty()
-        || stdout.len() > limit
+    if !within_group_bounds(roots, stdout.len(), limit)
         || roots
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
@@ -487,18 +478,11 @@ pub(crate) fn validate_cargo(
         return Err("invalid registered Cargo proof roots or output bound".into());
     }
     let archive: CargoArchive = serde_json::from_slice(stdout).map_err(|e| e.to_string())?;
-    if !archive
-        .roots
-        .iter()
-        .map(|row| row.path.as_str())
-        .eq(roots.iter().map(String::as_str))
-    {
+    if !registered_order(&archive.roots, roots) {
         return Err("Cargo proof roots differ from the registered method".into());
     }
-    let size = archive.receipt["process"]["stdout"]["size"]
-        .as_u64()
-        .filter(|n| *n <= 8_388_608)
-        .ok_or("Cargo original exceeds the collector bound")? as usize;
+    let size = collector_size(archive.receipt["process"]["stdout"]["size"].as_u64())
+        .ok_or("Cargo original exceeds the collector bound")?;
     let compressed = crate::full::artifact_bytes(
         &serde_json::json!({"cargo": archive.cargo_stdout_zlib_hex}),
         "cargo",

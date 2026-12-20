@@ -118,6 +118,10 @@ name = "verified_shallow_reads"
 path = "tests/verified_shallow_reads.rs"
 
 [[test]]
+name = "verified_cargo_admission"
+path = "tests/verified_cargo_admission.rs"
+
+[[test]]
 name = "verified_cli"
 path = "tests/verified_cli.rs"
 
