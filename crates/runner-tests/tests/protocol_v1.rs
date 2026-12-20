@@ -1248,6 +1248,7 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
         "publication-both",
         "publication-healthy",
         "healthy-adopted",
+        "large-report-adopted",
         "publication-adopted",
         "publication-healthy-adopted",
         "missing-adopted",
@@ -1325,16 +1326,91 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
         let base = git(&["rev-parse", "HEAD"]);
         git(&["commit", "--allow-empty", "-qm", "candidate"]);
         let candidate = git(&["rev-parse", "HEAD"]);
-        let result = chrono_harness::full::check_prepared(
-            root,
-            ".chrono-harness/config.json",
-            &base,
-            &candidate,
-            std::path::Path::new(".chrono-harness/state/context.json"),
-            value!(null),
-            None,
-            None,
-        );
+        let check = |entry| {
+            chrono_harness::full::check_prepared(
+                root,
+                ".chrono-harness/config.json",
+                &base,
+                &candidate,
+                std::path::Path::new(".chrono-harness/state/context.json"),
+                entry,
+                None,
+                None,
+            )
+        };
+        if case == "large-report" {
+            // Each individual input is below 64 MiB. The full report includes
+            // both the entry and the exact request that observed it.
+            let (exit, text) = check(value!("x".repeat(32 * 1024 * 1024))).unwrap();
+            assert_eq!(exit, 0);
+            assert!(text.len() > 64 * 1024 * 1024);
+            let digest = sha256(text.as_bytes());
+            let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let path = report["report_path"].as_str().unwrap();
+            let original = chrono_harness::prepared::Original {
+                path: path.into(),
+                sha256: digest.clone(),
+            };
+            assert!(chrono_harness::prepared::read_original(root, &original, None).is_err());
+            fs::write(
+                root.join(".chrono-harness/state/recover.json"),
+                serde_json::to_vec(&value!({"operation":"recover-report","report":original}))
+                    .unwrap(),
+            )
+            .unwrap();
+            let recover = || {
+                chrono_harness::dispatch(&[
+                    "retention",
+                    "--host-root",
+                    root.to_str().unwrap(),
+                    "--request",
+                    ".chrono-harness/state/recover.json",
+                ])
+            };
+            let slot = root.join(".chrono-harness/state/report.json");
+            let saved = root.join(".chrono-harness/state/saved.json");
+            fs::rename(&slot, &saved).unwrap();
+            let restored = recover();
+            assert_eq!(restored.exit_code, 0, "{}", restored.stderr);
+            assert_eq!(chrono_harness::file_identity(&slot).unwrap().0, digest);
+            let recovered = recover();
+            assert_eq!(recovered.exit_code, 0, "{}", recovered.stderr);
+            let receipt: serde_json::Value = serde_json::from_str(&recovered.stdout).unwrap();
+            assert_eq!(receipt["already_published"], true);
+            assert_eq!(receipt["judge_dispatch"], "not-performed");
+            let (exit, next) = check(value!(null)).unwrap_or_else(|e| panic!("{:.512}", e));
+            assert_eq!(exit, 0);
+            let replacement: serde_json::Value = serde_json::from_str(&next).unwrap();
+            assert_eq!(replacement["publication"]["previous_sha256"], digest);
+            let stale = recover();
+            assert_eq!(stale.exit_code, 2);
+            assert!(
+                stale.stderr.contains("report slot changed"),
+                "{}",
+                stale.stderr
+            );
+            assert_eq!(
+                fs::read_to_string(root.join(".chrono-harness/state/report.json")).unwrap(),
+                next
+            );
+            use std::io::Write;
+            fs::OpenOptions::new()
+                .write(true)
+                .open(root.join(path))
+                .unwrap()
+                .write_all(b"!")
+                .unwrap();
+            let altered = recover();
+            assert_eq!(altered.exit_code, 2);
+            assert!(
+                altered.stderr.contains("digest mismatch"),
+                "{}",
+                altered.stderr
+            );
+            assert_eq!(fs::read_to_string(slot).unwrap(), next);
+            continue;
+        }
+        let result = check(value!(null));
         if case.starts_with("publication") {
             let error = result.unwrap_err();
             let retained: serde_json::Value =
