@@ -62,7 +62,12 @@ fn terminal_and_pending_paths_do_not_touch_the_other_owner() {
     assert_eq!(result, Ok(Some(7)));
     let pending = policy::collect_probe::<i32, (), _>(None, || panic!("joined before publication"));
     assert_eq!(pending, Ok(None));
-    policy::cleanup_child(true, (), |_| panic!("killed twice"), |_| panic!("waited twice"));
+    policy::cleanup_child(
+        true,
+        (),
+        |_| panic!("killed twice"),
+        |_| panic!("waited twice"),
+    );
     let mut reaped = false;
     let direct = policy::apply_probe::<_, (), _, _, _>(
         policy::ProbeAction::Reaped(19),
