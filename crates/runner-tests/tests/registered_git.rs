@@ -743,6 +743,117 @@ fn bounded_git_failure_and_fixed_candidate_config_are_observed() {
 }
 
 #[test]
+fn first_registration_binds_identical_non_rust_files_to_the_declared_base() {
+    let h = BoundHost::new(false, "pass");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    for path in ["old.sh", "changed", "before", "unchanged.rs"] {
+        fs::write(root.join(path), "same").unwrap();
+    }
+    let other = commit(root);
+    fs::write(root.join("base-only"), "another commit").unwrap();
+    let base = commit(root);
+    let profile = ".chrono-harness/ci/check.json";
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(h.host.root().join(CONFIG)).unwrap()).unwrap();
+    config["canonical_check"]["initial_profile"] = profile.into();
+    write(root, CONFIG, &config);
+    for field in ["filemap", "projects"] {
+        write(
+            root,
+            config["registries"][field].as_str().unwrap(),
+            &json!({}),
+        );
+    }
+    write(
+        root,
+        profile,
+        &json!({"schema":"chrono-ci-check/v3","policy":{
+            "registration_config":CONFIG,"facts_config":CONFIG,"adoption_base":base,
+            "filemap":config["registries"]["filemap"],"projects":config["registries"]["projects"]
+        }}),
+    );
+    fs::rename(root.join("before"), root.join("after")).unwrap();
+    fs::write(root.join("changed"), "different").unwrap();
+    fs::write(root.join("added"), "new").unwrap();
+    let candidate = commit(root);
+    let facts = facts::Reader::for_config(root, CONFIG)
+        .unwrap()
+        .observation();
+    let mut query = json!({
+        "adoption":{"base":base,"profile":profile},
+        "candidate":{"commit":candidate,"filemap":{"require_new_file_classification":true,"files":[]},
+            "projects":{"projects":[]},"artifacts":[]},
+        "git":{"mode":"observed","config":CONFIG,"observations":{"environment":facts["environment"],"git_facts":facts}},
+        "affected":[],"scopes":[],"invocations":[]
+    });
+    let check = |query: &Value, path: &str| {
+        let mut input = query.clone();
+        input["candidate"]["filemap"]["files"] = json!([file(path)]);
+        input["affected"] = json!([format!("file:{path}")]);
+        let mut output = Vec::new();
+        chrono_harness::source_coverage::serve(
+            root,
+            serde_json::to_vec(&input).unwrap().as_slice(),
+            &mut output,
+        )
+        .unwrap();
+        let response: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(response["previous"], input["previous"]["commit"]);
+        response["error"].clone()
+    };
+    assert_eq!(check(&query, "old.sh"), Value::Null);
+    let mut previous = query.clone();
+    previous["previous"] = query["candidate"].clone();
+    assert!(
+        check(&previous, "old.sh")
+            .as_str()
+            .unwrap()
+            .contains("without a previous")
+    );
+    let mut unbound = query.clone();
+    unbound["git"] = json!({"mode":"legacy"});
+    assert!(
+        check(&unbound, "old.sh")
+            .as_str()
+            .unwrap()
+            .contains("observed Git")
+    );
+    for path in ["added", "changed", "after", "unchanged.rs"] {
+        assert!(
+            check(&query, path)
+                .as_str()
+                .unwrap()
+                .contains("new file lacks"),
+            "{path}"
+        );
+    }
+    let mut ordinary = query.clone();
+    ordinary.as_object_mut().unwrap().remove("adoption");
+    assert!(
+        check(&ordinary, "old.sh")
+            .as_str()
+            .unwrap()
+            .contains("new file lacks")
+    );
+    query["adoption"]["base"] = other.into();
+    assert!(
+        check(&query, "old.sh")
+            .as_str()
+            .unwrap()
+            .contains("adoption_base")
+    );
+    query["adoption"]["base"] = candidate.into();
+    assert!(
+        check(&query, "old.sh")
+            .as_str()
+            .unwrap()
+            .contains("registration")
+    );
+}
+
+#[test]
 fn source_coverage_uses_bound_git_for_empty_fallback_and_batch_selection() {
     use chrono_harness::verified_verifier::sources::continuity;
 
