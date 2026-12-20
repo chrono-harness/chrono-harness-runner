@@ -132,7 +132,7 @@
       "title": "Reclaim expired check workspaces",
       "behavior": "Maintenance reclaims temporary originals after the successful report's window ends and actual consumers release the full workspace.",
       "acceptance": [
-        "The next maintenance pass after expiry releases eligible workspaces and exposes bounded disposition results."
+        "The next maintenance pass after expiry releases eligible workspaces and exposes bounded disposition results. A host can explicitly select local success slots and interrupted collection directories independently in its observed sweep. Without another collection, verify the 24-hour marker window and six hours since the latest internal write. Preserve unknown ownership, replacements and readers. Stream individual failures and continue independent retirements."
       ],
       "requires": [
         "runner/custody-integration",

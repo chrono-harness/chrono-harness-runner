@@ -1727,6 +1727,17 @@ impl Inventory {
     /// creation deadline. Merely changing a maintenance request never changes
     /// the policy digest already bound to existing originals.
     pub(crate) fn maintain_local_check_slots(&self, slots: &[String]) -> Result<Value, String> {
+        self.maintain_slots_reporting(slots, None)
+    }
+
+    pub(crate) fn maintain_slots_reporting(
+        &self,
+        slots: &[String],
+        observer: Option<&mut dyn FnMut(&Value) -> Result<(), String>>,
+    ) -> Result<Value, String> {
+        if slots.is_empty() {
+            return self.maintain_explicit_reporting_at(now()?, observer);
+        }
         if self.policy.max_lifetime_seconds.is_none()
             || !crate::verified_release::unique_selection(slots, self.policy.max_related_outputs)
             || slots.len() > self.policy.max_nodes_per_round
@@ -1748,7 +1759,7 @@ impl Inventory {
                 },
             );
         }
-        let mut sweep = self.maintain_explicit_reporting_at(observed, None)?;
+        let mut sweep = self.maintain_explicit_reporting_at(observed, observer)?;
         sweep["local_check_slots"] = json!(decisions);
         Ok(sweep)
     }

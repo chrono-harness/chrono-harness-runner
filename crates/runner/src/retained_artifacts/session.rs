@@ -70,7 +70,12 @@ enum Operation {
     Inventory {
         fact: inventory::Fact,
     },
-    ObserveMaintenance,
+    ObserveMaintenance {
+        #[serde(default)]
+        expire_local_check_slots: Vec<String>,
+        #[serde(default)]
+        expire_collection_baselines: bool,
+    },
     ExplicitReadScopes,
     ValidateLaunch {
         original: Original,
@@ -336,15 +341,26 @@ impl Session<'_> {
                 self.implicit_reads.take();
                 Ok(Value::Null)
             }
-            Operation::ObserveMaintenance => {
+            Operation::ObserveMaintenance {
+                expire_local_check_slots,
+                expire_collection_baselines,
+            } => {
                 let inventory = self
                     .inventory
                     .as_ref()
                     .ok_or("adopted original inventory unavailable")?;
-                inventory.maintain_explicit_observed(|record| {
-                    // Each row reaches the caller before the owner advances to the next object.
-                    write_frame(output, &json!({"observation": record}))
-                })
+                let mut emit =
+                    |record: &Value| write_frame(output, &json!({"observation": record}));
+                let mut summary = inventory
+                    .maintain_slots_reporting(&expire_local_check_slots, Some(&mut emit))?;
+                if expire_collection_baselines {
+                    summary["collection_baselines"] = crate::full::CollectionSnapshot::maintain(
+                        root,
+                        std::time::SystemTime::now(),
+                        &mut emit,
+                    )?;
+                }
+                Ok(summary)
             }
             Operation::ValidateLaunch { original } => {
                 let path = no_symlink_parents(root, &original.path)?;

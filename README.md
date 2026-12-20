@@ -134,7 +134,15 @@ Gitlinks must match the parent stage 0 index and appear in the same commit's reg
 
 Finish reading the prepared baseline before closing session stdin. `prepared-collection` creates a private directory under `.chrono-harness/state/collection-baselines/` with a single `.owner-v1` record and no inventory entries for temporary members. The matching `full-original` policy bounds exported bytes. Runner rechecks directory identity and reclaims the tree on session closure or error. Formal reports, recovery originals and handoffs retain their custody policy. Registered maintenance reclaims retained objects on schedule after the last read lease. Ordinary temporary directories are released at session exit.
 
-After forced termination the next collection maintains directories at least 24 hours old. Reclaim only with exclusive lock, original collection parent gone, no protected Git index or commit source and matching identity. Judge CI's Reader starts Runner directly and exec preserves the PID. Callers must live through consumption. Preserve on PID reuse or uncertainty. Leave unmarked older directories, replacements and unexpected siblings untouched.
+After forced termination the next collection or an explicitly selected maintenance pass checks the marker age (at least 24 hours) and the latest write in the directory tree (at least six hours ago). Reclaim only with exclusive lock, original collection parent gone, no protected Git index or commit source and matching identity. Judge CI's Reader starts Runner directly and exec preserves the PID. Callers must live through consumption. Preserve on PID reuse or uncertainty. Leave unmarked older directories, replacements and unexpected siblings untouched.
+
+For a host with retention enabled, the coordinator holding the machine lock can send this line to its existing `retained-artifacts-v1` session.
+
+```json
+{"operation":"observe-maintenance","expire_local_check_slots":[".chrono-harness/state/collection/check.json"],"expire_collection_baselines":true}
+```
+
+Both selections default to off. Selected slots use the same checks as explicit maintenance before one inventory sweep. Inspect `local_check_slots` in the final result. Each `collection-baseline` observation names the path, status and reason. The final `collection_baselines` counts removed, retained and failed entries. A missing selected result, a slot marked `not-established` or a positive failure count means incomplete maintenance. Upgrade Runner before enabling either option.
 
 New sealed unit requests record snapshot reading in `observations.verified_registry_batches`. Bound Git verifies commit and tree through actual processes and batches endpoint documents and FILEMAP shards. Judges receive original bytes and parsed values. Reconstruct duplicated stdout by original length and digest.
 

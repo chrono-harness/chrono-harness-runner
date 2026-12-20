@@ -13,6 +13,18 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn collection_idle(age: Option<u64>) -> (ready: bool)
+    ensures ready == (age matches Some(seconds) && seconds >= 21600),
+{
+    match age { Some(seconds) => seconds >= 21600, None => false }
+}
+
+pub fn collection_expired(age: Option<u64>) -> (ready: bool)
+    ensures ready == (age matches Some(seconds) && seconds >= 86400),
+{
+    match age { Some(seconds) => seconds >= 86400, None => false }
+}
+
 pub fn order_declarations(rows: &[Declaration], selector: &str, mode: &str) -> (out: Result<Vec<usize>, Error>)
     ensures schedule_result(rows@, selector, mode, out),
 {
@@ -1580,7 +1592,6 @@ pub(crate) struct CollectionSnapshot {
 impl CollectionSnapshot {
     const ROOT: &str = ".chrono-harness/state/collection-baselines";
     const MARKER: &str = ".owner-v1";
-    const KEEP: std::time::Duration = std::time::Duration::from_secs(86400);
 
     fn owner(path: &Path, reader: i32) -> Result<CollectionOwner, String> {
         use crate::artifact_disposal::identity;
@@ -1608,7 +1619,7 @@ impl CollectionSnapshot {
             .mode(0o700)
             .create(&parent)
             .map_err(|e| e.to_string())?;
-        Self::maintain(root, std::time::SystemTime::now())?;
+        Self::maintain(root, std::time::SystemTime::now(), |_| Ok(()))?;
         let mut directory = tempfile::Builder::new()
             .prefix("session-")
             .permissions(fs::Permissions::from_mode(0o700))
@@ -1643,42 +1654,127 @@ impl CollectionSnapshot {
         ))
     }
 
-    fn maintain(root: &Path, now: std::time::SystemTime) -> Result<(), String> {
-        use std::os::unix::fs::OpenOptionsExt;
+    pub(crate) fn maintain(
+        root: &Path,
+        now: std::time::SystemTime,
+        mut emit: impl FnMut(&Value) -> Result<(), String>,
+    ) -> Result<Value, String> {
+        let mut summary = value!({"removed":0u64,"retained":0u64,"failed":0u64});
+        let mut record = |path: &str, result: Result<Option<&str>, String>| {
+            let (status, reason) = match result {
+                Ok(None) => ("removed", "expired and idle"),
+                Ok(Some(reason)) => ("retained", reason),
+                Err(ref error) => ("failed", error.as_str()),
+            };
+            summary[status] = value!(summary[status].as_u64().unwrap() + 1);
+            emit(
+                &value!({"kind":"collection-baseline","path":path,"status":status,"reason":reason}),
+            )
+        };
         let parent = no_symlink_parents(root, Self::ROOT)?;
-        for entry in fs::read_dir(&parent).map_err(|e| e.to_string())?.flatten() {
+        let entries = match fs::read_dir(&parent) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(summary),
+            Err(e) => return Err(format!("list collection baselines: {e}")),
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    record(Self::ROOT, Err(e.to_string()))?;
+                    continue;
+                }
+            };
             let name = entry.file_name();
             let Some(name) = name.to_str().filter(|name| name.starts_with("session-")) else {
                 continue;
             };
-            let path = parent.join(name);
-            let Ok(handle) = fs::File::options()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-                .open(&path)
-            else {
-                continue;
-            };
-            if handle.try_lock().is_err() {
-                continue;
-            }
-            let Ok(owner) = Self::read_owner(&path, Some(now)) else {
-                continue;
-            };
             let relative = format!("{}/{name}", Self::ROOT);
-            if !Self::reader_gone(owner.reader)
-                || crate::artifact_disposal::source_safe(root, &relative).is_err()
-            {
+            record(&relative, Self::retire(root, &relative, now))?;
+        }
+        Ok(summary)
+    }
+
+    fn retire(
+        root: &Path,
+        relative: &str,
+        now: std::time::SystemTime,
+    ) -> Result<Option<&'static str>, String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = root.join(relative);
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if !meta.is_dir() {
+            return Ok(Some("not a physical session directory"));
+        }
+        let handle = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        match handle.try_lock() {
+            Ok(()) => (),
+            Err(fs::TryLockError::WouldBlock) => return Ok(Some("active directory lease")),
+            Err(fs::TryLockError::Error(error)) => return Err(error.to_string()),
+        }
+        let Some(owner) = Self::read_owner(&path, Some(now))? else {
+            return Ok(Some("ownership unavailable or within retention window"));
+        };
+        if !Self::matches(&path, &handle, &owner) {
+            return Ok(Some("collection identity changed"));
+        }
+        if !Self::reader_gone(owner.reader) {
+            return Ok(Some("reader active or unknown"));
+        }
+        crate::artifact_disposal::source_safe(root, relative)?;
+        let guard = crate::retained_artifacts::retention::external_removal_guard(root, relative)?;
+        if !Self::idle(&path, now).map_err(|e| e.to_string())? {
+            return Ok(Some("recent write, nested checkout or uncertain ownership"));
+        }
+        if let Some(guard) = &guard {
+            guard.stable()?;
+        }
+        if no_symlink_parents(root, relative)? != path
+            || Self::read_owner(&path, Some(now))?.as_ref() != Some(&owner)
+            || !Self::matches(&path, &handle, &owner)
+            || !Self::reader_gone(owner.reader)
+        {
+            return Ok(Some("identity or reader changed"));
+        }
+        fs::remove_dir_all(&path).map_err(|e| format!("remove interrupted collection: {e}"))?;
+        Ok(None)
+    }
+
+    // Check the last write at every depth. Only the directory has a custody record.
+    fn idle(path: &Path, now: std::time::SystemTime) -> std::io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let device = fs::symlink_metadata(path.parent().unwrap())?.dev();
+        let idle = |meta: &fs::Metadata| -> std::io::Result<bool> {
+            Ok(meta.dev() == device
+                && collection_idle(
+                    now.duration_since(meta.modified()?)
+                        .ok()
+                        .map(|age| age.as_secs()),
+                ))
+        };
+        if !idle(&fs::symlink_metadata(path)?)? {
+            return Ok(false);
+        }
+        let mut pending = vec![fs::read_dir(path)?];
+        while let Some(entries) = pending.last_mut() {
+            let Some(entry) = entries.next() else {
+                pending.pop();
                 continue;
+            };
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if entry.file_name() == ".git" || !idle(&meta)? {
+                return Ok(false);
             }
-            if no_symlink_parents(root, &relative).as_ref() == Ok(&path)
-                && Self::matches(&path, &handle, &owner)
-            {
-                fs::remove_dir_all(&path)
-                    .map_err(|e| format!("remove interrupted collection {name}: {e}"))?;
+            if meta.is_dir() {
+                pending.push(fs::read_dir(entry.path())?);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn reader_gone(reader: i32) -> bool {
@@ -1691,33 +1787,39 @@ impl CollectionSnapshot {
     fn read_owner(
         path: &Path,
         expiry: Option<std::time::SystemTime>,
-    ) -> Result<CollectionOwner, String> {
+    ) -> Result<Option<CollectionOwner>, String> {
         use std::io::Read;
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let marker = fs::File::options()
+        let marker = match fs::File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path.join(Self::MARKER))
-            .map_err(|e| e.to_string())?;
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
         let meta = marker.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file()
             || meta.nlink() != 1
             || meta.len() > 1024
             || expiry.is_some_and(|now| {
-                meta.modified()
-                    .ok()
-                    .and_then(|t| now.duration_since(t).ok())
-                    .is_none_or(|age| age < Self::KEEP)
+                !collection_expired(
+                    meta.modified()
+                        .ok()
+                        .and_then(|t| now.duration_since(t).ok())
+                        .map(|age| age.as_secs()),
+                )
             })
         {
-            return Err("collection ownership unavailable or protected".into());
+            return Ok(None);
         }
         let mut bytes = Vec::new();
         marker
             .take(1025)
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
-        crate::decode(&bytes)
+        crate::decode(&bytes).map(Some)
     }
 
     fn matches(path: &Path, handle: &fs::File, owner: &CollectionOwner) -> bool {
@@ -1735,7 +1837,7 @@ impl CollectionSnapshot {
             && entries
                 .into_iter()
                 .all(|e| e.is_ok_and(|e| e.file_name() == "tree" || e.file_name() == Self::MARKER))
-            && Self::read_owner(path, None).as_ref() == Ok(owner)
+            && Self::read_owner(path, None).is_ok_and(|actual| actual.as_ref() == Some(owner))
             && Self::owner(path, owner.reader).as_ref() == Ok(owner)
     }
 
@@ -1759,7 +1861,7 @@ impl Drop for CollectionSnapshot {
 
 #[cfg(all(feature = "retention-test", not(verus_keep_ghost)))]
 pub fn maintain_collection_at(root: &Path, now: std::time::SystemTime) -> Result<(), String> {
-    CollectionSnapshot::maintain(root, now)
+    CollectionSnapshot::maintain(root, now, |_| Ok(())).map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
