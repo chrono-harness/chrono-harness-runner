@@ -258,7 +258,7 @@ enum Compiler {
 pub(crate) use crate::verified_cargo_admission::cargo_roots;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_cargo_admission::{
-    collector_size, registered_order, within_group_bounds, ArchiveRoot,
+    ArchiveRoot, collector_size, registered_order, within_group_bounds,
 };
 
 #[cfg(not(verus_keep_ghost))]
