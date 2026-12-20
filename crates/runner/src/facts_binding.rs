@@ -128,10 +128,7 @@ impl BlobObject {
     fn parse(header: &str, oid_length: usize) -> Result<Self, String> {
         let mut fields = header.split(' ');
         let oid = fields.next().ok_or("missing batch object")?;
-        if oid.len() != oid_length || fields.next() != Some("blob") {
-            return Err("expected exact blob metadata".into());
-        }
-        facts::full_oid(oid)?;
+        crate::verified_identifiers::batch_blob_id(oid, oid_length, fields.next())?;
         let size = fields.next().ok_or("missing batch size")?;
         let length = size.parse::<usize>().map_err(|_| "invalid blob length")?;
         if length.to_string() != size || fields.next().is_some() {

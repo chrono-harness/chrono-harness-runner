@@ -725,12 +725,11 @@ fn scoped_config(value: Value) -> Result<CheckConfig, String> {
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn validate_command(s: &CommandSpec) -> Result<(), String> {
-    if s.program.is_empty()
-        || s.program.contains('\0')
-        || s.args.iter().any(|v| v.contains('\0'))
-        || s.env
-            .iter()
-            .any(|(k, v)| k.is_empty() || k.contains(['=', '\0']) || v.contains('\0'))
+    if !verified_limits::command_arguments(s.program.as_bytes(), &s.args)
+        || s.env.iter().any(|(k, v)| {
+            !verified_limits::valid_field(k.as_bytes(), true)
+                || !verified_limits::valid_field(v.as_bytes(), false)
+        })
         || !verified_limits::valid_execution_bounds(s.timeout_seconds, s.output_limit_bytes)
     {
         return Err("invalid command/bounds".into());

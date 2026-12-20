@@ -10,7 +10,9 @@
     "shallow-reads",
     "shallow-reads-tests",
     "cargo-admission",
-    "cargo-admission-tests"
+    "cargo-admission-tests",
+    "runner-core",
+    "identifier-library"
   ],
   "projects": [
     {
@@ -85,12 +87,152 @@
           }
         }
       }
-    }
-  ],
-  "scripts": [
+    },
+    {
+      "id": "runner-core",
+      "kind": "production",
+      "path": "crates/runner/src/lib.rs",
+      "test_project": "runner",
+      "actions": {
+        "verify_coverage_endpoints": {
+          "operation": "verify.coverage-endpoints",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.coverage-endpoints.rlib,dep-info={operation_state}/verify.coverage-endpoints.rlib.d",
+            "crates/runner/src/source_coverage.rs",
+            "-o",
+            "{operation_state}/verify.coverage-endpoints.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_roadmap_adapters": {
+          "operation": "verify.roadmap-adapters",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.roadmap-adapters.rlib,dep-info={operation_state}/verify.roadmap-adapters.rlib.d",
+            ".chrono-harness/ci/host_adapters.rs",
+            "-o",
+            "{operation_state}/verify.roadmap-adapters.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_process_ownership_exit": {
+          "operation": "verify.process-ownership-exit",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.process-ownership-exit.rlib,dep-info={operation_state}/verify.process-ownership-exit.rlib.d",
+            "crates/runner/src/process_ownership.rs",
+            "-o",
+            "{operation_state}/verify.process-ownership-exit.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_report_paths": {
+          "operation": "verify.report-paths",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.report-paths.rlib,dep-info={operation_state}/verify.report-paths.rlib.d",
+            "crates/runner/src/verified_paths.rs",
+            "-o",
+            "{operation_state}/verify.report-paths.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_maintenance_notice": {
+          "operation": "verify.maintenance-notice",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.maintenance-notice.rlib,dep-info={operation_state}/verify.maintenance-notice.rlib.d",
+            "crates/runner/src/maintenance_signal.rs",
+            "-o",
+            "{operation_state}/verify.maintenance-notice.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_cargo_root_bindings": {
+          "operation": "verify.cargo-root-bindings",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.cargo-root-bindings.rlib,dep-info={operation_state}/verify.cargo-root-bindings.rlib.d",
+            ".chrono-harness/ci/cargo-root-proof.rs",
+            "-o",
+            "{operation_state}/verify.cargo-root-bindings.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
     {
       "id": "runner",
+      "kind": "test",
       "path": "check.sh",
+      "tests_for": "runner-core",
       "actions": {
         "execute": {
           "operation": "runner.verify",
@@ -160,28 +302,6 @@
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
         },
-        "verify_coverage_endpoints": {
-          "operation": "verify.coverage-endpoints",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.coverage-endpoints.rlib,dep-info={operation_state}/verify.coverage-endpoints.rlib.d",
-            "crates/runner/src/source_coverage.rs",
-            "-o",
-            "{operation_state}/verify.coverage-endpoints.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
         "verify_coverage_endpoints_tests": {
           "operation": "verify.coverage-endpoints-tests",
           "tool": "verus",
@@ -197,28 +317,6 @@
             "crates/runner-tests/tests/source_coverage.rs",
             "-o",
             "{operation_state}/verify.coverage-endpoints-tests.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
-        "verify_roadmap_adapters": {
-          "operation": "verify.roadmap-adapters",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.roadmap-adapters.rlib,dep-info={operation_state}/verify.roadmap-adapters.rlib.d",
-            ".chrono-harness/ci/host_adapters.rs",
-            "-o",
-            "{operation_state}/verify.roadmap-adapters.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
@@ -270,50 +368,6 @@
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
         },
-        "verify_process_ownership_exit": {
-          "operation": "verify.process-ownership-exit",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.process-ownership-exit.rlib,dep-info={operation_state}/verify.process-ownership-exit.rlib.d",
-            "crates/runner/src/process_ownership.rs",
-            "-o",
-            "{operation_state}/verify.process-ownership-exit.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
-        "verify_report_paths": {
-          "operation": "verify.report-paths",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.report-paths.rlib,dep-info={operation_state}/verify.report-paths.rlib.d",
-            "crates/runner/src/verified_paths.rs",
-            "-o",
-            "{operation_state}/verify.report-paths.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
         "verify_report_paths_tests": {
           "operation": "verify.report-paths-tests",
           "tool": "verus",
@@ -329,28 +383,6 @@
             "crates/runner-tests/tests/verified_paths.rs",
             "-o",
             "{operation_state}/verify.report-paths-tests.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
-        "verify_maintenance_notice": {
-          "operation": "verify.maintenance-notice",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.maintenance-notice.rlib,dep-info={operation_state}/verify.maintenance-notice.rlib.d",
-            "crates/runner/src/maintenance_signal.rs",
-            "-o",
-            "{operation_state}/verify.maintenance-notice.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
@@ -379,36 +411,16 @@
             "version": "0.2026.12.06.d8ac11a",
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
-        },
-        "verify_cargo_root_bindings": {
-          "operation": "verify.cargo-root-bindings",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.cargo-root-bindings.rlib,dep-info={operation_state}/verify.cargo-root-bindings.rlib.d",
-            ".chrono-harness/ci/cargo-root-proof.rs",
-            "-o",
-            "{operation_state}/verify.cargo-root-bindings.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
         }
       }
     },
     {
-      "id": "identifiers",
+      "id": "identifier-library",
+      "kind": "production",
       "path": "crates/proofs/identifiers/src/lib.rs",
+      "test_project": "identifiers",
       "actions": {
-        "execute": {
+        "verify": {
           "operation": "verify.identifiers",
           "tool": "verus",
           "argv": [
@@ -433,10 +445,42 @@
       }
     },
     {
-      "id": "resource-limits",
-      "path": "crates/runner/src/verified_limits.rs",
+      "id": "identifiers",
+      "kind": "test",
+      "path": "crates/runner-tests/tests/blob_metadata.rs",
+      "tests_for": "identifier-library",
       "actions": {
         "execute": {
+          "operation": "verify.blob-metadata-tests",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.blob-metadata-tests.rlib,dep-info={operation_state}/verify.blob-metadata-tests.rlib.d",
+            "crates/runner-tests/tests/blob_metadata.rs",
+            "-o",
+            "{operation_state}/verify.blob-metadata-tests.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "resource-limits",
+      "kind": "production",
+      "path": "crates/runner/src/verified_limits.rs",
+      "test_project": "resource-limits-tests",
+      "actions": {
+        "verify": {
           "operation": "verify.resource-limits",
           "tool": "verus",
           "argv": [
@@ -462,8 +506,23 @@
     },
     {
       "id": "resource-limits-tests",
+      "kind": "test",
       "path": "crates/runner-tests/tests/verified_limits.rs",
+      "tests_for": "resource-limits",
+      "test_groups": {
+        "resource-limits": "contracts",
+        "resource-limits-tests": "execute"
+      },
       "actions": {
+        "contracts": {
+          "operation": "validate.rust-contracts.resource-limits",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "resource-limits"
+          ]
+        },
         "execute": {
           "operation": "verify.resource-limits-tests",
           "tool": "verus",
@@ -490,9 +549,11 @@
     },
     {
       "id": "sealed-member",
-      "path": "crates/runner/src/retained_artifacts/manifest.rs",
+      "kind": "production",
+      "path": "crates/runner/src/retained_artifacts/seal_policy.rs",
+      "test_project": "sealed-member-tests",
       "actions": {
-        "execute": {
+        "verify": {
           "operation": "verify.sealed-member",
           "tool": "verus",
           "argv": [
@@ -518,8 +579,23 @@
     },
     {
       "id": "sealed-member-tests",
+      "kind": "test",
       "path": "crates/runner-tests/tests/verified_sealed_member.rs",
+      "tests_for": "sealed-member",
+      "test_groups": {
+        "sealed-member": "contracts",
+        "sealed-member-tests": "execute"
+      },
       "actions": {
+        "contracts": {
+          "operation": "validate.rust-contracts.sealed-member",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "sealed-member"
+          ]
+        },
         "execute": {
           "operation": "verify.sealed-member-tests",
           "tool": "verus",
@@ -543,7 +619,9 @@
           }
         }
       }
-    },
+    }
+  ],
+  "scripts": [
     {
       "id": "cargo-admission",
       "path": "crates/runner/src/verified_cargo_admission.rs",

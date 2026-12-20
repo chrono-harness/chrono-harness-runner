@@ -82,6 +82,42 @@ impl<'a> CapturedStreams<'a> {
 
 pub const MAX_OUTPUT_BYTES: usize = 67_108_864;
 
+pub fn valid_field(bytes: &[u8], key: bool) -> (ok: bool)
+    ensures ok == ((!key || bytes.len() > 0) && forall|i:int| 0 <= i < bytes.len() ==>
+        (#[trigger] bytes@[i]) != 0 && (!key || bytes@[i] != 61)),
+{
+    if key && bytes.is_empty() { return false; }
+    let mut i = 0;
+    while i < bytes.len()
+        invariant
+            i <= bytes.len(),
+            forall|j:int| 0 <= j < i ==> (#[trigger] bytes@[j]) != 0 && (!key || bytes@[j] != 61),
+        decreases bytes.len() - i,
+    {
+        if bytes[i] == 0 || (key && bytes[i] == 61) { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub fn command_arguments(program: &[u8], args: &[String]) -> (ok: bool)
+    ensures ok == (program.len() > 0 && !program@.contains(0u8) &&
+        forall|i:int| 0 <= i < args.len() ==> !vstd::utf8::encode_utf8(args@[i]@).contains(0u8)),
+{
+    if program.is_empty() || !valid_field(program, false) { return false; }
+    let mut i = 0;
+    while i < args.len()
+        invariant
+            i <= args.len(),
+            forall|j:int| 0 <= j < i ==> !vstd::utf8::encode_utf8(args@[j]@).contains(0u8),
+        decreases args.len() - i,
+    {
+        if !valid_field(args[i].as_str().as_bytes(), false) { return false; }
+        i += 1;
+    }
+    true
+}
+
 pub open spec fn output_limit(bytes: usize) -> bool {
     0 < bytes && bytes <= MAX_OUTPUT_BYTES
 }

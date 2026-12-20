@@ -11,6 +11,19 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+#[cfg(verus_keep_ghost)]
+fn directory_entries_and_capacity_are_distinct() {
+    use accounting::seal_policy::{child, entry_bytes};
+    let directory = entry_bytes(true, false, false, 64);
+    let link = entry_bytes(false, false, true, 21);
+    let special = entry_bytes(false, false, false, 1);
+    assert(directory == Some(0u64) && link == Some(21u64) && special.is_none());
+    let skip = child("..", 7, 7);
+    let full = child("next", 7, 7);
+    let admit = child("next", 6, 7);
+    assert(skip is Skip && full is Full && admit is Observe);
+}
+
 /// Non-capacity failures keep their original text, including the capacity diagnostics.
 #[cfg(verus_keep_ghost)]
 fn overflow_requires_a_tree_and_a_local_capacity_error(message: String) {
