@@ -205,18 +205,32 @@ pub(crate) fn load(
     root: &Path,
     path: &str,
 ) -> Result<(String, Vec<u8>, Value, Option<Selection>), String> {
+    let resolved = read_local(root, path)?;
+    validate_local(path, &resolved.0, &resolved.2)?;
+    Ok(resolved)
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn read_local(
+    root: &Path,
+    path: &str,
+) -> Result<(String, Vec<u8>, Value, Option<Selection>), String> {
     let bytes = fs::read(no_symlink_parents(root, path)?).map_err(|e| e.to_string())?;
-    let resolved = resolve(path, bytes, |target| {
+    resolve(path, bytes, |target| {
         fs::read(no_symlink_parents(root, target)?).map_err(|e| e.to_string())
     })
-    .map_err(|e| format!("{path}: {e}"))?;
-    if resolved.2["schema"] == "chrono-initial-check/v1" {
+    .map_err(|e| format!("{path}: {e}"))
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn validate_local(path: &str, selected: &str, cfg: &Value) -> Result<(), String> {
+    if cfg["schema"] == "chrono-initial-check/v1" {
         return Err(format!(
             "{path}.schema: migrate initial profile to chrono-initial-check/v2"
         ));
     }
     if !matches!(
-        resolved.2["schema"].as_str(),
+        cfg["schema"].as_str(),
         Some(
             "chrono-ci-check/v1"
                 | "chrono-ci-check/v2"
@@ -224,9 +238,9 @@ pub(crate) fn load(
                 | crate::initial::PROFILE
         )
     ) {
-        current(&resolved.2).map_err(|e| format!("{}: {e}", resolved.0))?;
+        current(cfg).map_err(|e| format!("{selected}: {e}"))?;
     }
-    Ok(resolved)
+    Ok(())
 }
 
 /// Resolve a selector from bytes belonging to a fixed endpoint.  The reader

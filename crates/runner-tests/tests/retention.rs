@@ -7565,6 +7565,79 @@ fn staged_source_added_after_publication_prevents_disposal() {
 }
 
 #[test]
+fn historical_publication_protects_sources_without_admitting_old_tools() {
+    if !git_fixture::isolated("historical_publication_protects_sources_without_admitting_old_tools")
+    {
+        return;
+    }
+    use chrono_harness::artifact_disposal::source_safe;
+    let h = host(256, 16);
+    let root = h.path();
+    let git = |args: &[&str]| {
+        let result = std::process::Command::new(git_fixture::program())
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{args:?}: {result:?}");
+    };
+    git(&["init", "-q"]);
+    let entry = ".chrono-harness/config.json";
+    let target = ".chrono-harness/selected.json";
+    let path = ".chrono-harness/state/fixtures/result.json";
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    fs::write(root.join(entry), br#"{"schema_version":3}"#).unwrap();
+    source_safe(root, path).unwrap();
+    assert!(chrono_harness::load_selected_config(root, entry).is_err());
+    let selector = json!({"schema":"chrono-git-configs/v1","platforms":{(platform):target}});
+    fs::write(root.join(entry), selector.to_string()).unwrap();
+    for invalid in [
+        json!({"schema_version":4,"schema":null}),
+        json!({"schema_version":6}),
+        json!({"schema_version":5}),
+    ] {
+        fs::write(root.join(target), invalid.to_string()).unwrap();
+        assert!(source_safe(root, path).is_err(), "{invalid}");
+    }
+    fs::write(
+        root.join(target),
+        br#"{"schema_version":4,"tools":[{"program":"absent"}]}"#,
+    )
+    .unwrap();
+    assert!(chrono_harness::load_selected_config(root, entry).is_err());
+    let create = json!({"operation":"publication","action":{
+        "kind":"create-at","path":path,"producer":"fixture","directory":false,"outcome":null}});
+    let input = format!("{{\"operation\":\"explicit-read-scopes\"}}\n{create}\n");
+    let mut output = Vec::new();
+    retained_artifacts::session::serve(root, input.as_bytes(), &mut output).unwrap();
+    assert_eq!(output, b"{\"Ok\":null}\n{\"Ok\":true}\n");
+    assert!(root.join(path).is_file());
+    git(&["add", "--", path]);
+    let protected = || {
+        assert!(
+            source_safe(root, path)
+                .unwrap_err()
+                .contains("committed/index source")
+        )
+    };
+    protected();
+    git(&["commit", "-qm", "protected"]);
+    git(&["update-index", "--force-remove", "--", path]);
+    protected();
+    fs::write(
+        root.join(".git/HEAD"),
+        b"ffffffffffffffffffffffffffffffffffffffff\n",
+    )
+    .unwrap();
+    assert!(
+        source_safe(root, path)
+            .unwrap_err()
+            .contains("E_HISTORY_MISSING")
+    );
+    assert!(root.join(path).is_file());
+}
+
+#[test]
 #[cfg(not(verus_keep_ghost))]
 fn retired_historical_inputs_preserve_unregistered_originals() {
     let h = host(256, 16);

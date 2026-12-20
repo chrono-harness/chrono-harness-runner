@@ -522,11 +522,15 @@ impl Reader {
         }
     }
     pub fn for_config(root: &Path, config: &str) -> Result<Self, String> {
-        Self::open(root, config, None, None, None)
+        Self::open(root, config, None, None, None, false)
+    }
+    /// Only source protection can observe a historical coordinator's local index.
+    pub(crate) fn for_source_protection(root: &Path, config: &str) -> Result<Self, String> {
+        Self::open(root, config, None, None, None, true)
     }
     pub fn for_config_observed(root: &Path, config: &str) -> Result<Self, OpenFailure> {
         let mut observation = Value::Null;
-        Self::open(root, config, None, None, Some(&mut observation)).map_err(|message| {
+        Self::open(root, config, None, None, Some(&mut observation), false).map_err(|message| {
             OpenFailure {
                 message,
                 observation,
@@ -554,6 +558,7 @@ impl Reader {
             Some(&observations["environment"]),
             Some(&observations["git_facts"]),
             None,
+            false,
         )?;
         if observations["git_process_encoding"] == crate::full::REQUEST_GIT_PROCESS {
             reader.verify_registry_batches =
@@ -572,9 +577,19 @@ impl Reader {
         observed_env: Option<&Value>,
         prior: Option<&Value>,
         opening_observation: Option<&mut Value>,
+        source_protection: bool,
     ) -> Result<Self, String> {
         let result = (|| {
-            let (config_path, bytes, cfg, selection) = crate::facts_configs::load(root, config)?;
+            let (config_path, bytes, cfg, selection) =
+                crate::facts_configs::read_local(root, config)?;
+            if verified_git_binding::historical_source_root(
+                source_protection,
+                cfg["schema_version"].as_u64(),
+                cfg.get("schema").is_some(),
+            ) {
+                return Ok(Self::legacy());
+            }
+            crate::facts_configs::validate_local(config, &config_path, &cfg)?;
             let BindingDeclaration { tool, input, guard } = declaration(&cfg)?;
             let credentials = if cfg["schema_version"] == 5 {
                 crate::prepared::credential_environment(&cfg)?
