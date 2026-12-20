@@ -3616,7 +3616,7 @@
     },
     {
       "path": "crates/runner/src/process_fds.rs",
-      "owner": "runner-core",
+      "owner": "resource-limits",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3946,6 +3946,39 @@
           {
             "path": "crates/runner-tests/tests/verified_release.rs",
             "operation": "runner.verify"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/runner/src/retained_artifacts/session/protocol.rs",
+      "owner": "resource-limits",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/verified_limits.rs",
+            "operation": "verify.resource-limits"
+          },
+          {
+            "path": "crates/runner-tests/tests/verified_limits.rs",
+            "operation": "verify.resource-limits-tests"
           }
         ]
       }
@@ -4353,6 +4386,18 @@
           {
             "path": "crates/runner-tests/tests/blob_metadata.rs",
             "operation": "verify.blob-metadata-tests"
+          },
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          },
+          {
+            "path": "crates/runner/src/maintenance_signal.rs",
+            "operation": "verify.maintenance-notice"
+          },
+          {
+            "path": "crates/runner-tests/tests/maintenance_signal.rs",
+            "operation": "verify.maintenance-notice-tests"
           }
         ]
       }

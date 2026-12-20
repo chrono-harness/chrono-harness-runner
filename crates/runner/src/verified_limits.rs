@@ -42,9 +42,17 @@ pub use process_child::{
 #[path = "process_fds.rs"]
 mod process_fds;
 #[cfg(not(verus_keep_ghost))]
-pub use crate::process_fds::{ownership_source, select_private_copy};
+pub use crate::process_fds::{
+    admit_fd, bind_carriers, descriptors_present, directory_held, forward_once, inherited_list,
+    keep_scope, ownership_source, replace_carriers, select_private_copy, transfer_flag,
+    transfer_group,
+};
 #[cfg(verus_keep_ghost)]
-pub use process_fds::{ownership_source, select_private_copy};
+pub use process_fds::{
+    admit_fd, bind_carriers, descriptors_present, directory_held, forward_once, inherited_list,
+    keep_scope, ownership_source, replace_carriers, select_private_copy, transfer_flag,
+    transfer_group,
+};
 
 #[cfg(verus_keep_ghost)]
 #[path = "retained_artifacts/session/descriptors.rs"]
@@ -63,9 +71,13 @@ pub use descriptor_batch::{
 #[rustfmt::skip]
 mod removal_session;
 #[cfg(not(verus_keep_ghost))]
+pub use crate::retained_artifacts::session::protocol;
+#[cfg(not(verus_keep_ghost))]
 pub use crate::retained_artifacts::session::{
     AcquisitionError, Frame, acquire_removal, collect_original, frame_state,
 };
+#[cfg(verus_keep_ghost)]
+pub use removal_session::protocol;
 #[cfg(verus_keep_ghost)]
 pub use removal_session::{
     AcquisitionError, Frame, acquire_removal, collect_original, frame_state,

@@ -79,7 +79,131 @@ fn terminal_and_pending_paths_do_not_touch_the_other_owner() {
     assert_eq!(direct, Ok(Some(19)));
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn exhausted_budget_never_writes_and_incomplete_copy_never_syncs() {
+    let mut left = 0;
+    let excess = policy::protocol::bounded_write(&mut left, 1, || panic!("write"), || 17);
+    assert_eq!(excess, Err(17));
+    for (copied, remaining) in [(2, 0), (3, 1)] {
+        let failed = policy::protocol::complete_copy(3, copied, remaining, || panic!("sync"));
+        assert_eq!(failed.unwrap_err(), "staged source length changed");
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn descriptor_errors_skip_later_native_calls() {
+    assert!(!policy::admit_fd(2, |_| panic!("added stderr")));
+    assert!(!policy::transfer_flag(-1, 1, true, |_| panic!(
+        "wrote after failed read"
+    )));
+    let result = policy::replace_carriers(
+        || {
+            policy::transfer_group(&[3, 5], |fd| {
+                assert_eq!(fd, 3);
+                false
+            })
+        },
+        || panic!("enabled a copy before retiring the originals"),
+        || 19,
+    );
+    assert_eq!(result, Err(19));
+    let absent = policy::inherited_list(None, |_| panic!("parsed an absent binding"), || 1);
+    assert_eq!(absent, Ok(vec![]));
+    let empty = policy::inherited_list(Some(""), |_| panic!("parsed an empty binding"), || 1);
+    assert_eq!(empty, Err(1));
+    assert!(policy::forward_once(true, || panic!("overwrote command binding")).is_err());
+    let hit = policy::directory_held(&[3, 4], 8, 12, |fd| {
+        assert_eq!(fd, 3);
+        Ok((8, 12))
+    });
+    assert_eq!(hit, Ok(true));
+}
+
 verus! {
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn descriptor_transfer_changes_only_the_close_bit_and_preserves_write_failure() {
+    assert((6i32 | 1i32) == 7i32) by (bit_vector);
+    assert((7i32 & !1i32) == 6i32) by (bit_vector);
+    assert((6i32 & !1i32) == 6i32) by (bit_vector);
+    let retired = policy::transfer_flag(6, 1, true,
+        |bits: i32| -> (rc: i32) requires bits == 7, ensures rc == 0,
+        { expect_limit_true(bits == 7); 0 });
+    let shared = policy::transfer_flag(7, 1, false,
+        |bits: i32| -> (rc: i32) requires bits == 6, ensures rc == 0,
+        { expect_limit_true(bits == 6); 0 });
+    let failed = policy::transfer_flag(6, 1, false,
+        |bits: i32| -> (rc: i32) requires bits == 6, ensures rc == -1,
+        { expect_limit_true(bits == 6); -1 });
+    expect_limit_true(retired && shared && !failed);
+    let bound = policy::replace_carriers(
+        || -> (ok: bool) ensures ok { true },
+        || -> (ok: bool) ensures !ok { false },
+        || -> (code: u8) ensures code == 43 { 43 });
+    match bound { Err(e) => expect_limit_true(e == 43), _ => { panic!(); } }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn descriptor_ownership_respects_scope_identity_and_metadata_errors() {
+    expect_limit_true(!policy::keep_scope(1, 1) && policy::keep_scope(2, 1));
+    let duplicate = policy::admit_fd(3,
+        |id: i32| -> (ok: bool) requires id == 3, ensures !ok,
+        { expect_limit_true(id == 3); false });
+    expect_limit_true(!duplicate);
+    let fds = [3i32];
+    expect_limit_true(policy::descriptors_present(&fds));
+    let error = policy::directory_held(&fds, 9, 11,
+        |_: i32| -> (r: Result<(u64, u64), String>)
+            ensures r is Err && r->Err_0@ == "metadata"@
+        { Err("metadata".to_string()) });
+    match error { Err(e) => expect_limit_true(e.as_str() == "metadata"), _ => { panic!(); } }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn partial_writes_charge_actual_bytes_and_failed_writes_preserve_the_budget() {
+    use policy::protocol::bounded_write;
+    let mut left = 5u64;
+    let written = bounded_write(&mut left, 5,
+        || -> (r: Result<usize, u8>) ensures r == Ok::<usize, u8>(3) { Ok(3) },
+        || -> (e: u8) ensures e == 9 { 9 });
+    match written { Ok(n) => expect_limit_true(n == 3 && left == 2), _ => { panic!(); } }
+    let failed = bounded_write(&mut left, 2,
+        || -> (r: Result<usize, u8>) ensures r == Err::<usize, u8>(7) { Err(7) },
+        || -> (e: u8) ensures e == 9 { 9 });
+    match failed { Err(e) => expect_limit_true(e == 7 && left == 2), _ => { panic!(); } }
+    let invalid = bounded_write(&mut left, 1,
+        || -> (r: Result<usize, u8>) ensures r == Ok::<usize, u8>(2) { Ok(2) },
+        || -> (e: u8) ensures e == 9 { 9 });
+    match invalid { Err(e) => expect_limit_true(e == 9 && left == 2), _ => { panic!(); } }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn collection_enforces_cumulative_budget_and_truncation_precedes_owner_failure() {
+    use policy::protocol::{charge_original, complete_copy, finish_publication};
+    let mut left = 1u64;
+    let mut first = Vec::new();
+    first.push(9u8);
+    let accepted = charge_original(&mut left, first);
+    expect_limit_true(accepted.is_ok() && left == 0);
+    let mut extra = Vec::new();
+    extra.push(3u8);
+    let rejected = charge_original(&mut left, extra);
+    expect_limit_true(rejected.is_err() && left == 0);
+    match finish_publication::<u8>(1, Err("owner".to_string())) {
+        Err(e) => expect_limit_true(e.as_str() == "incomplete original content frame"),
+        _ => { panic!(); }
+    }
+    match finish_publication::<u8>(0, Err("owner".to_string())) {
+        Err(e) => expect_limit_true(e.as_str() == "owner"),
+        _ => { panic!(); }
+    }
+    let synced = complete_copy(5, 5, 0, || -> (r: Result<(), String>)
+        ensures r is Err && r->Err_0@ == "sync"@
+    { Err("sync".to_string()) });
+    match synced { Err(e) => expect_limit_true(e.as_str() == "sync"), _ => { panic!(); } }
+}
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn collection_distinguishes_eof_invalid_frame_budget_and_truncated_body() {
