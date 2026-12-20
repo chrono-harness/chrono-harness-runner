@@ -4386,6 +4386,18 @@
           {
             "path": "crates/runner-tests/tests/blob_metadata.rs",
             "operation": "verify.blob-metadata-tests"
+          },
+          {
+            "path": "crates/runner-tests/tests/check_workflow.rs",
+            "operation": "verify.check-workflow"
+          },
+          {
+            "path": "crates/runner/src/maintenance_signal.rs",
+            "operation": "verify.maintenance-notice"
+          },
+          {
+            "path": "crates/runner-tests/tests/maintenance_signal.rs",
+            "operation": "verify.maintenance-notice-tests"
           }
         ]
       }
