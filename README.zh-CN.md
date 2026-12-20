@@ -140,7 +140,15 @@ CI 判官通过同一 `git-facts-v1` 进程读取两个固定提交的原件。�
 
 `prepared-collection` 的基线树只供本次采集使用。调用方须在关闭会话前完成读取。Runner 在 `.chrono-harness/state/collection-baselines/` 下创建独占目录，继续按匹配的 `full-original` 策略限制导出字节数。每个目录有一份 `.owner-v1` 记录，不为临时成员登记清单。会话关闭或返回错误时，Runner 核对目录身份后回收整棵树。正式检查的报告、恢复原件和交接仍按原保管策略管理。
 
-采集进程被强制终止后，下一次采集会维护创建已满 24 小时的目录。只有独占锁可用、发起采集的父进程已退出、Git 索引与提交没有受保护的源码且身份仍匹配时才回收。Judge CI 的 Reader 直接启动 Runner，沿用同一 PID 的 exec 转交。调用方须在消费完毕前存活。PID 复用或无法核对时保留。旧版无标记目录、目录替换和额外的同级文件均不自动处置。
+采集进程被强制终止后，下一次采集或显式选择的维护轮次会检查标记是否已满 24 小时，目录内最近写入是否已满 6 小时。只有独占锁可用、发起采集的父进程已退出、Git 索引与提交没有受保护的源码且身份仍匹配时才回收。Judge CI 的 Reader 直接启动 Runner，沿用同一 PID 的 exec 转交。调用方须在消费完毕前存活。PID 复用或无法核对时保留。旧版无标记目录、目录替换和额外的同级文件均不自动处置。
+
+在已采用保留策略的宿主上，持有机器锁的协调者可向已有 `retained-artifacts-v1` 会话发送一行请求。
+
+```json
+{"operation":"observe-maintenance","expire_local_check_slots":[".chrono-harness/state/collection/check.json"],"expire_collection_baselines":true}
+```
+
+两个选项默认均关闭。选中的报告槽先按独立维护的同一条件判断，再统一遍历一次账本。末行结果的 `local_check_slots` 记录各槽状态。每条 `collection-baseline` 观察给出路径、状态和原因，末行 `collection_baselines` 汇总 removed、retained 和 failed 数量。选中项缺结果、槽状态为 `not-established` 或存在失败项都表示维护不完整。先升级 Runner，再启用选项。
 
 收集会话持有准备出来的基线快照，直至宿主关闭 stdin。启用保管政策时，最后一个读取租约结束后由已登记的维护程序按期回收。普通宿主的临时目录在会话退出时回收。
 

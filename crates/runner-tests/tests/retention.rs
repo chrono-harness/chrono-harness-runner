@@ -8791,9 +8791,25 @@ fn scheduled_maintenance_retires_only_selected_local_reports() {
 }
 
 #[test]
+fn collection_age_boundaries_require_known_observations() {
+    use chrono_harness::full::{collection_expired, collection_idle};
+    assert!(!collection_idle(None));
+    assert!(!collection_idle(Some(21599)));
+    assert!(collection_idle(Some(21600)));
+    assert!(!collection_expired(None));
+    assert!(!collection_expired(Some(86399)));
+    assert!(collection_expired(Some(86400)));
+}
+
+#[test]
 fn scheduled_maintenance_recovers_interrupted_collection_without_allocation() {
     use chrono_harness::artifact_disposal::identity;
     use std::time::{Duration, SystemTime};
+    if !isolated_capability_test(
+        "scheduled_maintenance_recovers_interrupted_collection_without_allocation",
+    ) {
+        return;
+    }
     let host = deadline_host();
     let root = host.path();
     let parent = root.join(".chrono-harness/state/collection-baselines");
@@ -8816,8 +8832,42 @@ fn scheduled_maintenance_recovers_interrupted_collection_without_allocation() {
     assert!(plain.get("collection_baselines").is_none());
     assert!(member.exists());
     let request = json!({"operation":"observe-maintenance","expire_collection_baselines":true});
+    let retain = || {
+        let (_, summary) = observed_maintenance(root, request.clone());
+        assert_eq!(summary["collection_baselines"]["retained"], 1, "{summary}");
+        assert!(member.exists());
+    };
+    let held = fs::File::open(&session).unwrap();
+    held.try_lock_shared().unwrap();
+    retain();
+    drop(held);
+    let set_time = |path: &Path, age| {
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(age))
+            .unwrap();
+    };
+    set_time(&marker, 80000);
+    retain();
+    set_time(&marker, 90000);
+    set_time(&member, 30);
+    retain();
+    set_time(&member, 22000);
+    let other = parent.join("session-invalid");
+    fs::create_dir(&other).unwrap();
+    let corrupt = other.join(".owner-v1");
+    fs::write(&corrupt, "{").unwrap();
+    set_time(&corrupt, 90000);
     let (rows, summary) = observed_maintenance(root, request);
     assert!(!session.exists(), "{summary}");
+    assert_eq!(summary["collection_baselines"]["failed"], 1);
+    assert_eq!(fs::read(&corrupt).unwrap(), b"{");
+    assert!(rows.iter().any(|r| {
+        r["observation"]["status"] == "failed"
+            && r["observation"]["reason"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+    }));
     assert_eq!(summary["collection_baselines"]["removed"], 1);
     assert!(
         rows.iter()
@@ -8961,6 +9011,14 @@ fn check_slot_release(local_case: Option<&str>) {
             assert!(root.join(slot).exists());
             let request =
                 json!({"operation":"observe-maintenance","expire_local_check_slots":[slot]});
+            let busy = inv.consume(&child_id).unwrap();
+            let (_, blocked) = observed_maintenance(root, request.clone());
+            assert_eq!(
+                blocked["local_check_slots"][slot]["status"],
+                "not-established"
+            );
+            assert!(root.join(slot).exists());
+            drop(busy);
             let (_, summary) = observed_maintenance(root, request);
             assert!(!root.join(slot).exists(), "{summary}");
             assert_eq!(summary["local_check_slots"][slot]["status"], "released");
