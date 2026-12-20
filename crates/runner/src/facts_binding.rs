@@ -129,11 +129,10 @@ impl BlobObject {
         let mut fields = header.split(' ');
         let oid = fields.next().ok_or("missing batch object")?;
         crate::verified_identifiers::batch_blob_id(oid, oid_length, fields.next())?;
-        let size = fields.next().ok_or("missing batch size")?;
-        let length = size.parse::<usize>().map_err(|_| "invalid blob length")?;
-        if length.to_string() != size || fields.next().is_some() {
-            return Err("noncanonical blob metadata".into());
-        }
+        let size = fields.next();
+        let length = crate::verified_identifiers::batch_blob_size(size, fields.next().is_some(), |s| {
+            s.parse::<usize>().ok().map(|n| (n, n.to_string()))
+        })?;
         Ok(Self {
             oid: oid.into(),
             length,

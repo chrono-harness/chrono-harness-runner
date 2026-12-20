@@ -624,6 +624,36 @@ pub fn batch_blob_id(text: &str, width: usize, kind: Option<&str>) -> (out: Resu
     full_oid(text)
 }
 
+/// Require the native decimal parser's own canonical representation.
+pub fn batch_blob_size<'a, F>(size: Option<&'a str>, extra: bool, parse: F)
+    -> (out: Result<usize, String>)
+    where F: FnOnce(&'a str) -> Option<(usize, String)>,
+    requires size is Some ==> parse.requires((size->Some_0,)),
+    ensures match size {
+        None => out is Err && out->Err_0@ == "missing batch size"@,
+        Some(s) => exists|parsed: Option<(usize, String)>| #[trigger] parse.ensures((s,), parsed)
+            && match parsed {
+                None => out is Err && out->Err_0@ == "invalid blob length"@,
+                Some((n, canonical)) => if !extra && canonical@ == s@ {
+                    out == Ok::<usize, String>(n)
+                } else {
+                    out is Err && out->Err_0@ == "noncanonical blob metadata"@
+                },
+            },
+    },
+{
+    let text = match size { Some(s) => s, None => return Err("missing batch size".to_string()) };
+    match parse(text) {
+        None => Err("invalid blob length".to_string()),
+        Some((n, canonical)) => {
+            if extra || canonical.as_str() != text {
+                return Err("noncanonical blob metadata".to_string());
+            }
+            Ok(n)
+        },
+    }
+}
+
 /// 完整文本准入及原固定诊断；调用方不再另行维护成功／失败分支。
 pub fn full_oid(text: &str) -> (out: Result<(), String>)
     ensures
