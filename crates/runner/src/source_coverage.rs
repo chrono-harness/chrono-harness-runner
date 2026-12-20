@@ -164,7 +164,11 @@ fn adoption_inventory(
     };
     let selected = facts::selected_config_with(config, read)?;
     let profile = adoption.profile.as_str();
-    if selected["canonical_check"]["initial_profile"] != profile {
+    let canonical = &selected["canonical_check"];
+    let bound_profile = canonical
+        .get("initial_profile")
+        .or_else(|| canonical.get("profile"));
+    if bound_profile.and_then(Value::as_str) != Some(profile) {
         return Err("E_GIT_FACTS: adoption profile differs from fixed configuration".into());
     }
     let check = crate::json(&read(profile)?)?;
