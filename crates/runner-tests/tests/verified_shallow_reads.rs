@@ -46,6 +46,24 @@ fn shallow_status_and_reply_distinguish_present_empty_absent_and_read_error() {
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn observations_encode_the_returned_reply_only_when_bound() {
+    let mut records: Vec<u8> = Vec::new();
+    let first = policy::observe_shallow_file(&mut records, false, Ok::<u8,(bool,u8)>(7), 0,
+        |_s:&str, _v:&Result<u8,u8>| -> (r:u8) requires false { panic!(); });
+    expect_true(first == Ok(7u8) && records.len() == 0);
+    let absent = policy::observe_shallow_file(&mut records, true, Err((true,1u8)), 0u8,
+        |s:&str, v:&Result<u8,u8>| -> (r:u8)
+            ensures s@ == "absent"@ && *v == Ok(0u8) ==> r == 11,
+        { if s == "absent" && *v == Ok(0u8) { 11 } else { 0 } });
+    expect_true(absent == Ok(0u8) && records.len() == 1 && records[0] == 11);
+    let failed = policy::observe_shallow_file(&mut records, true, Err((false,9u8)), 0u8,
+        |s:&str, v:&Result<u8,u8>| -> (r:u8)
+            ensures s@ == "error"@ && *v == Err(9u8) ==> r == 19,
+        { if s == "error" && *v == Err(9u8) { 19 } else { 0 } });
+    expect_true(failed == Err(9u8) && records.len() == 2 && records[0] == 11 && records[1] == 19);
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn only_bound_shallow_reads_appear_in_their_original_order() {
     let mut rows: Vec<u8> = Vec::new();
     expect_true(policy::observed_shallow_reads(&rows).is_none());

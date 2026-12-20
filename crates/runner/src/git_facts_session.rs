@@ -581,15 +581,19 @@ impl Session {
                 let path = self.root.join(path.trim());
                 let read = fs::read_to_string(&path)
                     .map(|text| json!(text.lines().collect::<Vec<_>>()))
-                    .map_err(|error| (error.kind() == std::io::ErrorKind::NotFound, error));
-                let (state, response) = verified_shallow_reads::shallow_file_reply(read, json!([]));
-                let response = response.map_err(|error| format!("E_HISTORY_MISSING: {error}"));
-                verified_shallow_reads::retain_shallow_read(
+                    .map_err(|error| {
+                        (
+                            error.kind() == std::io::ErrorKind::NotFound,
+                            format!("E_HISTORY_MISSING: {error}"),
+                        )
+                    });
+                verified_shallow_reads::observe_shallow_file(
                     &mut self.shallow_reads,
                     self.reader.is_bound(),
-                    || json!({"path": path, "state": state, "response": response}),
-                );
-                response
+                    read,
+                    json!([]),
+                    |state, response| json!({"path": path, "state": state, "response": response}),
+                )
             }
             Operation::CheckoutRoot => {
                 let top = facts::utf8(

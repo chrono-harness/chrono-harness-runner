@@ -1760,6 +1760,14 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads-tests"
         }
       ],
       "verification": {
@@ -2490,7 +2498,7 @@
     },
     {
       "path": "crates/runner-tests/tests/verified_shallow_reads.rs",
-      "owner": "runner",
+      "owner": "shallow-reads-tests",
       "surface": "test",
       "cost": "unmeasured",
       "edges": [
@@ -2501,6 +2509,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads"
         }
       ],
       "verification": {
@@ -2708,6 +2720,14 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads-tests"
         }
       ],
       "verification": {
@@ -2907,6 +2927,14 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads-tests"
         }
       ],
       "verification": {
@@ -3228,6 +3256,14 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads-tests"
         }
       ],
       "verification": {
@@ -4181,7 +4217,7 @@
     },
     {
       "path": "crates/runner/src/verified_shallow_reads.rs",
-      "owner": "runner",
+      "owner": "shallow-reads",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4598,6 +4634,14 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads-tests"
         }
       ],
       "verification": {
@@ -4766,13 +4810,14 @@
     },
     "test:shallow-reads": {
       "operations": [
-        "verify.shallow-reads"
+        "validate.rust-contracts.shallow-reads"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
     },
     "test:shallow-reads-tests": {
       "operations": [
+        "verify.shallow-reads",
         "verify.shallow-reads-tests"
       ],
       "timeout_seconds": 1800,
