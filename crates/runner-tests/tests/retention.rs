@@ -8769,6 +8769,63 @@ fn archived_check_requires_its_slot_and_every_sealed_input_before_release() {
     check_slot_release(None);
 }
 
+#[cfg(not(verus_keep_ghost))]
+fn observed_maintenance(root: &Path, request: Value) -> (Vec<Value>, Value) {
+    let mut output = Vec::new();
+    let line = format!("{request}\n");
+    retained_artifacts::session::serve(root, line.as_bytes(), &mut output).unwrap();
+    let mut frames = serde_json::Deserializer::from_slice(&output)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let summary = frames.pop().unwrap();
+    assert!(summary["Ok"].is_object(), "{summary}");
+    (frames, summary["Ok"].clone())
+}
+
+#[test]
+fn scheduled_maintenance_retires_only_selected_local_reports() {
+    if isolated_capability_test("scheduled_maintenance_retires_only_selected_local_reports") {
+        check_slot_release(Some("scheduled"));
+    }
+}
+
+#[test]
+fn scheduled_maintenance_recovers_interrupted_collection_without_allocation() {
+    use chrono_harness::artifact_disposal::identity;
+    use std::time::{Duration, SystemTime};
+    let host = deadline_host();
+    let root = host.path();
+    let parent = root.join(".chrono-harness/state/collection-baselines");
+    let session = parent.join("session-abandoned");
+    let tree = session.join("tree");
+    fs::create_dir_all(&tree).unwrap();
+    let member = tree.join("data");
+    fs::write(&member, b"baseline").unwrap();
+    let marker = session.join(".owner-v1");
+    fs::File::create_new(&marker).unwrap();
+    let owner = json!({"name":"session-abandoned","reader":i32::MAX,
+        "parent":identity(&parent).unwrap(),"session":identity(&session).unwrap(),
+        "tree":identity(&tree).unwrap(),"marker":identity(&marker).unwrap()});
+    fs::write(&marker, owner.to_string()).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(90000);
+    for path in [&marker, &member, &tree, &session] {
+        fs::File::open(path).unwrap().set_modified(old).unwrap();
+    }
+    let (_, plain) = observed_maintenance(root, json!({"operation":"observe-maintenance"}));
+    assert!(plain.get("collection_baselines").is_none());
+    assert!(member.exists());
+    let request = json!({"operation":"observe-maintenance","expire_collection_baselines":true});
+    let (rows, summary) = observed_maintenance(root, request);
+    assert!(!session.exists(), "{summary}");
+    assert_eq!(summary["collection_baselines"]["removed"], 1);
+    assert!(
+        rows.iter()
+            .any(|r| r["observation"]["kind"] == "collection-baseline"
+                && r["observation"]["status"] == "removed")
+    );
+}
+
 #[test]
 fn final_local_check_expires_only_after_its_last_consumer_and_reader() {
     if isolated_capability_test("final_local_check_expires_only_after_its_last_consumer_and_reader")
@@ -8898,6 +8955,19 @@ fn check_slot_release(local_case: Option<&str>) {
         assert!(root.join(slot).exists());
         assert_eq!(observe()["status"], "retained");
         inv.reference("pending-handoff", &[]).unwrap();
+        if local_case == Some("scheduled") {
+            let (_, plain) = observed_maintenance(root, json!({"operation":"observe-maintenance"}));
+            assert!(plain.get("local_check_slots").is_none());
+            assert!(root.join(slot).exists());
+            let request =
+                json!({"operation":"observe-maintenance","expire_local_check_slots":[slot]});
+            let (_, summary) = observed_maintenance(root, request);
+            assert!(!root.join(slot).exists(), "{summary}");
+            assert_eq!(summary["local_check_slots"][slot]["status"], "released");
+            assert!(ledger(root)["roots"].get(&role).is_none());
+            assert_eq!(fs::read(root.join(&member)).unwrap(), b"judge output");
+            return;
+        }
         if matches!(
             local_case,
             Some("failed" | "delivery" | "recovery" | "inline-failed" | "inline-delivery")
