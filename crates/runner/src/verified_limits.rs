@@ -41,10 +41,12 @@ pub use process_fds::{ownership_source, select_private_copy};
 mod descriptor_batch;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::retained_artifacts::session::descriptors::{
-    BatchError, DESCRIPTOR_BATCH, send_descriptor_batch,
+    BatchError, DESCRIPTOR_BATCH, descriptor_result, send_descriptor_batch, send_packed,
 };
 #[cfg(verus_keep_ghost)]
-pub use descriptor_batch::{BatchError, DESCRIPTOR_BATCH, send_descriptor_batch};
+pub use descriptor_batch::{
+    BatchError, DESCRIPTOR_BATCH, descriptor_result, send_descriptor_batch, send_packed,
+};
 
 #[cfg(verus_keep_ghost)]
 #[path = "retained_artifacts/session.rs"]
