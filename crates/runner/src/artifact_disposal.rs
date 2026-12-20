@@ -160,10 +160,11 @@ pub fn source_safe(root: &Path, relative: &str) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
         Ok(_) => (),
     }
-    let reader = if root.join(".chrono-harness/config.json").exists() {
-        crate::facts::Reader::for_config(root, ".chrono-harness/config.json")?
-    } else {
-        crate::facts::Reader::legacy()
+    let config = ".chrono-harness/config.json";
+    let reader = match fs::symlink_metadata(root.join(config)) {
+        Ok(_) => crate::facts::Reader::for_source_protection(root, config)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::facts::Reader::legacy(),
+        Err(e) => return Err(e.to_string()),
     };
     let index = reader.git(
         root,

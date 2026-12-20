@@ -510,7 +510,16 @@ pub fn validate_identity_registry_paths<'a, R: SelectorRegistryRows<'a>>(
     Ok(())
 }
 
-/// 选择器只能指向直接 v3／v4；schema 键即使为 null 也算存在。
+/// An old coordinator contributes local source facts, never an executable binding.
+pub fn historical_source_root(protection: bool, version: Option<u64>, schema_present: bool)
+    -> (historical: bool)
+    ensures historical == (protection && !schema_present &&
+        (version == Some(3u64) || version == Some(4u64))),
+{
+    protection && !schema_present && matches!(version, Some(3 | 4))
+}
+
+/// A selector may resolve v5 or historical v3/v4, never another selector.
 pub fn admit_git_selector_target(version: Option<u64>, schema_present: bool)
     -> (out: Result<(), &'static str>)
     ensures match out {
