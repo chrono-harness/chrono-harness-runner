@@ -3894,7 +3894,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/session/descriptors.rs",
-      "owner": "runner-core",
+      "owner": "resource-limits",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [

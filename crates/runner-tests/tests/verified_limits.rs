@@ -12,6 +12,16 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::vpanic as panic;
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn insufficient_rights_capacity_never_calls_the_socket() {
+    let result = policy::send_packed(false, || panic!("sent a marker without rights"));
+    assert_eq!(
+        result.unwrap_err(),
+        "retained descriptors exceed ancillary capacity"
+    );
+}
+
 verus! {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
@@ -199,6 +209,39 @@ fn empty_batch_skips_the_socket_and_full_batch_requires_one_marker_byte() {
     match failed { Err(BatchError::Send(e)) => expect_limit_true(e == 47), _ => panic!() }
 }
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn rights_capacity_precedes_transmission_and_only_bad_lengths_replace_the_error() {
+    use policy::{BatchError, descriptor_result, send_packed};
+    let blocked = send_packed(false, || -> (r: Result<usize, String>)
+        ensures r == Ok::<usize, String>(1)
+    { Ok(1) });
+    match blocked {
+        Err(e) => expect_limit_true(e.as_str() == "retained descriptors exceed ancillary capacity"),
+        Ok(_) => panic!(),
+    }
+    let sent = send_packed(true, || -> (r: Result<usize, String>)
+        ensures r == Ok::<usize, String>(1)
+    { Ok(1) });
+    match sent { Ok(n) => expect_limit_true(n == 1), Err(_) => panic!() }
+    let failed = send_packed(true, || -> (r: Result<usize, String>)
+        ensures r is Err && r->Err_0@ == "socket closed"@
+    { Err("socket closed".to_string()) });
+    match failed {
+        Err(e) => match descriptor_result(Err(BatchError::Send(e))) {
+            Err(source) => expect_limit_true(source.as_str() == "socket closed"),
+            Ok(_) => panic!(),
+        },
+        Ok(_) => panic!(),
+    }
+    match descriptor_result(Err(BatchError::MarkerLength)) {
+        Err(e) => expect_limit_true(e.as_str() == "retained descriptor transfer was incomplete"),
+        Ok(_) => panic!(),
+    }
+    match descriptor_result(Ok(32)) {
+        Ok(n) => expect_limit_true(n == 32),
+        Err(_) => panic!(),
+    }
+}
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn removal_scope_rejects_reopening_and_preserves_acquisition_results() {
