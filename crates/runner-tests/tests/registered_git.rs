@@ -851,6 +851,41 @@ fn first_registration_binds_identical_non_rust_files_to_the_declared_base() {
             .unwrap()
             .contains("registration")
     );
+    query["adoption"]["base"] = base.into();
+    for (declaration, accepted) in [
+        (json!({"profile":profile}), true),
+        (json!({"profile":"other.json"}), false),
+        (
+            json!({"profile":profile,"initial_profile":"other.json"}),
+            false,
+        ),
+        (json!({"profile":profile,"initial_profile":null}), false),
+        (
+            json!({"profile":"other.json","initial_profile":profile}),
+            true,
+        ),
+    ] {
+        config["canonical_check"] = declaration;
+        write(root, CONFIG, &config);
+        query["candidate"]["commit"] = commit(root).into();
+        let facts = facts::Reader::for_config(root, CONFIG)
+            .unwrap()
+            .observation();
+        query["git"]["observations"] =
+            json!({"environment":facts["environment"],"git_facts":facts});
+        let error = check(&query, "old.sh");
+        if accepted {
+            assert_eq!(error, Value::Null);
+            assert!(
+                check(&query, "added")
+                    .as_str()
+                    .unwrap()
+                    .contains("new file lacks")
+            );
+        } else {
+            assert!(error.as_str().unwrap().contains("adoption profile"));
+        }
+    }
 }
 
 #[test]

@@ -105,7 +105,7 @@
       "title": "Identify unchanged sources during initial registration",
       "behavior": "For source-coverage-v1 with no prior registry, a scoped caller can supply adoption with the actual base commit and initial profile path. Read the profile and both trees through the observed Git binding. Keep previous null.",
       "acceptance": [
-        "Require strict classification, a matching fixed adoption_base, a bound initial profile and no prior profile, config or file and project registrations.",
+        "Require strict classification, a matching fixed adoption_base and no prior profile, config or file and project registrations. Match canonical_check.initial_profile exactly when present. Only when it is absent, match the scoped canonical_check.profile exactly.",
         "Treat an unclassified non-Rust file as existing only when its path, regular blob mode and object ID are identical. Preserve every explicit verification declaration and ordinary checks for all other files.",
         "Requests without adoption keep their existing inventory and proof requirements."
       ],
