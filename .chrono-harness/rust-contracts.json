@@ -1,0 +1,6 @@
+{
+  "registries": {
+    "filemap": ".chrono-harness/FILEMAP.json",
+    "projects": ".chrono-harness/projects.json"
+  }
+}

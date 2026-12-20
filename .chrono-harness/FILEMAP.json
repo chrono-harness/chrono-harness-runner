@@ -93,6 +93,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -133,6 +137,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -173,6 +181,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -213,6 +225,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -253,6 +269,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -298,6 +318,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -572,6 +596,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -668,6 +696,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -712,6 +744,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -756,6 +792,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -800,6 +840,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -844,6 +888,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -888,6 +936,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -932,6 +984,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -976,6 +1032,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -1058,6 +1118,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -1692,6 +1756,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -2618,6 +2686,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -2792,6 +2864,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -3130,6 +3206,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -3811,6 +3891,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -4392,6 +4476,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
         }
       ],
       "verification": {
@@ -4482,6 +4570,76 @@
           }
         ]
       }
+    },
+    {
+      "path": ".chrono-harness/rust-contracts.json",
+      "owner": "cargo-admission",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "crates/runner/src/verified_cargo_admission.rs",
+      "owner": "cargo-admission",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/verified_cargo_admission.rs",
+            "operation": "verify.cargo-admission"
+          },
+          {
+            "path": "crates/runner-tests/tests/verified_cargo_admission.rs",
+            "operation": "verify.cargo-admission-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/runner-tests/tests/verified_cargo_admission.rs",
+      "owner": "cargo-admission-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/verified_cargo_admission.rs",
+            "operation": "verify.cargo-admission-tests"
+          }
+        ]
+      }
     }
   ],
   "project_edges": [],
@@ -4525,6 +4683,10 @@
     },
     {
       "test": "shallow-reads-tests",
+      "cost": "unmeasured"
+    },
+    {
+      "test": "cargo-admission-tests",
       "cost": "unmeasured"
     }
   ],
@@ -4594,6 +4756,15 @@
     "test:shallow-reads-tests": {
       "operations": [
         "verify.shallow-reads-tests"
+      ],
+      "timeout_seconds": 1800,
+      "output_limit_bytes": 1048576
+    },
+    "test:cargo-admission-tests": {
+      "operations": [
+        "verify.cargo-admission",
+        "verify.cargo-admission-tests",
+        "validate.rust-contracts.cargo-admission"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576

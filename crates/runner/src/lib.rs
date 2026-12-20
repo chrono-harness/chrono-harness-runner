@@ -108,6 +108,8 @@ mod tool_version;
 #[cfg(not(verus_keep_ghost))]
 pub mod units;
 #[cfg(not(verus_keep_ghost))]
+pub mod verified_cargo_admission;
+#[cfg(not(verus_keep_ghost))]
 pub mod verified_cli;
 #[cfg(not(verus_keep_ghost))]
 pub mod verified_git_binding;

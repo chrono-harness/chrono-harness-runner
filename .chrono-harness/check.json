@@ -12,7 +12,8 @@
     "projects": ".chrono-harness/projects.json",
     "tools": {
       "bash": "/bin/bash",
-      "verus": "verus"
+      "verus": "verus",
+      "chrono-judge-registration": "chrono-judge-registration"
     },
     "artifacts": [
       ".chrono-harness/state/",

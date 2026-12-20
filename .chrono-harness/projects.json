@@ -8,7 +8,9 @@
     "sealed-member",
     "sealed-member-tests",
     "shallow-reads",
-    "shallow-reads-tests"
+    "shallow-reads-tests",
+    "cargo-admission",
+    "cargo-admission-tests"
   ],
   "projects": [],
   "scripts": [
@@ -521,6 +523,73 @@
             "version": "0.2026.12.06.d8ac11a",
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
+        }
+      }
+    },
+    {
+      "id": "cargo-admission",
+      "path": "crates/runner/src/verified_cargo_admission.rs",
+      "test_script": "cargo-admission-tests",
+      "actions": {
+        "verify": {
+          "operation": "verify.cargo-admission",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.cargo-admission.rlib,dep-info={operation_state}/verify.cargo-admission.rlib.d",
+            "crates/runner/src/verified_cargo_admission.rs",
+            "-o",
+            "{operation_state}/verify.cargo-admission.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_tests": {
+          "operation": "verify.cargo-admission-tests",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.cargo-admission-tests.rlib,dep-info={operation_state}/verify.cargo-admission-tests.rlib.d",
+            "crates/runner-tests/tests/verified_cargo_admission.rs",
+            "-o",
+            "{operation_state}/verify.cargo-admission-tests.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "cargo-admission-tests",
+      "path": "crates/runner-tests/tests/verified_cargo_admission.rs",
+      "tests_for": "cargo-admission",
+      "actions": {
+        "execute": {
+          "operation": "validate.rust-contracts.cargo-admission",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "cargo-admission"
+          ]
         }
       }
     }
