@@ -45,7 +45,7 @@ use serde_json::{Value, json as value};
 use std::{collections::BTreeMap, fs, path::Path};
 
 #[cfg(not(verus_keep_ghost))]
-pub const PROFILE: &str = "chrono-initial-check/v1";
+pub const PROFILE: &str = "chrono-initial-check/v2";
 #[cfg(not(verus_keep_ghost))]
 pub const PROTOCOL: &str = "chrono-initial-judge/v1";
 
@@ -72,12 +72,6 @@ impl Profile {
         }
         for binding in &self.judges {
             crate::relative_path(&binding.executable)?;
-            if binding.version.is_empty() || !binding.sha256.as_deref().is_some_and(wire::is_digest)
-            {
-                return Err(
-                    "initial judge requires an explicit version and executable digest".into(),
-                );
-            }
         }
         full::schedule_mode(&self.judges, "every-initial", "inventory")?;
         Ok(())
@@ -222,7 +216,7 @@ pub fn check(
     let cfg = registries
         .get(&identity.effective_path)
         .ok_or("missing effective initial configuration")?;
-    if cfg["schema_version"] == 4 {
+    if cfg["canonical_check"].get("profile").is_some() {
         crate::prepared::validate_binding(
             root,
             cfg,
@@ -260,7 +254,7 @@ pub fn check(
         inherited.insert(key.clone(), None);
     }
     let mut observed_environment = value!({"inherited":inherited,"effective":environment});
-    if cfg["schema_version"] == 4 {
+    if cfg["schema_version"] == 5 {
         observed_environment["omitted_credentials"] = value!(credentials);
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -332,7 +326,7 @@ pub fn check(
             }
         }
     }
-    let directory = if cfg["schema_version"] == 4 {
+    let directory = if cfg["canonical_check"].get("profile").is_some() {
         let req: crate::prepared::InputRequest =
             serde_json::from_value(request.observations["entry"]["preparation"]["request"].clone())
                 .map_err(|e| e.to_string())?;

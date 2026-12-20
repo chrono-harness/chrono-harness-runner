@@ -154,13 +154,13 @@ pub fn admit_decision<D>(decoded: Result<D, String>, duplicate: impl FnOnce(&D) 
     }
 }
 
-/// A completed installed judge version probe must report the exact registered bytes.
+/// Probe output is evidence. Its spelling does not select the installation.
 pub fn judge_version_matches(
-    exit: i32, failed: bool, complete: bool, joined: bool, stdout: &[u8], expected: &[u8],
+    exit: i32, failed: bool, complete: bool, joined: bool,
 ) -> (accepted: bool)
-    ensures accepted == (exit == 0 && !failed && complete && joined && stdout@ == expected@),
+    ensures accepted == (exit == 0 && !failed && complete && joined),
 {
-    exit == 0 && !failed && complete && joined && identifiers::equal_bytes(stdout, expected)
+    exit == 0 && !failed && complete && joined
 }
 
 pub open spec fn oid_text_result(value: Result<String, String>) -> Result<Seq<char>, Seq<char>> {

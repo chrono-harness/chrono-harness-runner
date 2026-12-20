@@ -54,9 +54,9 @@ runner 的生产和专属测试包各有 Cargo manifest，构建时读取仓库�
 
 安装的判官通过 `judge-command-v1` 返回决策时，可以在 `evidence` 数组里列出已生成的证据文件。runner 将其路径、SHA-256 和种类随判官响应交给实际调用方，省略该字段表示没有证据文件。
 
-独立安装的判官在宿主 `.chrono-harness/bin/<程序名>` 登记入口。末端链接可指向工作树外同名普通文件。initial 和 full 先按登记 SHA-256 调用 `--version`，逐字节核对 `<程序名> <登记版本>\n`，再按同一摘要启动判官。报告中的 `process.judge_version_process` 保存版本进程原件，归档读取只需原请求、登记和报告。宿主内普通文件沿用直接调用。
+独立安装的判官在宿主 `.chrono-harness/bin/<程序名>` 登记入口。末端链接可指向工作树外同名普通文件。判官表使用 schema 2，初始配置使用 `chrono-initial-check/v2`。独立安装的判官先保存 `--version` 的完整输出，再按本次观察的程序摘要执行，执行中变化会使本次证据失效。报告中的 `process.judge_version_process` 保存版本进程原件，归档读取只需原请求、登记和报告。宿主内普通文件沿用直接调用。
 
-登记判官可以在候选根目录向 `judge-evidence-v1` 提交 `{"operation":"bound-judge-path","binding":...}`。成功返回已核登记 SHA-256 的可执行文件绝对路径，调用方据此核对自己的执行身份。登记判官通过 `judge-evidence-v1` 的 `registry-identity` 解析固定登记文档的配置身份，通过 `report-paths` 检查报告路径与证据路径冲突。`validate-git-declaration`、`validate-preparation-declaration` 和 `credential-environment` 接受原配置文档并执行 runner 的对应规则。
+登记判官可以在候选根目录向 `judge-evidence-v1` 提交 `{"operation":"bound-judge-path","binding":...}`。成功返回经过路径安全检查的可执行文件绝对路径，调用方据此核对自己的执行身份。登记判官通过 `judge-evidence-v1` 的 `registry-identity` 解析固定登记文档的配置身份，通过 `report-paths` 检查报告路径与证据路径冲突。`validate-git-declaration`、`validate-preparation-declaration` 和 `credential-environment` 接受原配置文档并执行 runner 的对应规则。
 
 `chrono-harness judge-evidence-v1` 读取逐行 JSON 并逐行回复 `{"Ok":值}` 或 `{"Err":"错误"}`。workflow 通过 `expand-record`、`check-process`、`report-transport-bytes` 和 `retained-judges` 重放 runner 报告。`retained-judges` 校验封存的原请求、登记顺序、每个实际进程的原始流与响应，返回所选判官的输入请求和汇总状态。首次登记判官通过 `validate-initial-request` 和 `validate-initial-profile` 校验单端点请求的封存身份、执行限制及判官登记。协议还提供严格 JSON 解码（`decode-json`）、原请求校验（`validate-request`）和按选择计算执行单元（`required-units`）。`retained-artifacts-v1` 的 `checked-path` 核对已登记相对路径的符号链接，读取租约仍由同一保管会话持有至 EOF。
 
@@ -112,7 +112,7 @@ CI 输入生产者可用 `validate-preparation-request` 核对当前检出的请
 
 宿主可在 `canonical_check.inputs.inherit_environment` 中单独登记 `CHRONO_CHECK_SOURCE`。输入生产者读取选择器并保留实际值的摘要。业务检查需要读取它时，宿主可选择在 `environment.inherit` 中登记。两个位置只能选择一个。
 
-需要读取作业身份、调度结果等 CI 输入的宿主，可在 schema 4 的 `canonical_check.inputs.inherit_environment` 中列出变量名。准备器接收实际值，原始进程回执记录各值的 SHA-256。业务进程及两端输入快照继续使用 `environment.inherit`；同名重复登记或同时设置固定值会报错。
+需要读取作业身份、调度结果等 CI 输入的宿主，可在 schema 5 的 `canonical_check.inputs.inherit_environment` 中列出变量名。准备器接收实际值，原始进程回执记录各值的 SHA-256。业务进程及两端输入快照继续使用 `environment.inherit`；同名重复登记或同时设置固定值会报错。
 
 `chrono-harness git-facts-v1` 在当前宿主打开一次 Git 读取会话。stdin 和 stdout 使用逐行 JSON，每行请求得到一个 `{"Ok":...}` 或 `{"Err":"原始诊断"}`，关闭 stdin 会结束会话。首行是 `{"mode":"config","config":"…","base":"完整提交 ID","candidate":"完整提交 ID"}`，或 `{"mode":"request","request":封存请求}`。打开成功返回 `{"bound":true|false}`。单行输入上限为 64 MiB。
 
@@ -158,7 +158,7 @@ CI 判官通过同一 `git-facts-v1` 进程读取两个固定提交的原件。�
 
 ### 按操作登记工具版本
 
-v4 的 `tools` 行保留 `version_argv`。没有版本依赖时省略 `expected_version` 或填 `null`。Runner 用绑定的程序探测实际版本，记录输出、程序摘要和环境身份。两个版本都能工作时，各次执行的原件仍分别保存。显式填写的精确版本继续校验，v3 的 Git 登记仍须填写。
+v5 的 `runner` 只保留 `path`，`tools` 保留 `version_argv`。按平台选择配置使用 `chrono-git-configs/v1`。删除 `expected_version`、预存摘要和判官版本字段，填 `null` 也会被拒绝。首个受控进程提供本次执行的程序摘要。每次独立运行都重新观察。版本适配器支持 GNU Bash 发布版的完整多行输出。
 
 需要某个版本引入的功能时，在工具行填写非空的 `version_requirements` 数组，省略精确版本。每项用 `consumer` 标明 `facts_git`、输入生产者或工作树参与动作的 `operation`，用 `feature` 命名功能。每个调用方的同一功能只登记一次。`minimum` 为三段不带前导零的十进制无符号整数，各段最大为 u64 上限。只有相关操作才比较版本。版本输出可为单个版本、工具名加版本或 Git 的 `git version` 加版本，支持 `v` 前缀和 `(Apple Git-154)` 这类括号注解。预发布或含糊的输出无法证明满足最低版本。
 

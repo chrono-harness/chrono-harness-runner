@@ -84,8 +84,8 @@ pub fn ordered_acquired_blobs(paths: &[String], bytes: &BTreeMap<String, Vec<u8>
 use crate::full::RequestGitSources;
 #[cfg(not(verus_keep_ghost))]
 use crate::{
-    CommandSpec, ProcessResult, facts, no_symlink_parents, resolve_program, run_process_observed,
-    sha256, verified_git_binding, wire,
+    CommandSpec, ProcessResult, facts, no_symlink_parents, resolve_program,
+    run_process_observed_detailed, sha256, verified_git_binding, wire,
 };
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json as value};
@@ -455,9 +455,7 @@ pub struct BindingDeclaration<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 pub fn declaration(config: &Value) -> Result<BindingDeclaration<'_>, String> {
-    if !matches!(config["schema_version"].as_u64(), Some(3 | 4)) {
-        return Err("facts_git requires config schema_version 3 or 4".into());
-    }
+    crate::facts_configs::current(config)?;
     let link = config["facts_git"]
         .as_object()
         .ok_or("missing facts_git object")?;
@@ -468,10 +466,7 @@ pub fn declaration(config: &Value) -> Result<BindingDeclaration<'_>, String> {
         link.keys()
             .any(|key| !matches!(key.as_str(), "tool" | "input" | "guard")),
     ) {
-        return Err(
-            "facts_git requires tool and, for v3, input; only input and guard are optional in v4"
-                .into(),
-        );
+        return Err("facts_git requires tool; only input and guard are optional in v5".into());
     }
     let unique = |collection: &Value, id: &str| -> Result<usize, String> {
         let rows = collection
@@ -583,14 +578,8 @@ impl Reader {
     ) -> Result<Self, String> {
         let result = (|| {
             let (config_path, bytes, cfg, selection) = crate::facts_configs::load(root, config)?;
-            if !matches!(cfg["schema_version"].as_u64(), Some(3 | 4)) {
-                if cfg.get("facts_git").is_some() || prior.is_some_and(|v| !v.is_null()) {
-                    return Err("legacy configuration cannot contain a Git facts binding".into());
-                }
-                return Ok(Self::legacy());
-            }
             let BindingDeclaration { tool, input, guard } = declaration(&cfg)?;
-            let credentials = if cfg["schema_version"] == 4 {
+            let credentials = if cfg["schema_version"] == 5 {
                 crate::prepared::credential_environment(&cfg)?
             } else {
                 Default::default()
@@ -633,7 +622,7 @@ impl Reader {
                 effective.insert(k.clone(), v.as_str().ok_or("environment value")?.into());
             }
             let mut environment = value!({"inherited":inherited,"effective":effective});
-            if cfg["schema_version"] == 4 {
+            if cfg["schema_version"] == 5 {
                 environment["omitted_credentials"] = value!(credentials);
             }
             if observed_env.is_some_and(|v| *v != environment) {
@@ -672,13 +661,14 @@ impl Reader {
                     "facts_git input location does not identify selected executable".into(),
                 );
             }
-            let hash = sha256(&fs::read(&path).map_err(|e| e.to_string())?);
-            if !verified_git_binding::matches_expected(
-                &hash,
-                input.and_then(|v| v["sha256"].as_str()),
-            ) {
-                return Err("facts_git declared digest mismatch".into());
-            }
+            let hash = prior
+                .map(|original| {
+                    original["binding"]["sha256"]
+                        .as_str()
+                        .filter(|s| wire::is_digest(s))
+                        .ok_or("missing/mismatched request Git facts binding")
+                })
+                .transpose()?;
             let timeout = cfg["protocol"]["timeout_seconds"]
                 .as_u64()
                 .filter(|n| *n > 0)
@@ -688,7 +678,7 @@ impl Reader {
                 .filter(|n| *n > 0 && *n <= 64 * 1024 * 1024)
                 .ok_or("invalid facts output bound")? as usize;
             let binding = value!({"tool":tool["id"],"input":input.map(|v| &v["id"]),"location":location,
-                "program":program,"path":path,"sha256":hash,"expected_version":tool["expected_version"],"version_argv":tool["version_argv"]});
+                "program":program,"path":path,"sha256":hash,"version_argv":tool["version_argv"]});
             let spec = CommandSpec {
                 program: path.to_str().ok_or("tool UTF-8")?.into(),
                 args: vec![],
@@ -698,7 +688,7 @@ impl Reader {
             };
             let canonical_root = fs::canonicalize(root).map_err(|e| e.to_string())?;
             let guard = crate::facts_inputs::Guard::from_declaration(&canonical_root, guard)?;
-            let reader = Self {
+            let mut reader = Self {
                 bound: Some(Bound {
                     root: canonical_root,
                     config_path,
@@ -741,6 +731,10 @@ impl Reader {
             let argv: Vec<String> =
                 serde_json::from_value(tool["version_argv"].clone()).map_err(|e| e.to_string())?;
             let result = reader.invoke(root, argv, &[], false);
+            if let Some(first) = reader.processes.borrow().first() {
+                reader.bound.as_mut().expect("bound Git reader").binding["sha256"] =
+                    value!(first.sha256);
+            }
             if let Some(observation) = opening_observation {
                 *observation = reader.observation();
             }
@@ -748,9 +742,6 @@ impl Reader {
             let version = std::str::from_utf8(&bytes)
                 .map_err(|_| reader.error("non UTF-8 version"))?
                 .trim_end();
-            if !verified_git_binding::matches_expected(version, tool["expected_version"].as_str()) {
-                return Err(reader.error("Git facts version mismatch"));
-            }
             crate::tool_version::check(tool, "facts_git", version)
                 .map_err(|error| reader.error(&error))?;
             Ok(reader)
@@ -826,7 +817,11 @@ impl Reader {
         )?;
         if path != Path::new(&b.spec.program)
             || (check_executable_bytes
-                && sha256(&fs::read(&path).map_err(|e| e.to_string())?) != b.binding["sha256"])
+                && sha256(&fs::read(&path).map_err(|e| e.to_string())?)
+                    != b.binding["sha256"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| self.processes.borrow()[0].sha256.clone()))
             || fs::canonicalize(text(&b.binding, "location")?).map_err(|e| e.to_string())?
                 != fs::canonicalize(&path).map_err(|e| e.to_string())?
         {
@@ -1157,8 +1152,9 @@ impl Reader {
                 spec.env.insert(key.into(), "0".into());
             }
         }
-        let result = run_process_observed(root, &spec, input, text(&b.binding, "sha256")?)
-            .map_err(|e| self.error(&e))?;
+        let result =
+            run_process_observed_detailed(root, &spec, input, b.binding["sha256"].as_str())
+                .map_err(|e| self.error(&e.message))?;
         let index = self.processes.borrow().len();
         self.processes.borrow_mut().push(result);
         self.check_root(root)?;
@@ -1195,7 +1191,6 @@ impl Reader {
         let selected = bound.selection.as_ref()?;
         (selected.path == entry).then_some(crate::facts_configs::RegistryTarget {
             path: &selected.registry_path,
-            sha256: bound.binding["sha256"].as_str(),
             platform: None,
         })
     }

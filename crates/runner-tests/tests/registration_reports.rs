@@ -46,12 +46,7 @@ struct Host {
 // Self-contained registry inputs; tests never query the source checkout's Git.
 #[cfg(not(verus_keep_ghost))]
 fn fixture_registries() -> Value {
-    let mut registries: Value =
-        serde_json::from_str(include_str!("fixtures/host-registries.json")).unwrap();
-    let manifest: toml::Table = toml::from_str(include_str!("../../runner/Cargo.toml")).unwrap();
-    registries["config"]["runner"]["version"] =
-        manifest["package"]["version"].as_str().unwrap().into();
-    registries
+    serde_json::from_str(include_str!("fixtures/host-registries.json")).unwrap()
 }
 #[cfg(not(verus_keep_ghost))]
 fn fixture_git() -> PathBuf {
@@ -140,18 +135,19 @@ impl Host {
         }
         let c = values.get_mut("config").unwrap();
         c["enforcement"] = "enabled".into();
-        c["runner"]["sha256"] =
-            sha256(&fs::read(root.join(".chrono-harness/bin/chrono-harness")).unwrap()).into();
+        c["schema_version"] = 5.into();
+        c["runner"].as_object_mut().unwrap().remove("sha256");
+        c["facts_git"] = json!({"tool":"git"});
         c["input_closure"] = json!({"status":"declared-complete","unresolved":[]});
-        c["tools"] = json!([]);
+        c["tools"] = json!([{"id":"git","program":fixture_git(),"resolution":"PATH-once","version_argv":["--version"]}]);
         c["semantic_fields"] = json!([]);
         c["environment"] = json!({"inherit":["PATH"],"values":{},"inputs":[]});
         c["artifacts"] = json!([{"path":".chrono-harness/bin/","owner":"repository","kind":"executable","tracked":false},{"path":".chrono-harness/state/","owner":"repository","kind":"evidence","tracked":false}]);
         let j = values.get_mut("judges").unwrap();
         let mut reg = j["judges"][0].clone();
-        reg["sha256"] =
-            sha256(&fs::read(root.join(".chrono-harness/bin/chrono-judge-registration")).unwrap())
-                .into();
+        j["schema_version"] = 2.into();
+        reg.as_object_mut().unwrap().remove("version");
+        reg.as_object_mut().unwrap().remove("sha256");
         j["judges"] = json!([reg]);
         j["migration_validator"] = "registration".into();
         let p = values.get_mut("projects").unwrap();
@@ -273,17 +269,13 @@ fn initial_host() -> Host {
         }
         write(h.root(), &path, &v);
     }
-    let binary = h
-        .root()
-        .join(".chrono-harness/bin/chrono-judge-registration");
     write(
         h.root(),
         ".chrono-harness/initial.json",
         &json!({
-            "schema":"chrono-initial-check/v1", "host_config":".chrono-harness/config.json",
+            "schema":"chrono-initial-check/v2", "host_config":".chrono-harness/config.json",
             "timeout_seconds":30, "stdout_limit_bytes":1048576,
             "judges":[{"id":"initial-registration","executable":".chrono-harness/bin/chrono-judge-registration",
-                "sha256":sha256(&fs::read(binary).unwrap()),"version":"0.1.0",
                 "argv":["--protocol","chrono-initial-judge/v1"],"selector":"every-initial","after":[],"modes":["inventory"]}]
         }),
     );
@@ -515,11 +507,10 @@ fn assert_rejected_regression_inputs(mode: &str, request: &Value) {
 #[cfg(not(verus_keep_ghost))]
 fn install_report_fixture(h: &mut Host, mode: &str, plan: &[(&str, Vec<&str>)]) {
     let path = ".chrono-harness/bin/report-fixture";
-    let digest = install_regression_child(h, path);
+    install_regression_child(h, path);
     h.edit(".chrono-harness/judges.json", |v| {
         v["judges"] = plan.iter().map(|(id, after)| json!({
-            "id":id, "after":after, "executable":path, "sha256":digest,
-            "version":"configured-version-only", "argv":[mode], "selector":"every-delta", "modes":["evaluate"]
+            "id":id, "after":after, "executable":path, "argv":[mode], "selector":"every-delta", "modes":["evaluate"]
         })).collect();
     });
 }
@@ -566,7 +557,7 @@ fn initial_inventory_reads_original_parents_through_git_replace_overlays() {
 fn initial_inventory_uses_only_declared_dag_and_blocks_failed_dependents() {
     let mut h = initial_host();
     let script = ".chrono-harness/inventory-plugin";
-    let digest = install_regression_child(&h, script);
+    install_regression_child(&h, script);
     let fm = ".chrono-harness/FILEMAP.json";
     let mut map: Value = serde_json::from_slice(&fs::read(h.root().join(fm)).unwrap()).unwrap();
     map["files"].as_array_mut().unwrap().push(file(script));
@@ -578,8 +569,7 @@ fn initial_inventory_uses_only_declared_dag_and_blocks_failed_dependents() {
         ("dependent", vec!["initial-registration"]),
         ("independent", vec![]),
     ] {
-        profile["judges"].as_array_mut().unwrap().push(json!({"id":id,"executable":script,"version":"fixture",
-            "sha256":digest,"argv":["inventory"],"selector":"every-initial","after":after,"modes":["inventory"]}));
+        profile["judges"].as_array_mut().unwrap().push(json!({"id":id,"executable":script,"argv":["inventory"],"selector":"every-initial","after":after,"modes":["inventory"]}));
     }
     write(h.root(), path, &profile);
     amend_initial(&mut h);
@@ -744,23 +734,14 @@ fn selected_initial_inventory_keeps_entry_identity_and_runs_the_effective_policy
     let selector = ".chrono-harness/platforms.json";
     let git_image = chrono_harness::resolve_program(h.root(), "git", None).unwrap();
     let git_path = git_image.to_str().unwrap();
-    let git_version = String::from_utf8(
-        Command::new(git_path)
-            .arg("--version")
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim_end()
-    .to_string();
     let mut config: Value =
         serde_json::from_slice(&fs::read(h.root().join(".chrono-harness/config.json")).unwrap())
             .unwrap();
-    config["schema_version"] = 3.into();
+    config["schema_version"] = 5.into();
     config["facts_git"] = json!({"tool":"git","input":"git-binary"});
-    config["tools"] = json!([{"id":"git","program":git_path,"resolution":"PATH-once","version_argv":["--version"],"expected_version":git_version}]);
-    config["environment"]["inputs"] = json!([{"id":"git-binary","location":git_path,"presence":"present","sha256":sha256(&fs::read(git_path).unwrap())}]);
+    config["tools"] = json!([{"id":"git","program":git_path,"resolution":"PATH-once","version_argv":["--version"]}]);
+    config["environment"]["inputs"] =
+        json!([{"id":"git-binary","location":git_path,"presence":"present"}]);
     config["canonical_check"]["argv"][3] = selector.into();
     write(h.root(), ".chrono-harness/config.json", &config);
     write(
@@ -841,16 +822,19 @@ fn full_report_executable_list_distinguishes_observed_and_configured() {
     }
     assert_eq!(
         executables[0]["version"],
-        fixture_registries()["config"]["runner"]["version"]
+        toml::from_str::<toml::Table>(include_str!("../../runner/Cargo.toml")).unwrap()["package"]
+            ["version"]
+            .as_str()
+            .unwrap()
     );
     assert!(executables[1]["version"].is_null());
     assert!(
         report["unresolved"]["/executables/1/version"]
             .as_str()
             .unwrap()
-            .contains("configured")
+            .contains("not observed")
     );
-    assert_eq!(report["judges"][0]["binding"]["version"], "0.1.0");
+    assert!(report["judges"][0]["binding"].get("version").is_none());
     assert_eq!(report["judges"][0]["executable_index"], 1);
 }
 
@@ -999,10 +983,7 @@ fn full_report_forwards_real_named_outputs_and_warn_without_inventing_observatio
     );
     assert!(report["costs"]["measured"].is_null());
     assert_eq!(report["findings"][0]["code"], "W_FIXTURE_COST");
-    assert_eq!(
-        report["judges"][0]["binding"]["version"],
-        "configured-version-only"
-    );
+    assert!(report["judges"][0]["binding"].get("version").is_none());
     assert!(report["executables"][1]["version"].is_null());
     assert_eq!(
         report["judges"][0]["response"]["outputs"]["fixture_extra"]["retained"],
@@ -1042,10 +1023,10 @@ fn full_report_missing_responses_and_conflicting_outputs_remain_unresolved() {
     }
     // A rejected binding is metadata, never an observed executable.
     h.edit(".chrono-harness/judges.json", |v| {
-        v["judges"][0]["sha256"] = "0".repeat(64).into()
+        v["judges"][0]["executable"] = ".chrono-harness/bin/unavailable".into()
     });
     let (exit, report) = h.run();
-    retain_regression(&h, "rejected-digest", &report);
+    retain_regression(&h, "missing-judge", &report);
     assert!(report["judges"][0]["process"].is_null());
     assert_eq!(exit, 2, "{report:#}");
     assert_report_contract(&h, &report);
@@ -1054,7 +1035,7 @@ fn full_report_missing_responses_and_conflicting_outputs_remain_unresolved() {
         report["judges"][0]["transport_failure"]
             .as_str()
             .unwrap()
-            .contains("digest mismatch")
+            .contains("No such file")
     );
     assert_unresolved(&report, "findings");
     // Two independent producers cannot be silently resolved by traversal order.

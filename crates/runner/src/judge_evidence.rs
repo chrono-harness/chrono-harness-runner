@@ -326,8 +326,6 @@ impl Operation {
                 let root = std::env::current_dir().map_err(|error| error.to_string())?;
                 let (path, _) = crate::wire::judge_executable(&root, &binding)
                     .map_err(|error| error.to_string())?;
-                crate::executable_digest(&path, Some(binding.required_digest()?))
-                    .map_err(|error| error.to_string())?;
                 Ok(json!(path.to_str().ok_or("non UTF-8 executable")?))
             }
             Operation::RegistryIdentity {

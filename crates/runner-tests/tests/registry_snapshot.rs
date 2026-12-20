@@ -280,8 +280,22 @@ fn registration_inventory_uses_the_observed_candidate_and_optional_baseline() {
     ) {
         return;
     }
-    let (dir, _, before) = fixture();
+    let (dir, _, _) = fixture();
     let root = fs::canonicalize(dir.path()).unwrap();
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(CONFIG)).unwrap()).unwrap();
+    config.as_object_mut().unwrap().remove("future_field");
+    config["schema_version"] = json!(5);
+    config["facts_git"] = json!({"tool":"git"});
+    config["tools"] = json!([{"id":"git","program":env!("CHRONO_TEST_GIT"),"resolution":"PATH-once","version_argv":["--version"]}]);
+    config["environment"] = json!({"inherit":["PATH"],"values":{},"inputs":[]});
+    config["protocol"] = json!({"timeout_seconds":30,"stdout_limit_bytes":1048576});
+    fs::write(root.join(CONFIG), serde_json::to_vec(&config).unwrap()).unwrap();
+    let before = commit(&root);
+    let observed = chrono_harness::facts::Reader::for_config(&root, CONFIG)
+        .unwrap()
+        .observation();
+    let facts = json!({"environment":observed["environment"],"git_facts":observed});
     let path = "registered café.txt";
     fs::write(root.join(path), b"added\n").unwrap();
     let candidate = commit(&root);
@@ -314,8 +328,8 @@ fn registration_inventory_uses_the_observed_candidate_and_optional_baseline() {
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
     };
-    let initial = run(None, json!({}));
-    assert_eq!(initial[0], Ok(json!({"bound":false})));
+    let initial = run(None, facts.clone());
+    assert_eq!(initial[0], Ok(json!({"bound":true})));
     assert_eq!(
         initial[9],
         Err("E_PROTOCOL: no registered CI output binding".into())
@@ -341,8 +355,8 @@ fn registration_inventory_uses_the_observed_candidate_and_optional_baseline() {
         json!({"kind":"blob","mode":"100644"})
     );
     assert!(initial[3].is_err());
-    assert_eq!(initial[4], Ok(serde_json::Value::Null));
-    let pair = run(Some(&before), json!({}));
+    assert_eq!(initial[4].as_ref().unwrap()["binding"], observed["binding"]);
+    let pair = run(Some(&before), facts);
     let delta = &pair[2].as_ref().unwrap()["delta"];
     assert_eq!(delta.as_array().unwrap().len(), 1);
     assert_eq!(delta[0]["kind"], "A");
@@ -362,7 +376,10 @@ fn registration_inventory_uses_the_observed_candidate_and_optional_baseline() {
         .unwrap(),
         registered["values"][CONFIG]
     );
-    let refused = run(None, json!({"git_facts":{"schema":"wrong"}}));
+    let refused = run(
+        None,
+        json!({"environment":observed["environment"],"git_facts":{"schema":"wrong"}}),
+    );
     assert_eq!(refused.len(), 1);
     assert!(refused[0].as_ref().unwrap_err().contains("binding"));
 }

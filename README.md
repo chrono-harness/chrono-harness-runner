@@ -43,7 +43,7 @@ Product and test manifests share the root Cargo.lock. Host logging uses the pinn
 - `prepare-command-v1 PROGRAM OPERATION` applies the same request and process bounds. It accepts a pipeline producer response bound to request_id, including recorded outputs on business failure.
 - `judge-pipeline NAME VERSION PRODUCER OPERATION EVALUATOR OPERATION --protocol chrono-judge/v1` sends the sealed request to a producer under registered limits and environment. It returns request ID, observed outputs and prepared JSON or original error. The evaluator reads only that JSON and returns status, findings and outputs. Both communicate on standard streams with shared request identity. Duplicate output keys fail.
 
-Register installed judges at `.chrono-harness/bin/<program>`. A leaf link may target an external regular file of the same name. Initial and full checks invoke `--version` under the registered SHA-256, compare `<program> <registered version>\n` byte for byte and start the judge under that digest. `process.judge_version_process` retains the probe. Archive readers need only the original request, registration and report. Ordinary in-host files retain direct invocation.
+Register installed judges at `.chrono-harness/bin/<program>`. A leaf link may target an external regular file of the same name. Use judge registry schema 2 and `chrono-initial-check/v2`. Judge bindings contain id, executable, argv, selector, after and modes. For installed links, Runner keeps the complete successful `--version` observation in `process.judge_version_process` and checks that the same image runs. The report's `judge_sha256` covers the ordered id and observed SHA-256 pairs of executed judges. Archive readers need only the original request, registration and report. Ordinary in-host files retain direct invocation.
 
 ### Evidence operations
 
@@ -51,7 +51,7 @@ Send JSON Lines to `judge-evidence-v1`. Each reply is `{"Ok":...}` or `{"Err":".
 
 | Operation | Use |
 | --- | --- |
-| `bound-judge-path` | Supply `binding` at the candidate root. Compare the returned absolute executable path after SHA-256 verification with your execution identity. |
+| `bound-judge-path` | Supply `binding` at the candidate root. Compare the returned absolute executable path after path validation with your execution identity. |
 | `registry-identity`, `report-paths` | Resolve fixed registry configuration and check report and evidence path conflicts. |
 | `validate-git-declaration`, `validate-preparation-declaration`, `credential-environment` | Apply Runner rules to original configuration documents. |
 | `expand-record`, `check-process`, `report-transport-bytes`, `retained-judges` | Replay workflow reports. The last validates sealed request, registry order, actual streams and replies, returning selected judge inputs and aggregate status. |
@@ -103,7 +103,7 @@ Offline collectors use `validate-portable-binding` for preparation and optional 
 
 ## Read Git facts and execution context
 
-For schema 4, list CI identity and scheduling variables in `canonical_check.inputs.inherit_environment`. Preparation receives actual values. Receipts store SHA-256 per value. Business processes and endpoint snapshots use `environment.inherit`. Put `CHRONO_CHECK_SOURCE` in the one location that needs the selector. Duplicate registration or conflicting fixed values fail.
+For schema 5, list CI identity and scheduling variables in `canonical_check.inputs.inherit_environment`. Preparation receives actual values. Receipts store SHA-256 per value. Business processes and endpoint snapshots use `environment.inherit`. Put `CHRONO_CHECK_SOURCE` in the one location that needs the selector. Duplicate registration or conflicting fixed values fail.
 
 `chrono-harness git-facts-v1` opens a session at the current host. Exchange JSON Lines with a 64 MiB input limit per line and one `{"Ok":...}` or `{"Err":"diagnostic"}` per request. Start with `{"mode":"config","config":"...","base":"full OID","candidate":"full OID"}` or `{"mode":"request","request":...}` containing a sealed request. Success supplies `{"bound":true|false}`. With `observe_failure:true` an opening failure also returns original Git observations. After an operation error retrieve existing observations, close stdin and wait for exit.
 
@@ -151,9 +151,9 @@ In judge replies `chrono-request-git-process/v1` can bind observed stdout to the
 <a id="按操作登记工具版本"></a>
 ### Register versions per operation
 
-Keep `version_argv` in v4 tools rows. With no version dependency, omit `expected_version` or use null. Runner probes the bound program and records output, digest and environment identity separately for every execution even when two versions work. Explicit exact versions remain enforced. Version 3 Git registration still requires one.
+Use schema 5 with only `path` under `runner`. Select policy paths by platform with `chrono-git-configs/v1`. Historical selectors can identify data in a fixed baseline. Keep tool `version_argv` and input locations and presence. Remove `expected_version`, declared executable and input digests, and exact judge versions, including nulls. The first controlled launch supplies the digest used for this execution. A new independent run observes its own installation.
 
-For a version-dependent capability, omit the exact version and supply nonempty `version_requirements`. Each unique consumer and feature pair names `facts_git`, the input producer or worktree participation operation in `consumer` and the capability in `feature`. Use three unsigned decimal components without leading zeros for `minimum`, each at most u64 max. Only affected operations compare versions. Recognized output includes a bare version, tool name followed by version, or Git's `git version` form. A v prefix and annotations such as `(Apple Git-154)` are allowed. Prerelease or ambiguous output cannot establish a minimum.
+For a version-dependent capability, omit the exact version and supply nonempty `version_requirements`. Each unique consumer and feature pair names `facts_git`, the input producer or worktree participation operation in `consumer` and the capability in `feature`. Use three unsigned decimal components without leading zeros for `minimum`, each at most u64 max. Only affected operations compare versions. Recognized output includes a bare version, tool name followed by version, Git's `git version` form or a complete GNU Bash version banner with a release build number. A v prefix and annotations such as `(Apple Git-154)` are allowed. Prerelease or ambiguous output cannot establish a minimum.
 
 Send a JSON object such as `{"requirements":[{"consumer":"prepare.local","feature":"read-manifest","minimum":"0.2.0"}],"consumers":["prepare.local"],"stdout":"producer 0.2.1\n"}` to `chrono-harness tool-version-v1` and close stdin. Success prints `{"ok":true}` and exits 0. Registration errors, insufficient versions or uncertainty give a reason on stderr and exit 2. Empty consumers check syntax alone. Callers verify references, probe success and process identity.
 

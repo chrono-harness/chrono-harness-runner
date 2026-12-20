@@ -762,7 +762,7 @@ pub fn retained_judges(
             || record["exit_code"] != process.exit_code
             || process.stdin_sha256 != digest
             || process.cwd != template.candidate.root
-            || binding.sha256.as_deref() != Some(process.sha256.as_str())
+            || !wire::is_digest(&process.sha256)
             || process.argv != argv
             || process.environment != environment
             || !crate::verified_status::wire_header_matches(
@@ -1226,9 +1226,7 @@ pub fn validate_execution(
                             _ => arg.clone(),
                         }))
                         .collect::<Vec<_>>();
-                if process.executable != expected_executable
-                    || process.sha256 != binding.sha256.clone().unwrap_or_default()
-                {
+                if process.executable != expected_executable || !wire::is_digest(&process.sha256) {
                     return Err(format!(
                         "E_SELF_DIAGNOSTIC: record {id} executable receipt differs from binding"
                     ));
@@ -1916,12 +1914,10 @@ pub(crate) fn prepare_request_with_snapshot(
     let judges_path = cfg["registries"]["judges"]
         .as_str()
         .ok_or("missing judges path")?;
-    let bindings: Vec<Binding> =
-        serde_json::from_value(candidate_values[judges_path]["judges"].clone())
-            .map_err(|e| e.to_string())?;
+    let bindings = wire::judge_bindings(judges_path, &candidate_values[judges_path])?;
     let mut env = BTreeMap::new();
     let mut observed = BTreeMap::new();
-    let credentials = if cfg["schema_version"] == 4 {
+    let credentials = if cfg["schema_version"] == 5 {
         crate::prepared::credential_environment(cfg)?
     } else {
         BTreeSet::new()
@@ -2035,7 +2031,7 @@ pub(crate) fn prepare_request_with_snapshot(
         .unwrap_or(".chrono-harness/state/");
     let report_path = format!("{report_directory}run-{}.json", wire::digest(&run)?);
     let mut environment = value!({"inherited":observed,"effective":env});
-    if cfg["schema_version"] == 4 {
+    if cfg["schema_version"] == 5 {
         environment["omitted_credentials"] = value!(credentials);
     }
     let mut req = Request {
@@ -2220,11 +2216,12 @@ pub fn check_prepared(
     crate::prepare_publication(root, &publication_path)?;
     let (status, mut judges) = execute(&req, &bindings, &env, timeout, limit)?;
     validate_execution(&req, &bindings, &status, &judges)?;
-    let judge_pins: Vec<_> = bindings
+    let images: Vec<_> = judges
         .iter()
-        .map(|binding| value!({"id": binding.id, "sha256": binding.sha256}))
+        .filter(|record| record["process"].is_object())
+        .map(|record| value!({"id":record["id"], "sha256":record["process"]["sha256"]}))
         .collect();
-    let judge_sha256 = wire::digest(&judge_pins)?;
+    let judge_sha256 = wire::digest(&images)?;
     let mut unresolved = BTreeMap::<String, String>::new();
     let mut sources = BTreeMap::<String, Vec<String>>::new();
     let mut executables = vec![value!(runner)];
@@ -2255,8 +2252,7 @@ pub fn check_prepared(
                     )],
                 );
             } else {
-                unresolved.insert(version_ref,
-                    format!("judge version was not observed; configured metadata is /judges/{index}/binding/version"));
+                unresolved.insert(version_ref, "judge version was not observed".into());
             }
         } else {
             missing_processes.push(judge["id"].clone());

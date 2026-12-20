@@ -318,9 +318,7 @@ impl InputRequest {
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn declaration(config: &Value) -> Result<Canonical, String> {
-    if config["schema_version"] != 4 {
-        return Err("short check requires config schema_version 4".into());
-    }
+    crate::facts_configs::current(config)?;
     let c: Canonical =
         serde_json::from_value(config["canonical_check"].clone()).map_err(|e| e.to_string())?;
     if c.operation != "validate.delta"
@@ -674,11 +672,6 @@ fn observe_producer(
     tool.version = process_identities(tool.version);
     let outcome = if tool.version.failure.is_some() || tool.version.exit_code != 0 {
         Err("version probe failed".to_string())
-    } else if t["expected_version"]
-        .as_str()
-        .is_some_and(|v| tool.version.stdout.trim() != v)
-    {
-        Err("version mismatch".to_string())
     } else {
         crate::tool_version::check(t, &a.operation, &tool.version.stdout)
     };
@@ -690,9 +683,8 @@ fn observe_producer(
                 String::from_utf8_lossy(&bytes)
             ))?;
         return Err(format!(
-            "input producer {reason}: {} | expected {} | observed {} | exit {} | {} | {}\nOriginal version probe: {}",
+            "input producer {reason}: {} | observed {} | exit {} | {} | {}\nOriginal version probe: {}",
             short_console::brief(&a.tool),
-            short_console::brief(t["expected_version"].as_str().unwrap_or("unavailable")),
             short_console::brief(&tool.version.stdout),
             tool.version.exit_code,
             short_console::brief(

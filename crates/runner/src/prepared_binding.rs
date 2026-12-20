@@ -229,9 +229,6 @@ pub fn validate_binding(
             || tool.version.stderr_sha256 != sha256(&tool.version.stderr_bytes)
             || tool.version.stdout != String::from_utf8_lossy(&tool.version.stdout_bytes)
             || tool.version.stderr != String::from_utf8_lossy(&tool.version.stderr_bytes)
-            || declared["expected_version"]
-                .as_str()
-                .is_some_and(|v| tool.version.stdout.trim() != v)
         {
             return Err("prepared producer executable/version mismatch".into());
         }

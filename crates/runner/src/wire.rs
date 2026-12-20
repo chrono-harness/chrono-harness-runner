@@ -21,6 +21,30 @@ pub fn judge_main(name: &str, version: &str, judge: impl FnOnce(&Request) -> Res
 }
 
 #[cfg(not(verus_keep_ghost))]
+pub(crate) fn judge_bindings(path: &str, registry: &Value) -> Result<Vec<Binding>, String> {
+    if registry["schema_version"] != 2 {
+        return Err(format!(
+            "{path}.schema_version: migrate judge registry to v2"
+        ));
+    }
+    for field in registry.as_object().ok_or("judge registry object")?.keys() {
+        if !matches!(
+            field.as_str(),
+            "schema_version" | "status" | "migration_validator" | "judges"
+        ) {
+            return Err(format!("{path}.{field}: unknown judge registry field"));
+        }
+    }
+    registry["judges"]
+        .as_array()
+        .ok_or_else(|| format!("{path}.judges: expected array"))?
+        .iter()
+        .enumerate()
+        .map(|(i, row)| Binding::deserialize(row).map_err(|e| format!("{path}.judges[{i}]: {e}")))
+        .collect()
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub(crate) fn judge_entry(
     name: &str,
     version: &str,
@@ -508,8 +532,6 @@ impl PreparedRequest {
 pub struct Binding {
     pub id: String,
     pub executable: String,
-    pub version: String,
-    pub sha256: Option<String>,
     pub argv: Vec<String>,
     pub selector: String,
     pub after: Vec<String>,
@@ -517,7 +539,7 @@ pub struct Binding {
 }
 
 #[cfg(not(verus_keep_ghost))]
-/// Installed judges are digest-pinned by the calling transport. Only the final
+/// The transport binds a probe to the execution it precedes. Only the final
 /// entry under the host's binary directory may link to an external image.
 pub(crate) fn judge_executable(
     root: &std::path::Path,
@@ -556,22 +578,12 @@ pub(crate) fn judge_executable(
 
 #[cfg(not(verus_keep_ghost))]
 impl Binding {
-    pub(crate) fn required_digest(&self) -> Result<&str, &'static str> {
-        self.sha256
-            .as_deref()
-            .filter(|value| is_digest(value))
-            .ok_or("E_PROTOCOL: missing executable digest")
-    }
-
-    fn version_output_matches(&self, name: &str, process: &ProcessResult) -> bool {
-        let expected = format!("{name} {}\n", self.version);
+    fn completed_probe(process: &ProcessResult) -> bool {
         crate::verified_status::judge_version_matches(
             process.exit_code,
             process.failure.is_some(),
             process.stdout_complete,
             process.owned_work_joined,
-            &process.stdout_bytes,
-            expected.as_bytes(),
         )
     }
 
@@ -586,23 +598,19 @@ impl Binding {
         let path = std::path::Path::new(&self.executable);
         let image = &process.executable;
         if let Some(version) = &process.judge_version_process {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or("judge executable filename")?;
             crate::observation::process_success(version)?;
             if path.parent() != Some(std::path::Path::new(".chrono-harness/bin"))
                 || image.starts_with(root)
                 || !image.is_absolute()
                 || image.file_name() != path.file_name()
                 || version.executable != *image
-                || self.sha256.as_deref() != Some(version.sha256.as_str())
+                || process.sha256 != version.sha256
                 || version.argv != [image.to_string_lossy().as_ref(), "--version"]
                 || version.environment != process.environment
                 || version.cwd != process.cwd
                 || version.stdin_sha256 != sha256(b"")
                 || version.judge_version_process.is_some()
-                || !self.version_output_matches(name, version)
+                || !Self::completed_probe(version)
             {
                 return Err("installed judge version receipt differs from binding".into());
             }
@@ -623,7 +631,6 @@ pub(crate) fn run_judge(
     args: Vec<String>,
     stdin: &[u8],
 ) -> Result<ProcessResult, TransportFailure> {
-    let hash = binding.required_digest()?;
     let (target, installed) = judge_executable(root, binding)?;
     let mut spec = CommandSpec {
         program: target.to_str().ok_or("non UTF-8 executable")?.into(),
@@ -634,15 +641,11 @@ pub(crate) fn run_judge(
     };
     let version = if installed {
         let args = std::mem::replace(&mut spec.args, vec!["--version".into()]);
-        let receipt = run_process_observed_detailed(root, &spec, &[], hash)?;
+        let receipt = run_process_observed_detailed(root, &spec, &[], None)?;
         spec.args = args;
-        let name = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("judge executable filename")?;
-        if !binding.version_output_matches(name, &receipt) {
+        if !Binding::completed_probe(&receipt) {
             let failure = TransportFailure::from_process_error(
-                "installed judge version mismatch".into(),
+                "installed judge version probe failed".into(),
                 &receipt,
             );
             return Err(failure.with_version_receipt(&receipt));
@@ -651,6 +654,7 @@ pub(crate) fn run_judge(
     } else {
         None
     };
+    let hash = version.as_ref().map(|probe| probe.sha256.as_str());
     let mut process = run_process_observed_detailed(root, &spec, stdin, hash).map_err(|error| {
         let failure = TransportFailure::from(error);
         match &version {
@@ -658,6 +662,9 @@ pub(crate) fn run_judge(
             None => failure,
         }
     })?;
+    if let Err(error) = crate::executable_digest(&target, Some(&process.sha256)) {
+        process.failure = Some(format!("judge executable changed after launch: {error}"));
+    }
     process.judge_version_process = version;
     Ok(process)
 }

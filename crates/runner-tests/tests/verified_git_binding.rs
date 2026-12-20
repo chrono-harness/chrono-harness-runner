@@ -457,12 +457,12 @@ fn selector_binding_requires_an_input_before_checking_the_three_text_fields() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn input_is_optional_only_for_scoped_v4_and_other_link_constraints_remain() {
-    expect_true(policy::valid_link(4, true, false, false));
-    expect_true(policy::valid_link(4, true, true, false));
-    expect_true(policy::valid_link(3, true, true, false));
+    expect_true(policy::valid_link(5, true, false, false));
+    expect_true(policy::valid_link(5, true, true, false));
+    expect_true(!policy::valid_link(3, true, true, false));
     expect_true(!policy::valid_link(3, true, false, false));
-    expect_true(!policy::valid_link(4, false, true, false));
-    expect_true(!policy::valid_link(4, true, false, true));
+    expect_true(!policy::valid_link(5, false, true, false));
+    expect_true(!policy::valid_link(5, true, false, true));
     expect_true(!policy::valid_link(3, true, true, true));
     expect_true(!policy::valid_link(2, true, true, false));
     expect_true(!policy::valid_link(0, true, true, false));
@@ -686,10 +686,10 @@ fn guard_duplicate_precedes_lookup_and_unique_reference_preserves_original_index
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
-fn guard_presence_distinguishes_absent_digest_keys_and_requires_full_present_digest() {
+fn guard_presence_distinguishes_absent_digest_keys_and_rejects_present_digest() {
     broadcast use vstd::string::is_ascii_spec_bytes;
     let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let suffix = " requires explicit absence or a present digest";
+    let suffix = " requires explicit presence without a digest";
     proof {
         reveal_strlit("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
         reveal_strlit("present"); reveal_strlit("present "); reveal_strlit("ABSENT"); reveal_strlit("absent");
@@ -707,7 +707,7 @@ fn guard_presence_distinguishes_absent_digest_keys_and_requires_full_present_dig
     expect_guard_error(policy::admit_git_guard_presence(" λ\0 ", Some("present"), true, None), "Git input ", " λ\0 ", suffix);
     expect_guard_error(policy::admit_git_guard_presence(" λ\0 ", Some("present"), true, Some("")), "Git input ", " λ\0 ", suffix);
     expect_guard_error(policy::admit_git_guard_presence(" λ\0 ", Some("present "), true, Some(digest)), "Git input ", " λ\0 ", suffix);
-    expect_true(policy::admit_git_guard_presence(" λ\0 ", Some("present"), true, Some(digest)).is_ok());
+    expect_true(policy::admit_git_guard_presence(" λ\0 ", Some("present"), false, None).is_ok());
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
@@ -836,14 +836,10 @@ fn a_selected_feature_compares_version_components_numerically() {
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn omitted_and_null_versions_are_scoped_only_and_invalid_values_are_rejected() {
     proof { reveal_strlit(""); reveal_strlit("version"); }
-    expect_true(policy::valid_version(4, true, true, None));
-    expect_true(!policy::valid_version(3, true, true, None));
-    expect_true(policy::valid_version(4, false, true, None));
-    expect_true(!policy::valid_version(3, false, true, None));
-    expect_true(!policy::valid_version(4, true, false, None));
-    expect_true(!policy::valid_version(4, true, false, Some("")));
-    expect_true(policy::valid_version(4, true, false, Some("version")));
-    expect_true(policy::valid_version(3, true, false, Some("version")));
+    expect_true(policy::valid_version(5, false, true, None));
+    expect_true(!policy::valid_version(4, false, true, None));
+    expect_true(!policy::valid_version(5, true, true, None));
+    expect_true(!policy::valid_version(5, true, false, Some("version")));
 }
 
 fn expect_missing_binding_text(result: Result<&str, policy::MissingBindingText>, expected_field: &str)
@@ -883,24 +879,21 @@ fn binding_tool_checks_program_before_all_other_invalid_fields() {
     expect_identity_error(policy::admit_binding_tool(4, Some(""), (false, false, None), None,
         Some((None, None, None))), "missing program");
     expect_identity_error(policy::admit_binding_tool(4, Some("git"), (true, false, None), None,
-        Some((None, None, None))), "facts_git requires an expected version, or null in v4");
+        Some((None, None, None))), "facts_git requires v5 without expected_version");
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
-fn binding_tool_keeps_v3_v4_null_and_nonempty_version_boundaries() {
+fn binding_tool_rejects_old_schemas_and_explicit_versions() {
     proof { reveal_strlit("git"); reveal_strlit(""); reveal_strlit(" \0v "); }
-    let error = "facts_git requires an expected version, or null in v4";
+    let error = "facts_git requires v5 without expected_version";
     expect_identity_error(policy::admit_binding_tool(3, Some("git"), (true, true, None),
         Some("PATH-once"), None), error);
-    expect_true(policy::admit_binding_tool(4, Some("git"), (false, true, None),
+    expect_true(policy::admit_binding_tool(5, Some("git"), (false, true, None),
         Some("PATH-once"), None).is_ok());
-    expect_identity_error(policy::admit_binding_tool(4, Some("git"), (true, false, None),
+    expect_identity_error(policy::admit_binding_tool(5, Some("git"), (true, true, None),
         Some("PATH-once"), None), error);
-    expect_identity_error(policy::admit_binding_tool(4, Some("git"), (true, false, Some("")),
+    expect_identity_error(policy::admit_binding_tool(5, Some("git"), (true, false, Some("1.2.3")),
         Some("PATH-once"), None), error);
-    expect_true(policy::admit_binding_tool(4, Some("git"), (true, true, None), Some("PATH-once"), None).is_ok());
-    expect_true(policy::admit_binding_tool(3, Some("git"), (true, false, Some(" \0v ")),
-        Some("PATH-once"), None).is_ok());
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
@@ -913,19 +906,19 @@ fn binding_tool_requires_exact_resolution_before_examining_optional_input() {
     }
     let error = "facts_git requires a PATH-once tool";
     let input = Some((None, None, None));
-    expect_identity_error(policy::admit_binding_tool(4, Some("git"), (true, true, None), None, input), error);
-    expect_identity_error(policy::admit_binding_tool(4, Some("git"), (true, true, None),
+    expect_identity_error(policy::admit_binding_tool(5, Some("git"), (false, true, None), None, input), error);
+    expect_identity_error(policy::admit_binding_tool(5, Some("git"), (false, true, None),
         Some("path-once"), input), error);
-    expect_identity_error(policy::admit_binding_tool(4, Some("git"), (true, true, None),
+    expect_identity_error(policy::admit_binding_tool(5, Some("git"), (false, true, None),
         Some("PATH-once\0"), input), error);
-    expect_identity_error(policy::admit_binding_tool(4, Some("git"), (true, true, None),
+    expect_identity_error(policy::admit_binding_tool(5, Some("git"), (false, true, None),
         Some("PATH-once"), input), "missing location");
-    expect_identity_error(policy::admit_binding_tool(4, Some("git"), (true, true, None),
+    expect_identity_error(policy::admit_binding_tool(5, Some("git"), (false, true, None),
         Some("PATH-once"), Some((Some(""), None, None))), "missing location");
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
-fn binding_tool_requires_present_digest_input_and_preserves_nonempty_literals() {
+fn binding_tool_requires_unpinned_present_input_and_preserves_nonempty_literals() {
     let digest = "0000000000000000000000000000000000000000000000000000000000000000";
     let uppercase = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let short = "000000000000000000000000000000000000000000000000000000000000000";
@@ -945,19 +938,19 @@ fn binding_tool_requires_present_digest_input_and_preserves_nonempty_literals() 
         assert(!policy::identifiers::digest_format(short.spec_bytes()));
         assert("present"@.len() != "present\0"@.len());
     }
-    let error = "facts_git requires a present digest-bound input when declared";
-    expect_identity_error(policy::admit_binding_tool(4, Some(" \0工具 "), (true, true, None),
+    let error = "facts_git requires a present input without digest when declared";
+    expect_identity_error(policy::admit_binding_tool(5, Some(" \0工具 "), (false, true, None),
         Some("PATH-once"), Some((Some(" \0工具 "), None, Some(digest)))), error);
-    expect_identity_error(policy::admit_binding_tool(4, Some(" \0工具 "), (true, true, None),
+    expect_identity_error(policy::admit_binding_tool(5, Some(" \0工具 "), (false, true, None),
         Some("PATH-once"), Some((Some(" \0工具 "), Some("present\0"), Some(digest)))), error);
-    expect_identity_error(policy::admit_binding_tool(4, Some(" \0工具 "), (true, true, None),
-        Some("PATH-once"), Some((Some(" \0工具 "), Some("present"), None))), error);
-    expect_identity_error(policy::admit_binding_tool(4, Some(" \0工具 "), (true, true, None),
+    expect_identity_error(policy::admit_binding_tool(5, Some(" \0工具 "), (false, true, None),
+        Some("PATH-once"), Some((Some(" \0工具 "), Some("present"), Some(digest)))), error);
+    expect_identity_error(policy::admit_binding_tool(5, Some(" \0工具 "), (false, true, None),
         Some("PATH-once"), Some((Some(" \0工具 "), Some("present"), Some(uppercase)))), error);
-    expect_identity_error(policy::admit_binding_tool(4, Some(" \0工具 "), (true, true, None),
+    expect_identity_error(policy::admit_binding_tool(5, Some(" \0工具 "), (false, true, None),
         Some("PATH-once"), Some((Some(" \0工具 "), Some("present"), Some(short)))), error);
-    expect_true(policy::admit_binding_tool(4, Some(" \0工具 "), (true, true, None),
-        Some("PATH-once"), Some((Some(" \0工具 "), Some("present"), Some(digest)))).is_ok());
+    expect_true(policy::admit_binding_tool(5, Some(" \0工具 "), (false, true, None),
+        Some("PATH-once"), Some((Some(" \0工具 "), Some("present"), None))).is_ok());
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
@@ -1571,25 +1564,25 @@ fn identity_row_walk_keeps_the_second_digest_when_its_path_is_a_duplicate() {
 }
 
 fn expect_target_schema(version: Option<u64>, schema_present: bool, expected: bool)
-    requires expected == (!schema_present && (version == Some(3u64) || version == Some(4u64))),
+    requires expected == (!schema_present && (version == Some(3u64) || version == Some(4u64) || version == Some(5u64))),
 {
     match policy::admit_git_selector_target(version, schema_present) {
         Ok(()) => { expect_true(expected); },
         Err(message) => {
             expect_true(!expected);
             expect_true(policy::matches_expected(message, Some(
-                "Git config selector requires a direct full-v3 policy or v4 policy, never another selector")));
+                "Git config selector requires a direct v5 policy or historical v3/v4 data, never another selector")));
         },
     }
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
-fn git_selector_target_accepts_only_direct_v3_or_v4_without_a_schema_key() {
+fn git_selector_target_accepts_only_direct_v3_v4_or_v5_without_a_schema_key() {
     expect_target_schema(None, false, false);
     expect_target_schema(Some(2), false, false);
     expect_target_schema(Some(3), false, true);
     expect_target_schema(Some(4), false, true);
-    expect_target_schema(Some(5), false, false);
+    expect_target_schema(Some(5), false, true);
     expect_target_schema(Some(u64::MAX), false, false);
     expect_target_schema(Some(3), true, false);
     expect_target_schema(Some(4), true, false);
@@ -1658,13 +1651,13 @@ fn guard_absence_requires_exact_presence_and_does_not_check_a_digest() {
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn guard_present_observation_preserves_the_original_digest_and_boundary_lengths() {
     expect_present_observation("hash", 0, policy::admit_git_guard_observation(
-        "id", Some("present"), Some("hash"), Some(("hash", 0))));
+        "id", Some("present"), None, Some(("hash", 0))));
     expect_present_observation("hash", u64::MAX, policy::admit_git_guard_observation(
-        "id", Some("present"), Some("hash"), Some(("hash", u64::MAX))));
+        "id", Some("present"), None, Some(("hash", u64::MAX))));
     expect_present_observation("", 1, policy::admit_git_guard_observation(
-        "id", Some("present"), Some(""), Some(("", 1))));
+        "id", Some("present"), None, Some(("", 1))));
     expect_present_observation("摘要\0λ", 7, policy::admit_git_guard_observation(
-        "id", Some("present"), Some("摘要\0λ"), Some(("摘要\0λ", 7))));
+        "id", Some("present"), None, Some(("摘要\0λ", 7))));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
@@ -1678,7 +1671,7 @@ fn guard_digest_comparison_keeps_case_unicode_nul_and_empty_text() {
         assert("摘要"@.len() != "摘要λ"@.len());
     }
     expect_observation_mismatch("id", policy::admit_git_guard_observation(
-        "id", Some("present"), None, Some(("hash", 0))));
+        "id", Some("present"), Some("hash"), Some(("hash", 0))));
     expect_observation_mismatch("id", policy::admit_git_guard_observation(
         "id", Some("present"), Some("HASH"), Some(("hash", 0))));
     expect_observation_mismatch("id", policy::admit_git_guard_observation(

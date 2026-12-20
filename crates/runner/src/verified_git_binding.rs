@@ -514,13 +514,13 @@ pub fn validate_identity_registry_paths<'a, R: SelectorRegistryRows<'a>>(
 pub fn admit_git_selector_target(version: Option<u64>, schema_present: bool)
     -> (out: Result<(), &'static str>)
     ensures match out {
-        Ok(()) => !schema_present && (version == Some(3u64) || version == Some(4u64)),
-        Err(message) => (schema_present || (version != Some(3u64) && version != Some(4u64)))
-            && message@ == "Git config selector requires a direct full-v3 policy or v4 policy, never another selector"@,
+        Ok(()) => !schema_present && (version == Some(3u64) || version == Some(4u64) || version == Some(5u64)),
+        Err(message) => (schema_present || (version != Some(3u64) && version != Some(4u64) && version != Some(5u64)))
+            && message@ == "Git config selector requires a direct v5 policy or historical v3/v4 data, never another selector"@,
     },
 {
-    if !schema_present && matches!(version, Some(3 | 4)) { Ok(()) }
-    else { Err("Git config selector requires a direct full-v3 policy or v4 policy, never another selector") }
+    if !schema_present && matches!(version, Some(3 | 4 | 5)) { Ok(()) }
+    else { Err("Git config selector requires a direct v5 policy or historical v3/v4 data, never another selector") }
 }
 
 pub open spec fn required_text_matches(observed: Option<&str>, expected: &str) -> bool {
@@ -599,11 +599,10 @@ pub fn admit_selector_binding(
     }
 }
 
-pub fn valid_link(schema: u64, tool: bool, input: bool, unknown: bool) -> (valid: bool)
-    ensures valid <==> ((schema == 3 || schema == 4) && tool && !unknown
-        && (schema == 4 || input)),
+pub fn valid_link(schema: u64, tool: bool, _input: bool, unknown: bool) -> (valid: bool)
+    ensures valid <==> (schema == 5 && tool && !unknown),
 {
-    (schema == 3 || schema == 4) && tool && !unknown && (schema == 4 || input)
+    schema == 5 && tool && !unknown
 }
 
 /// 有序集合的外部接口只观察完整文本的成员与插入。
@@ -1277,11 +1276,7 @@ pub fn git_guard_location(location: Option<&str>) -> (out: Result<&str, &'static
 }
 
 pub open spec fn git_guard_presence(presence: Option<&str>, digest_present: bool, digest: Option<&str>) -> bool {
-    (required_text_matches(presence, "absent") && !digest_present)
-        || (required_text_matches(presence, "present") && match digest {
-            Some(text) => identifiers::digest_format(text.spec_bytes()),
-            None => false,
-        })
+    !digest_present && digest.is_none() && (required_text_matches(presence, "absent") || required_text_matches(presence, "present"))
 }
 
 pub fn admit_git_guard_presence<'a>(id: &'a str, presence: Option<&str>, digest_present: bool, digest: Option<&str>)
@@ -1289,34 +1284,24 @@ pub fn admit_git_guard_presence<'a>(id: &'a str, presence: Option<&str>, digest_
     ensures out.is_ok() == git_guard_presence(presence, digest_present, digest),
         match out {
             Err(error) => error.id == id && error.prefix@ == "Git input "@
-                && error.suffix@ == " requires explicit absence or a present digest"@,
+                && error.suffix@ == " requires explicit presence without a digest"@,
             Ok(()) => true,
         },
 {
-    if (matches_required(presence, "absent") && !digest_present)
-        || (matches_required(presence, "present") && match digest {
-            Some(text) => identifiers::valid_digest_text(text),
-            None => false,
-        })
+    if !digest_present && digest.is_none() && (matches_required(presence, "absent") || matches_required(presence, "present"))
     { Ok(()) }
     else { Err(GitGuardError { prefix: "Git input ", id,
-        suffix: " requires explicit absence or a present digest" }) }
+        suffix: " requires explicit presence without a digest" }) }
 }
 
-pub open spec fn binding_version(schema: u64, present: bool, null: bool, text: Option<&str>) -> bool {
-    match text {
-        Some(value) => present && value@.len() > 0,
-        None => schema == 4 && (!present || null),
-    }
+pub open spec fn binding_version(schema: u64, present: bool, _null: bool, text: Option<&str>) -> bool {
+    schema == 5 && !present && text.is_none()
 }
 
-pub fn valid_version(schema: u64, present: bool, null: bool, text: Option<&str>) -> (valid: bool)
-    ensures valid == binding_version(schema, present, null, text),
+pub fn valid_version(schema: u64, present: bool, _null: bool, text: Option<&str>) -> (valid: bool)
+    ensures valid == binding_version(schema, present, _null, text),
 {
-    match text {
-        Some(value) => present && !value.is_empty(),
-        None => schema == 4 && (!present || null),
-    }
+    schema == 5 && !present && text.is_none()
 }
 
 pub open spec fn binding_tool_error(
@@ -1325,7 +1310,7 @@ pub open spec fn binding_tool_error(
 ) -> Option<Seq<char>> {
     if !binding_text_present(program) { Some("missing program"@) }
     else if !binding_version(schema, version.0, version.1, version.2) {
-        Some("facts_git requires an expected version, or null in v4"@)
+        Some("facts_git requires v5 without expected_version"@)
     } else if !required_text_matches(resolution, "PATH-once") {
         Some("facts_git requires a PATH-once tool"@)
     } else {
@@ -1333,11 +1318,8 @@ pub open spec fn binding_tool_error(
             None => None,
             Some((location, presence, digest)) => {
                 if !binding_text_present(location) { Some("missing location"@) }
-                else if !required_text_matches(presence, "present") || !(match digest {
-                    Some(text) => identifiers::digest_format(text.spec_bytes()),
-                    None => false,
-                }) {
-                    Some("facts_git requires a present digest-bound input when declared"@)
+                else if !required_text_matches(presence, "present") || digest.is_some() {
+                    Some("facts_git requires a present input without digest when declared"@)
                 } else { None }
             },
         }
@@ -1356,18 +1338,15 @@ pub fn admit_binding_tool(
 {
     if !has_binding_text(program) { return Err("missing program"); }
     if !valid_version(schema, version.0, version.1, version.2) {
-        return Err("facts_git requires an expected version, or null in v4");
+        return Err("facts_git requires v5 without expected_version");
     }
     if !matches_required(resolution, "PATH-once") {
         return Err("facts_git requires a PATH-once tool");
     }
     if let Some((location, presence, digest)) = input {
         if !has_binding_text(location) { return Err("missing location"); }
-        if !matches_required(presence, "present") || !(match digest {
-            Some(text) => identifiers::valid_digest_text(text),
-            None => false,
-        }) {
-            return Err("facts_git requires a present digest-bound input when declared");
+        if !matches_required(presence, "present") || digest.is_some() {
+            return Err("facts_git requires a present input without digest when declared");
         }
     }
     Ok(())
@@ -1476,8 +1455,7 @@ pub open spec fn git_guard_observation_matches(
 ) -> bool {
     match observation {
         None => required_text_matches(presence, "absent"),
-        Some((digest, _)) => required_text_matches(presence, "present")
-            && required_text_matches(expected_digest, digest),
+        Some((_, _)) => required_text_matches(presence, "present") && expected_digest.is_none(),
     }
 }
 
@@ -1495,8 +1473,7 @@ pub fn admit_git_guard_observation<'a, 'id>(
 {
     let valid = match observation {
         None => matches_required(presence, "absent"),
-        Some((digest, _)) => matches_required(presence, "present")
-            && matches_required(expected_digest, digest),
+        Some((_, _)) => matches_required(presence, "present") && expected_digest.is_none(),
     };
     if valid { Ok(observation) }
     else { Err(("Git input ", id, " digest/presence mismatch")) }

@@ -8,11 +8,18 @@ fn full_consumer_adopts_guard_without_rewriting_history_and_rejects_drift_before
     fs::write(&config_file, "[core]\n  abbrev = 12\n").unwrap();
     let old = facts::blob(h.host.root(), &h.host.base, CONFIG).unwrap();
     h.host.edit(CONFIG, |config| {
-        config["facts_git"]["guard"] = json!({"schema":"chrono-git-inputs/v1","inputs":["global-config"]});
-        config["environment"]["inputs"].as_array_mut().unwrap().push(json!({
-            "id":"global-config","location":config_file,"presence":"present","sha256":sha256(&fs::read(&config_file).unwrap())}));
+        config["facts_git"]["guard"] =
+            json!({"schema":"chrono-git-inputs/v1","inputs":["global-config"]});
+        config["environment"]["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+            "id":"global-config","location":config_file,"presence":"present"}));
         config["environment"]["values"]["GIT_CONFIG_GLOBAL"] = json!(config_file);
-        config["input_closure"]["bindings"][0]["inputs"].as_array_mut().unwrap().push(json!("input:global-config"));
+        config["input_closure"]["bindings"][0]["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("input:global-config"));
     });
     h.host.edit(".chrono-harness/FILEMAP.json", |map| {
         map["project_edges"].as_array_mut().unwrap().push(json!({
@@ -35,12 +42,20 @@ fn full_consumer_adopts_guard_without_rewriting_history_and_rejects_drift_before
         old
     );
 
+    let active = facts::Reader::for_config(&root, CONFIG).unwrap();
     fs::write(&config_file, "[core]\n  abbrev = 9\n").unwrap();
     fs::write(&h.trace, "").unwrap();
-    let (exit, report) = run_with_endpoint_inputs(&h);
-    assert_eq!(exit, 2, "{report}");
-    assert!(report.to_string().contains("global-config"), "{report}");
+    let error = active.git(&root, &["status"]).unwrap_err();
+    assert!(error.contains("Git input observation changed"), "{error}");
     assert_eq!(h.trace(), "", "mismatched input launched the selected Git");
+    let (exit, next) = run_with_endpoint_inputs(&h);
+    assert_eq!(exit, 0, "{next}");
+    let new_inputs = &next["git_facts"]["inputs"];
+    assert_ne!(new_inputs, inputs);
+    assert_eq!(
+        new_inputs["files"]["global-config"]["sha256"],
+        sha256(&fs::read(&config_file).unwrap())
+    );
 }
 
 #[test]
