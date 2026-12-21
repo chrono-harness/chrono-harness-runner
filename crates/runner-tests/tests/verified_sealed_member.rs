@@ -14,6 +14,87 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn full_roots_allow_replace_and_clear_only() {
+    let replace = root_capacity(2,true,2,2);
+    let clear = root_capacity(0,false,2,2);
+    let create = root_capacity(1,false,2,2);
+    let over = root_capacity(3,true,2,2);
+    assert(replace is Ok && clear is Ok && create is Err && over is Err);
+    let equal = consumer_capacity(2,2,2);
+    let duplicate = consumer_capacity(2,1,2);
+    let bad = original_bounds(4097,1,256);
+    let good = original_bounds(4096,256,256);
+    assert(equal is Ok && duplicate is Err && bad is Err && good is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn existing_consumer_requires_exact_members() {
+    let old = vec!["a".to_string()];
+    let same = existing_root(Some(&old),&old);
+    let other = vec!["b".to_string()];
+    let changed = existing_root(Some(&old),&other);
+    let absent = existing_root(None,&other);
+    assert(same is Ok && changed is Err && absent is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn replacement_checks_concurrency_before_capacity() {
+    let moved = replace_edges(false,3,2);
+    let over = replace_edges(true,3,2);
+    let same = replace_edges(true,2,2);
+    assert(moved is Err && moved->Err_0@ == "report dependencies changed concurrently; originals preserved"@);
+    assert(over is Err && over->Err_0@ == "report dependency capacity; originals preserved"@);
+    assert(same is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn no_admission_without_added_edges() {
+    let skipped = admit_edges(Vec::new(),"source",|_:&[String]| -> Result<(),String>
+        requires false, { panic!(); });
+    assert(skipped is Ok);
+    let blocked = require_targets(&vec!["absent".to_string()],
+        |_:&String| -> (ok:bool) ensures !ok, { false },
+        |id:&String| -> (e:String) ensures e@ == id@, { id.clone() });
+    assert(blocked is Err && blocked->Err_0@ == "absent"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn exclusive_release_still_checks_locked_original() {
+    let skipped = || -> Result<(),String> requires false, { panic!(); };
+    let lock = || -> (r:Result<Option<u8>,String>) ensures r == Ok::<Option<u8>,String>(Some(2)), { Ok(Some(2)) };
+    let changed = original_lease(true,"id",skipped,lock,
+        || -> (r:Result<String,String>) ensures r is Ok && r->Ok_0@ == "other"@, { Ok("other".to_string()) });
+    let busy = original_lease(true,"id",skipped,
+        || -> (r:Result<Option<u8>,String>) ensures r == Ok::<Option<u8>,String>(None), { Ok(None) },
+        || -> Result<String,String> requires false, { panic!(); });
+    assert(changed is Err && changed->Err_0@ == "required consumer original identity changed"@);
+    assert(busy is Err && busy->Err_0@ == "required consumer original has live producer/readers"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_shared_admission_never_locks() {
+    let closed = original_lease(false,"id",
+        || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "closed"@,
+            { Err("closed".to_string()) },
+        || -> Result<Option<u8>,String> requires false, { panic!(); },
+        || -> Result<String,String> requires false, { panic!(); });
+    assert(closed is Err && closed->Err_0@ == "closed"@);
+    let sealing = consumer_binding("p","id","sealing","p","id");
+    let disposing = consumer_binding("p","id","disposing","p","id");
+    let replaced = consumer_binding("p","other","released","p","id");
+    assert(sealing is Ok && disposing is Err && replaced is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn absent_or_full_root_skips_commit() {
+    let absent = protect_known(None::<u8>,|_:u8| -> Result<(),String> requires false, { panic!(); });
+    let full = extend_root(3u8,Some("id".to_string()),false,4,4,
+        |_:&u8,_:&String| -> (r:Result<(),String>) ensures r is Ok, { Ok(()) },
+        |_:u8,_:String| -> Result<(),String> requires false, { panic!(); });
+    assert(absent is Ok && full is Err && full->Err_0@ == "retention consumer capacity"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn failed_partition_never_starts_validation() {
     let bad = checked_partition(Err::<u8,String>("partition".to_string()),
         |_:&u8| -> Result<(),String> requires false, { panic!(); });
