@@ -83,6 +83,58 @@ fn expect_hint_text(actual: &str, expected: &str)
     if actual.to_string() != expected.to_string() { panic!(); }
 }
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn artifact_counts_keep_first_overflow_and_unknown_allocation() {
+    let full = disposal::ArtifactFootprint { file_entries: u64::MAX, logical_bytes: u64::MAX,
+        allocated_bytes: Some(u64::MAX) };
+    let one = disposal::ArtifactFootprint { file_entries: 1, logical_bytes: 1, allocated_bytes: Some(1) };
+    match disposal::add_child((full, u64::MAX), (one, 1)) {
+        Err(e) => expect_hint_text(e.as_str(), "artifact socket count overflow"),
+        Ok(_) => expect_hint(false),
+    }
+    let left = disposal::ArtifactFootprint { file_entries: u64::MAX - 1, logical_bytes: 9,
+        allocated_bytes: None };
+    let right = disposal::ArtifactFootprint { file_entries: 1, logical_bytes: 3, allocated_bytes: Some(u64::MAX) };
+    match disposal::add_child((left, u64::MAX - 1), (right, 1)) {
+        Ok((count, sockets)) => expect_hint(count.file_entries == u64::MAX
+            && count.logical_bytes == 12 && count.allocated_bytes.is_none() && sockets == u64::MAX),
+        Err(_) => expect_hint(false),
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn special_entries_keep_the_initial_state_before_any_owner_check() {
+    let kind = disposal::classify(false, false, false);
+    let effect = |_s: u8| -> (out: (u8, Result<(), String>))
+        ensures out.0 == 1,
+    { (1, Ok(())) };
+    let read = |_s: u8| -> (out: (u8, Result<String, String>))
+        ensures out.0 == 2,
+    { (2, Ok("expected".to_string())) };
+    let (state, result) = disposal::dispose_checked(0u8, kind, "expected", effect, read, effect, effect);
+    expect_hint(state == 0);
+    match result {
+        Err(e) => expect_hint_text(e.as_str(), "artifact contains a special file; preserve it"),
+        Ok(_) => expect_hint(false),
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn a_nested_round_suppresses_even_a_broken_route() {
+    let destination = || -> (out: Result<u8, String>)
+        ensures out is Err,
+    { Err("broken".to_string()) };
+    let policy = |_s: u8, _p: &u8| -> (out: (u8, Result<Option<u8>, String>))
+        ensures out.0 == 1,
+    { (1, Ok(None)) };
+    let wake = |_s: u8, _p: u8, _v: u8| -> (out: (u8, Result<(), String>))
+        ensures out.0 == 2,
+    { (2, Ok(())) };
+    let (state, result) = signal::request(2, 0u8, destination, policy, wake);
+    expect_hint(state == 0 && !result.accepted && result.error.is_none());
+    expect_hint_text(result.status, "maintenance-internal-no-new-event");
+}
+
 fn hint_send_case<'a>(payload: &'a str, bytes: usize, failure: u8, sent: usize) {
     let open = |mut trace: Vec<(u8, &'a str, bool)>|
         -> (out: (Vec<(u8, &'a str, bool)>, Result<&'a str, String>))
@@ -650,4 +702,94 @@ fn an_unrelated_route_does_not_require_the_enclosing_hosts_to_remain_present() {
     assert_eq!(receipt["socket"], serde_json::json!(path));
     let mut bytes = [0; 64];
     assert_eq!(socket.recv(&mut bytes).unwrap(), b"independent-host".len());
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn changed_identity_or_failed_preflight_preserves_the_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slot");
+    fs::write(&path, "original").unwrap();
+    let expected = disposal::identity(&path).unwrap();
+    let reject =
+        disposal::dispose_entry(
+            dir.path(),
+            "slot",
+            &expected,
+            || Err("owner\0failed".into()),
+        );
+    assert_eq!(reject.unwrap_err(), "owner\0failed");
+    let changed = disposal::dispose_entry(dir.path(), "slot", &expected, || {
+        fs::rename(&path, dir.path().join("held")).unwrap();
+        fs::write(&path, "replacement").unwrap();
+        Ok(())
+    });
+    assert_eq!(
+        changed.unwrap_err(),
+        "artifact identity changed before effect"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"replacement");
+    std::os::unix::fs::symlink(&path, dir.path().join("link")).unwrap();
+    let link = disposal::identity(&dir.path().join("link")).unwrap();
+    disposal::dispose_entry(dir.path(), "link", &link, || Ok(())).unwrap();
+    assert!(path.exists());
+    fs::create_dir(dir.path().join("empty")).unwrap();
+    let empty = disposal::identity(&dir.path().join("empty")).unwrap();
+    disposal::dispose_entry(dir.path(), "empty", &empty, || Ok(())).unwrap();
+    assert!(!dir.path().join("empty").exists());
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn missing_repository_skips_config_and_config_failure_never_falls_back() {
+    let run = |repo, config: Option<Result<Option<()>, String>>, expected: &str| {
+        disposal::check_source(
+            repo,
+            || config.expect("unexpected config read"),
+            || "legacy",
+            || Ok("configured"),
+            |reader| {
+                assert_eq!(reader, expected);
+                Ok(reader == "configured")
+            },
+            || "protected".into(),
+        )
+    };
+    assert_eq!(run(Ok(None), None, ""), Ok(()));
+    assert_eq!(run(Err("stat".into()), None, ""), Err("stat".into()));
+    assert_eq!(
+        run(Ok(Some(())), Some(Err("denied".into())), ""),
+        Err("denied".into())
+    );
+    assert_eq!(run(Ok(Some(())), Some(Ok(None)), "legacy"), Ok(()));
+    assert_eq!(
+        run(Ok(Some(())), Some(Ok(Some(()))), "configured"),
+        Err("protected".into())
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn missing_policy_and_socket_failure_keep_only_the_observed_fields() {
+    let (host, socket) = host();
+    let root = host.path();
+    let policy = root.join(signal::POLICY_PATH);
+    let failed = signal::request_with_context(root, "finished", None);
+    assert_eq!(
+        failed["policy_sha256"],
+        chrono_harness::sha256(&fs::read(&policy).unwrap())
+    );
+    assert_eq!(failed["socket"], serde_json::json!(socket));
+    assert_eq!(failed["status"], "wake-failed");
+    fs::remove_file(policy).unwrap();
+    let missing = signal::request_with_context(root, "finished", None);
+    assert_eq!(missing["status"], "not-adopted");
+    assert_eq!(missing["activation_root"], serde_json::json!(root));
+    for key in ["policy_sha256", "socket", "error"] {
+        assert!(missing.get(key).is_none());
+    }
+    let _round = RoundGuard::enter();
+    let suppressed = signal::request_with_context(root, "finished", Some("{"));
+    assert_eq!(suppressed["status"], "maintenance-internal-no-new-event");
+    assert!(suppressed.get("activation_root").is_none());
 }
