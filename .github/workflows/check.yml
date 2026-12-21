@@ -39,7 +39,7 @@ jobs:
       - uses: chrono-harness/chrono-harness-judge-routes@14014b7ee8f43a8d8b2cecba1c780a74660774d8
         with:
           add-to-path: true
-      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01
         with:
           version: 2026.11.12
           cache: false
