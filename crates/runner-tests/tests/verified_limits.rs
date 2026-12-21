@@ -14,6 +14,68 @@ use vstd::vpanic as panic;
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn recorded_failure_retains_original_io_and_ordered_secondary_errors() {
+    use chrono_harness::process_error::{Failure, NativeIoError, ReceivedError, RecordedError};
+    use std::{error::Error, io};
+    let failure = Failure::wrap(
+        "E_PRIMARY",
+        "primary",
+        NativeIoError::new(io::Error::from_raw_os_error(5)),
+    )
+    .with_related("cleanup", Failure::new("E_FIRST", "first"))
+    .with_related("cleanup", Failure::new("E_SECOND", "second"));
+    let raw = failure
+        .source()
+        .unwrap()
+        .source()
+        .unwrap()
+        .downcast_ref::<io::Error>()
+        .unwrap();
+    assert_eq!(raw.raw_os_error(), Some(5));
+    let record = failure.record();
+    let cause = record.error.source.as_ref().unwrap();
+    assert_eq!(cause.code, "E_NATIVE_IO");
+    assert_eq!(cause.native_code, Some(5));
+    assert_eq!(cause.source.as_ref().unwrap().native_code, Some(5));
+    let related: Vec<_> = record
+        .error
+        .related
+        .iter()
+        .map(|item| (item.role.as_str(), item.error.code.as_str()))
+        .collect();
+    assert_eq!(related, [("cleanup", "E_FIRST"), ("cleanup", "E_SECOND")]);
+    let wire = serde_json::to_vec(&record).unwrap();
+    let received = ReceivedError::from(
+        serde_json::from_slice::<chrono_harness::process_error::ErrorRecord>(&wire).unwrap(),
+    );
+    assert_eq!(received.error_node(), record.error);
+    assert_eq!(received.source().unwrap().to_string(), cause.message);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn io_record_marks_only_unrecognized_payloads() {
+    use chrono_harness::process_error::{Failure, NativeIoError, RecordedError};
+    use std::io;
+    let typed = NativeIoError::new(io::Error::other(Failure::new("E_INNER", "inner"))).error_node();
+    let io = typed.source.unwrap();
+    assert_eq!(io.source.as_ref().unwrap().code, "E_INNER");
+    assert!(!io.context.contains_key("custom_source"));
+    let unknown = NativeIoError::new(io::Error::other("external"))
+        .error_node()
+        .source
+        .unwrap();
+    assert_eq!(unknown.context["custom_source"], "not_recorded");
+    assert!(unknown.source.is_none());
+    let native = NativeIoError::new(io::Error::from_raw_os_error(5))
+        .error_node()
+        .source
+        .unwrap();
+    assert!(!native.context.contains_key("custom_source"));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn insufficient_rights_capacity_never_calls_the_socket() {
     let result = policy::send_packed(false, || panic!("sent a marker without rights"));
     assert_eq!(
@@ -122,6 +184,76 @@ fn descriptor_errors_skip_later_native_calls() {
 }
 
 verus! {
+
+#[cfg(verus_keep_ghost)]
+fn typed_cause_precedes_join_and_message() {
+    use policy::process_failures::*;
+    let chosen = primary(Some(5u8),Some(9u8),|_:u8| -> u8 requires false, { panic!() });
+    let related = subsequent(chosen,7u8,
+        |a:u8,b:u8| -> (v:u8) requires a == 5 && b == 7, ensures v == a, { a });
+    let only = subsequent(None,8u8,|_:u8,_:u8| -> u8 requires false, { panic!() });
+    let empty = join_message(String::new());
+    let named = join_message("timeout".to_string());
+    proof { reveal_strlit("timeout"); }
+    assert(related == 5 && only == 8);
+    assert(empty is None);
+    assert(named is Some && named->Some_0@ == "timeout"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn ordered_evidence_retains_every_occurrence() {
+    use policy::process_failures::*;
+    let all = evidence_order(Some(1u8),Some(2u8),vec![3u8,3u8],vec![4u8]);
+    assert(all@ =~= seq![1u8,2u8,3u8,3u8,4u8]);
+    let subset = evidence_order(None,None,Vec::new(),vec![6u8]);
+    assert(subset@ =~= seq![6u8]);
+    let mut items = Vec::new();
+    push_related(&mut items,"read".to_string(),3u8);
+    push_related(&mut items,"read".to_string(),9u8);
+    let saved = project_related(&items,|_:&String,v:&u8| -> (r:u8) ensures r == *v, { *v });
+    assert(saved.len() == 2 && saved@[0] == 3 && saved@[1] == 9);
+}
+
+#[cfg(verus_keep_ghost)]
+fn io_payload_distinguishes_opaque_and_absent() {
+    use policy::process_failures::*;
+    let wrap = |_:u8,cause:u8| -> (r:u8) ensures r == cause, { cause };
+    let mark = |_:u8| -> (r:u8) ensures r == 4, { 4 };
+    let absent = io_payload(1u8,None::<u8>,|_:u8| -> Option<u8> requires false, { panic!() },wrap,mark);
+    let opaque = io_payload(1u8,Some(3u8),|_:u8| -> (r:Option<u8>) ensures r is None, { None },wrap,mark);
+    let typed = io_payload(1u8,Some(3u8),|v:u8| -> (r:Option<u8>) ensures r == Some(v), { Some(v) },wrap,mark);
+    let signed = native_code(Some(-1));
+    let missing = native_code(None);
+    assert(absent == 1 && opaque == 4 && typed == 3 && signed == Some(-1i64) && missing is None);
+}
+
+#[cfg(verus_keep_ghost)]
+fn signal_and_limit_keep_previous_failure() {
+    use policy::process_failures::*;
+    let previous = terminal_signal(Some("deadline".to_string()),
+        || -> Option<i32> requires false, { panic!() },
+        |_:i32| -> String requires false, { panic!() });
+    assert(previous is Some && previous->Some_0@ == "deadline"@);
+    let join = |_:String| -> (s:String) ensures s@ == "both"@, { "both".to_string() };
+    let both = output_limit(previous,true,join);
+    let original = output_limit(None,true,join);
+    let once = output_limit(original,true,join);
+    assert(both is Some && both->Some_0@ == "both"@);
+    assert(once is Some && once->Some_0@ == "process output limit exceeded"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn only_broken_pipe_is_ignored() {
+    use policy::process_failures::*;
+    let closed = |e:&u8| -> (r:bool) ensures r == (*e == 1), { *e == 1 };
+    let record = |e:u8| -> (r:u8) ensures r == e, { e };
+    let normal = input_failure(Ok(()),closed,record);
+    let stopped = input_failure(Err(1u8),closed,record);
+    let failed = input_failure(Err(2u8),closed,record);
+    let no_source = record_source(None::<u8>,|_:u8| -> u8 requires false, { panic!() });
+    assert(normal is None && stopped is None && failed == Some(2u8) && no_source is None);
+}
+
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn descriptor_transfer_changes_only_the_close_bit_and_preserves_write_failure() {

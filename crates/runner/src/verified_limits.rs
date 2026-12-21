@@ -24,6 +24,9 @@ pub use crate::observed_command::{acquisition_within, admit_observed, forward_fr
 #[cfg(verus_keep_ghost)]
 pub use observed_command::{acquisition_within, admit_observed, forward_frame};
 
+#[path = "process_failures.rs"]
+pub(crate) mod process_failures;
+
 #[cfg(verus_keep_ghost)]
 #[path = "process_child.rs"]
 mod process_child;
