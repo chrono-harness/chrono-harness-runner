@@ -1,9 +1,13 @@
 //! Generic external judge transport. Host policy belongs to the registered judge.
 #![allow(unexpected_cfgs)]
-#[cfg(verus_keep_ghost)]
+// The direct proof starts here. Cargo's status example imports this same
+// admission function from its parent policy module.
+#[cfg(all(verus_keep_ghost, feature = "linked-identifiers"))]
 use super::paths as admission_paths;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_paths as admission_paths;
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+use verified_status::paths as admission_paths;
 #[cfg(not(verus_keep_ghost))]
 pub use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
@@ -124,7 +128,7 @@ pub mod verified_paths;
 pub mod verified_release;
 #[cfg(not(verus_keep_ghost))]
 pub mod verified_shallow_reads;
-#[cfg(not(verus_keep_ghost))]
+#[cfg(not(all(verus_keep_ghost, feature = "linked-identifiers")))]
 pub mod verified_status;
 #[cfg(not(verus_keep_ghost))]
 pub mod verified_verifier {

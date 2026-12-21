@@ -124,7 +124,7 @@
             "--output-json",
             "--compile",
             "--emit=link={operation_state}/verify.runner-status.rlib,dep-info={operation_state}/verify.runner-status.rlib.d",
-            "crates/runner/src/verified_status.rs",
+            "crates/runner/src/lib.rs",
             "-o",
             "{operation_state}/verify.runner-status.rlib",
             "-Zchecksum-hash-algorithm=sha256"

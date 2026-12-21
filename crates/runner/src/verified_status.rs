@@ -71,13 +71,13 @@ pub mod scopes;
 #[path = "verified_export.rs"]
 pub mod snapshot_export;
 
-#[cfg(not(verus_keep_ghost))]
+#[cfg(not(all(verus_keep_ghost, feature = "linked-identifiers")))]
 pub use crate::admit_relative_path;
-#[cfg(verus_keep_ghost)]
+#[cfg(all(verus_keep_ghost, feature = "linked-identifiers"))]
 #[path = "lib.rs"]
 #[rustfmt::skip]
 mod path_admission_owner;
-#[cfg(verus_keep_ghost)]
+#[cfg(all(verus_keep_ghost, feature = "linked-identifiers"))]
 pub use path_admission_owner::admit_relative_path;
 
 verus! {

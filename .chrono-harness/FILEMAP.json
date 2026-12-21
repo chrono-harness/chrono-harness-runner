@@ -3875,7 +3875,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -4007,7 +4007,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -4123,7 +4123,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -4152,7 +4152,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -4350,7 +4350,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -4466,7 +4466,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -4495,7 +4495,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -5538,7 +5538,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -5674,7 +5674,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -5731,7 +5731,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -5776,7 +5776,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
@@ -5847,7 +5847,7 @@
         "role": "program",
         "roots": [
           {
-            "path": "crates/runner/src/verified_status.rs",
+            "path": "crates/runner/src/lib.rs",
             "operation": "verify.runner-status"
           },
           {
