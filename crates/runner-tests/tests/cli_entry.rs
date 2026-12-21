@@ -93,20 +93,20 @@ fn judge_and_pipeline_keep_their_own_suffix() {
 }
 
 fn status_and_decoding_skip_inapplicable_callbacks() {
-    let ok = command_exit(Ok::<(),u8>(()), |_:u8| requires false, { panic!() });
+    let ok = command_exit(Ok::<(),u8>(()), |_:u8| requires false, { panic!(); });
     let fail = command_exit(Err(8u8), |e:u8| requires e == 8, {});
     assert(ok == 0 && fail == 2);
     let good = decoded(Ok(7u8),
         |v:u8| -> (s:u8) ensures s == v, { v },
-        |_:u8| -> u8 requires false, { panic!() });
+        |_:u8| -> u8 requires false, { panic!(); });
     let bad = decoded(Err(9u8),
-        |_:u8| -> u8 requires false, { panic!() },
+        |_:u8| -> u8 requires false, { panic!(); },
         |p:u8| -> (s:u8) requires p == 9, ensures s == 2, { 2 });
     assert(good == 7 && bad == 2);
 }
 
 fn publication_preserves_child_exit_and_maps_write_errors() {
-    let kept = publish(false, || requires false, { panic!() },
+    let kept = publish(false, || requires false, { panic!(); },
         || -> (r:Result<u8,u8>) ensures r == Ok::<u8,u8>(17), { Ok(17) });
     let failed = publish(true, || {},
         || -> (r:Result<u8,u8>) ensures r == Err::<u8,u8>(7), { Err(7) });
