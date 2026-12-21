@@ -14,6 +14,117 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn producer_prefix_and_member_boundary_are_distinct() {
+    use vstd::string::StringSliceAdditionalSpecFns;
+    let scopes = vec!["other".to_string(), "a".to_string()];
+    let base = [97u8];
+    let sibling = [97u8,45u8,98u8];
+    let nested = [97u8,47u8,98u8];
+    proof {
+        reveal_strlit("a");
+        broadcast use vstd::string::is_ascii_spec_bytes;
+        assert(vstd::string::is_ascii("a"));
+        assert("a".spec_bytes().len() == 1);
+        assert("a".spec_bytes()[0] == 97u8);
+        assert("a".spec_bytes() =~= base@);
+        assert(nested@.take(1) =~= base@);
+        assert(sibling@.take(1) =~= base@);
+        assert(prefix(sibling@, vstd::utf8::encode_utf8(scopes@[1]@)));
+        assert(prefix(nested@, vstd::utf8::encode_utf8(scopes@[1]@)));
+    }
+    let wide = producer_scope(&sibling, Some(&scopes));
+    let limit = permitted_limit(&nested, Some(&scopes), 32);
+    let unknown = permitted_limit(&nested, None, 32);
+    let same = member_path(&base,&base);
+    let other = member_path(&base,&sibling);
+    let child = member_path(&base,&nested);
+    assert(exists|j:int| 0 <= j < scopes.len() && prefix(sibling@,vstd::utf8::encode_utf8(#[trigger] scopes@[j]@)));
+    assert(exists|j:int| 0 <= j < scopes.len() && prefix(nested@,vstd::utf8::encode_utf8(#[trigger] scopes@[j]@)));
+    assert(in_scope(sibling@,Some(&scopes)));
+    assert(in_scope(nested@,Some(&scopes)));
+    assert(wide);
+    assert(limit == Some(32u64));
+    assert(unknown is None);
+    assert(same is Err && other is Err && child is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn inventory_limits_are_inclusive_and_creation_is_phase_bound() {
+    let ok = inventory_shape("released",4096,Some(1),1,129,3,3,5,5);
+    let deep = inventory_shape("released",4096,Some(1),1,130,3,3,5,5);
+    let zero = inventory_shape("released",4096,Some(0),1,129,3,3,5,5);
+    let phase = inventory_shape("complete",4096,Some(1),1,129,3,3,5,5);
+    let live = creation_intent("creating","creation-id","creation-id");
+    let stale = creation_intent("publishing","creation-id","creation-id");
+    assert(ok && !deep && !zero && !phase && live is Ok && stale is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn cursor_rejects_wrong_ancestor_before_changed_identity() {
+    let e = fixture(false,4);
+    let base = [97u8];
+    let nested = [97u8,47u8,98u8];
+    assert(nested@.take(1) =~= base@);
+    let outside = cursor_identity("tree",false,"tree-copy","other",Some(&e));
+    let changed = cursor_identity("dir",true,"dir","other",Some(&e));
+    let root = cursor_identity("dir",false,"dir","id",Some(&e));
+    assert(outside is Err && outside->Err_0@ == "disposal cursor outside exact output identity"@);
+    assert(changed is Err && changed->Err_0@ == "overflow cursor original identity differs"@);
+    assert(root is Ok);
+    let fresh = || -> (ok:bool) ensures ok, { true };
+    let file = manifest_path(&base,false,&nested,fresh);
+    let member = manifest_path(&base,true,&nested,fresh);
+    let duplicate = manifest_path(&base,true,&nested,|| -> (ok:bool) ensures !ok, { false });
+    assert(file is Err && member is Ok && duplicate is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn disposing_blocks_reuse_without_an_inode_read() {
+    let r = reuse(Some((&7u8,"disposing","id")),
+        |_:&u8| -> (r:Result<(),String>) ensures r is Ok, { Ok(()) },
+        || -> Result<String,String> requires false, { panic!(); });
+    assert(r is Err && r->Err_0@ == "retained original unavailable, disposing or replaced"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn file_mismatch_skips_identity_and_matching_bytes_still_need_the_original() {
+    let wrong = published_file(Some(PublishedFile {
+        tree:false, phase:"released", digest:Some("abc"), length:Some(3), identity:"id",
+    }),"abc",4,|| -> Result<String,String> requires false, { panic!(); });
+    let changed = published_file(Some(PublishedFile {
+        tree:false, phase:"released", digest:Some("abc"), length:Some(3), identity:"id",
+    }),"abc",3,|| -> (r:Result<String,String>) ensures r is Ok && r->Ok_0@ == "replacement"@,
+        { Ok("replacement".to_string()) });
+    assert(wrong == Ok::<bool,String>(false) && changed == Ok::<bool,String>(false));
+}
+
+#[cfg(verus_keep_ghost)]
+fn unsealed_tree_skips_admission_and_member_reads() {
+    let row = PublishedTree {record:&9u8,tree:true,producer:"host",phase:"released",sealed:false,identity:"id"};
+    let result = published_tree(Some(row),"host",
+        |_:&u8| -> Result<(),String> requires false, { panic!(); },
+        || -> Result<String,String> requires false, { panic!(); },
+        |_:&u8| -> Result<bool,String> requires false, { panic!(); });
+    assert(result == Ok::<bool,String>(false));
+}
+
+#[cfg(verus_keep_ghost)]
+fn post_read_replacement_overrides_a_digest_mismatch() {
+    let e = fixture(false,4);
+    let stable = |_:&Entry| -> (r:Result<(),String>) ensures r is Ok, { Ok(()) };
+    let data = || -> (r:Result<(String,u64),String>)
+        ensures r is Ok && r->Ok_0.0@ == "abcd"@ && r->Ok_0.1 == 4,
+        { Ok(("abcd".to_string(),4)) };
+    let good = published_member(Some(&e),"abcd",4,stable,data,stable);
+    let wrong = published_member(Some(&e),"other",4,stable,data,stable);
+    let replaced = published_member(Some(&e),"other",4,stable,data,
+        |_:&Entry| -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "replaced"@,
+            { Err("replaced".to_string()) });
+    assert(good == Ok::<bool,String>(true) && wrong == Ok::<bool,String>(false));
+    assert(replaced is Err && replaced->Err_0@ == "replaced"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn creation_window_distinguishes_cleanup_from_new_readers() {
     let cleanup = valid_window(Some(Lifetime { created_at: None, deadline: 19 }), "sealing", 19, true, false, false);
     let reader = admit_window(Some(Lifetime { created_at: None, deadline: 19 }), 10);
