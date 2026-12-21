@@ -2,6 +2,8 @@
 #![allow(unexpected_cfgs)]
 #[path = "../../runner/src/retained_artifacts/read_access.rs"]
 mod access;
+#[path = "support/retention_child.rs"]
+mod child;
 use access::*;
 use vstd::{prelude::*, vpanic as panic};
 
@@ -99,6 +101,13 @@ fn report_and_direct_reader_use_different_protection() {
         || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "fd"@, { Err("fd".to_string()) });
     assert(foreign is Ok && skipped is Ok && own is Ok);
     assert(child is Err && child->Err_0@ == "edge"@ && direct is Err && direct->Err_0@ == "fd"@);
+}
+
+fn inherited_descriptors_require_exact_identity() {
+    let ids = vec!["1:17".to_string(),"1:12".to_string()];
+    let expected = child::inherited_capability(&ids,"1:12");
+    let unrelated = child::inherited_capability(&ids,"1:1");
+    assert(expected && !unrelated);
 }
 
 fn existing_capability_is_reused_at_capacity() {

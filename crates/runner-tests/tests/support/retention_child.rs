@@ -1,6 +1,33 @@
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
 use chrono_harness::retained_artifacts::{self, retention::Inventory};
+#[cfg(not(verus_keep_ghost))]
+use chrono_harness::verus;
+#[cfg(not(verus_keep_ghost))]
 use serde_json::json;
+#[cfg(not(verus_keep_ghost))]
 use std::{fs, io::Write, path::Path};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+pub fn inherited_capability(identities:&[String], expected:&str) -> (found:bool)
+    ensures found == (exists|i:int| 0 <= i < identities.len() && (#[trigger] identities@[i])@ == expected@),
+{
+    let mut i = 0;
+    while i < identities.len()
+        invariant i <= identities.len(),
+            forall|j:int| 0 <= j < i ==> (#[trigger] identities@[j])@ != expected@,
+        decreases identities.len()-i,
+    {
+        if identities[i].as_str() == expected { return true; }
+        i += 1;
+    }
+    false
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("count-member") {
         let mut count = fs::OpenOptions::new()
@@ -57,8 +84,14 @@ fn main() {
                 format!("{}:{}", metadata.dev(), metadata.ino())
             })
             .collect();
-        assert!(identities.contains(&expected), "{identities:?}");
-        assert!(!identities.contains(&unrelated), "{identities:?}");
+        assert!(
+            inherited_capability(&identities, &expected),
+            "{identities:?}"
+        );
+        assert!(
+            !inherited_capability(&identities, &unrelated),
+            "{identities:?}"
+        );
         let round = Inventory::adopted(root)
             .unwrap()
             .unwrap()

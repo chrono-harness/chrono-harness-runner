@@ -3086,7 +3086,16 @@
           "kind": "test-execution",
           "to": "test:read-access-tests"
         }
-      ]
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/read_access.rs",
+            "operation": "verify.read-access-tests"
+          }
+        ]
+      }
     },
     {
       "path": "crates/runner-tests/tests/support/retention_frontier.rs",
