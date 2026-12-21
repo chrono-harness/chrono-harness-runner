@@ -1,5 +1,7 @@
 //! Bounded writes through an existing publication capability.
 #![allow(unexpected_cfgs)]
+#[path = "publication_accounting.rs"]
+pub(crate) mod accounting;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]

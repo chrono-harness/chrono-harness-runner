@@ -4705,6 +4705,35 @@
       }
     },
     {
+      "path": "crates/runner/src/retained_artifacts/publication_accounting.rs",
+      "owner": "publication-write",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/retained_artifacts/publication_write.rs",
+            "operation": "verify.publication-write"
+          },
+          {
+            "path": "crates/runner-tests/tests/publication_write.rs",
+            "operation": "verify.publication-write-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/runner/src/retained_artifacts/publication_write.rs",
       "owner": "publication-write",
       "surface": "product",

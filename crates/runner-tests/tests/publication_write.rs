@@ -136,4 +136,128 @@ fn handoff_preserves_accounting_errors() {
     assert(denied is Err && denied->Err_0@ == "remember"@);
     assert(failed is Err && failed->Err_0@ == "account"@);
 }
+
+fn synchronous_first_step_and_global_limit() {
+    use policy::accounting::*;
+    let cap = step_limit(usize::MAX);
+    let small = step_limit(3);
+    assert(cap == usize::MAX && small == 12);
+    let exhausted = |s:u8,_:usize| -> (r:(u8,bool)) ensures r == (s,true), { (s,true) };
+    let step = |s:u8| -> (r:(u8,bool,Option<String>)) ensures r.1 && r.2 is None, { (s,true,None) };
+    let first = scan(0u8,false,0,1,true,exhausted,step);
+    let closed = scan(0u8,false,1,1,true,exhausted,step);
+    let sealed = scan(0u8,true,0,1,true,exhausted,step);
+    let defer = allow_step(false,0,true);
+    let stop = allow_step(true,1,true);
+    assert(first.used == 1 && closed.used == 1 && sealed.used == 0);
+    assert(!defer && !stop);
+}
+
+fn stalled_sealing_cannot_return_a_finished_original() {
+    use policy::accounting::*;
+    let stalled = |s:u8,n:usize| -> (r:(u8,Result<Checkpoint,String>))
+        ensures r.1 is Ok && !r.1->Ok_0.sealed && r.1->Ok_0.used == n && r.1->Ok_0.measured == (8u64,2usize),
+    { (s,Ok(Checkpoint { used:n,sealed:false,measured:(8,2) })) };
+    let incomplete = drive(0u8,8,true,stalled);
+    let partial = drive(0u8,8,false,stalled);
+    assert(incomplete is Err && partial == Ok::<(u64,usize),String>((8u64,2usize)));
+}
+
+fn metadata_capacity_and_expiry_have_distinct_overflow_rules() {
+    use policy::accounting::*;
+    let boundary = check_metadata(16384);
+    let excess = check_metadata(16385);
+    let debit = metadata(Some(7),7);
+    let over = metadata(Some(6),7);
+    let enough = room(Some(14),7);
+    let not_enough = room(Some(13),7);
+    assert(boundary is Ok && excess is Err && debit == Ok::<Option<u64>,String>(Some(0u64)));
+    assert(over is Err && enough && !not_enough);
+    let invalid = deadline_from(u64::MAX,1);
+    let capped = expires(Some(1),|| -> (r:Result<u64,String>)
+        ensures r == Ok::<u64,String>(u64::MAX), { Ok(u64::MAX) });
+    let no_clock = expires(None, || -> Result<u64,String> requires false, { panic!(); });
+    assert(invalid is Err && capped == Ok::<Option<u64>,String>(Some(u64::MAX)));
+    assert(no_clock == Ok::<Option<u64>,String>(None));
+}
+
+fn recovery_preserves_outcome_and_never_releases_the_reservation() {
+    use policy::accounting::*;
+    let mut outcome = 3u8;
+    let mut phase = "publishing".to_string();
+    let mut reserved = 12u64;
+    let mut cursor = 2u8;
+    begin(&mut outcome,&mut phase,None);
+    let reset = new_cursor(None,true,12,12);
+    let over = new_cursor(None,true,13,12);
+    project(&mut phase,&mut reserved,&mut cursor,8,false,reset,
+        || -> (c:u8) ensures c == 0, { 0 });
+    assert(reset && !over && phase@ == "publishing"@ && reserved == 12 && cursor == 0 && outcome == 3);
+    begin(&mut outcome,&mut phase,Some(5));
+    assert(outcome == 5 && phase@ == "sealing"@);
+    let finish = new_cursor(Some(4),true,8,12);
+    project(&mut phase,&mut reserved,&mut cursor,8,true,finish,
+        || -> u8 requires false, { panic!(); });
+    assert(phase@ == "released"@ && reserved == 8 && cursor == 0);
+}
+
+fn digest_and_repair_only_follow_matching_identity() {
+    use policy::accounting::*;
+    let never = || -> Result<(String,u64),String> requires false, { panic!(); };
+    let changed = file_bytes(false,false,never);
+    let tree = file_bytes(true,true,never);
+    assert(changed is Err && tree == Ok::<Option<(String,u64)>,String>(None));
+    let mut digest = None;
+    let mut length = None;
+    assign_file(&mut digest,&mut length,Some(("hash".to_string(),7)));
+    assert(length == Some(7u64) && digest is Some && digest->Some_0@ == "hash"@);
+    let denied = repair_directory(true,
+        || -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(false), { Ok(false) },
+        || -> Result<(),String> requires false, { panic!(); });
+    let partial = resumable("p","p",true,false,"sealing",true);
+    let complete = resumable("p","p",true,false,"sealing",false);
+    assert(denied is Err && partial is Ok && complete is Err);
+}
+
+fn graph_fields_require_the_original_lifetime_and_lease() {
+    use policy::accounting::*;
+    let observed = |n:u64| -> (b:Binding<'static>)
+        ensures b.lifetime == Some((Some(1u64),n)), b.path@ == "a"@, b.identity@ == "i"@,
+            b.lease@ == "l"@, b.lease_id@ == "key"@,
+    { Binding { path:"a",identity:"i",lease:"l",lease_id:"key",lifetime:Some((Some(1),n)) } };
+    let changed = binding(observed(10),observed(11),"sealing");
+    let disposing = binding(observed(10),observed(10),"disposing");
+    let same = binding(observed(10),observed(10),"sealing");
+    let fields = merge(same,5u8,Some(7u8));
+    assert(changed is Err && disposing is Err);
+    assert(fields == Ok::<(u8,Option<u8>),String>((5u8,Some(7u8))));
+}
+
+fn consumer_release_requires_exact_membership_and_complete_accounting() {
+    use policy::accounting::*;
+    let names = vec!["a".to_string(),"b".to_string()];
+    let ambiguous = sole_member(Some(&names),"a");
+    let absent = sole_member(None,"a");
+    let blank = role_name(" ",true);
+    assert(ambiguous is Err && absent is Err && blank is Err);
+    let never = |_:u8,_:&str| -> Result<u8,String> requires false, { panic!(); };
+    let store = |n:u8| -> (r:Result<(),String>) ensures r.is_ok() == (n == 1),
+        { if n == 1 { Ok(()) } else { Err("wrong ledger".to_string()) } };
+    let failed = persist(1u8,Some("c"),false,10,10,never,store);
+    let excess = persist(1u8,Some("c"),true,11,10,never,store);
+    let released = persist(0u8,Some("c"),true,10,10,
+        |n:u8,role:&str| -> (r:Result<u8,String>) requires n == 0 && role@ == "c"@,
+            ensures r == Ok::<u8,String>(1u8), { Ok(1) },store);
+    assert(failed is Ok && excess is Ok && released is Ok);
+}
+
+fn save_failure_precedes_step_failure_and_quota() {
+    use policy::accounting::*;
+    let io = saved(Err("save".to_string()),Some("scan".to_string()),true,11,10);
+    let scan_error = saved(Ok(()),Some("scan".to_string()),true,11,10);
+    let over = saved(Ok(()),None,true,11,10);
+    assert(io is Err && io->Err_0@ == "save"@);
+    assert(scan_error is Err && scan_error->Err_0@ == "scan"@);
+    assert(over is Err && over->Err_0@ == "output byte capacity exceeded; consumer original preserved"@);
+}
 }
