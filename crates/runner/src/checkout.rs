@@ -4,6 +4,8 @@ use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[path = "checkout_reads.rs"]
+pub(crate) mod checkout_reads;
 #[cfg(verus_keep_ghost)]
 #[path = "git_facts_session.rs"]
 pub(crate) mod git_facts_session;

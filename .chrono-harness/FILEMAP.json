@@ -3347,6 +3347,35 @@
       }
     },
     {
+      "path": "crates/runner/src/checkout_reads.rs",
+      "owner": "git-inventory",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:git-inventory-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/git_object_ids.rs",
+            "operation": "verify.git-object-ids"
+          },
+          {
+            "path": "crates/runner/src/checkout.rs",
+            "operation": "verify.git-inventory"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/runner/src/git_objects.rs",
       "owner": "git-inventory",
       "surface": "product",
@@ -3450,6 +3479,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:git-inventory-tests"
         }
       ],
       "verification": {

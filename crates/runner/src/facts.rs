@@ -30,167 +30,24 @@ pub use crate::verified_identifiers::full_oid;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::verified_status::{Tree, TreeEntry as Entry, TreePath};
 #[cfg(not(verus_keep_ghost))]
-use crate::{
-    json, no_symlink_parents, relative_path,
-    wire::{Checkout, Delta, IndexFlag},
-};
+use crate::{checkout::checkout_reads, json, no_symlink_parents, relative_path};
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json as value};
 #[cfg(not(verus_keep_ghost))]
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
-    process::Command,
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
 #[cfg(all(not(verus_keep_ghost), feature = "retention-test"))]
 #[doc(hidden)]
 pub use crate::checkout::changes_with_gitlinks;
 #[cfg(not(verus_keep_ghost))]
+pub use crate::checkout::checkout_reads::{
+    LITERAL_PATHSPEC_CONTROLS, artifact_directories, artifact_exclusions, blob, checkout,
+    commit_parents, delta, git, parents, tree, utf8, verify_oid,
+};
+#[cfg(not(verus_keep_ghost))]
+pub(crate) use crate::checkout::checkout_reads::{file_blob, git_inventory};
+#[cfg(not(verus_keep_ghost))]
 pub use crate::checkout::{changes as checkout_changes, tree as parse_tree};
-/// Inventory uses literal, case-sensitive registered directory prefixes.
-#[cfg(not(verus_keep_ghost))]
-pub const LITERAL_PATHSPEC_CONTROLS: [&str; 4] = [
-    "GIT_LITERAL_PATHSPECS",
-    "GIT_GLOB_PATHSPECS",
-    "GIT_NOGLOB_PATHSPECS",
-    "GIT_ICASE_PATHSPECS",
-];
-/// Do not normalize a declaration into a broader exclusion. Callers retain
-/// schema validation and classify any paths that the inventory returns.
-#[cfg(not(verus_keep_ghost))]
-pub fn artifact_exclusions(artifacts: &[&str]) -> Vec<String> {
-    crate::verified_paths::literal_artifact_directories(artifacts)
-        .into_iter()
-        .map(|path| format!(":(top,exclude,literal){path}"))
-        .collect()
-}
-/// Read explicit host declarations; ownership and schema admission stay with
-/// registration. This never discovers output directories or dependency edges.
-#[cfg(not(verus_keep_ghost))]
-pub fn artifact_directories(config: &Value) -> Result<Vec<&str>, String> {
-    let rows = config["artifacts"].as_array().map(Vec::as_slice);
-    crate::verified_paths::collect_artifact_declarations(rows, |artifact| artifact["path"].as_str())
-        .map_err(|error| error.message().to_owned())
-}
-#[cfg(not(verus_keep_ghost))]
-pub fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    git_inventory(root, args, false)
-}
-#[cfg(not(verus_keep_ghost))]
-pub(crate) fn git_inventory(
-    root: &Path,
-    args: &[&str],
-    literal_inventory: bool,
-) -> Result<Vec<u8>, String> {
-    let mut command = Command::new("git");
-    command
-        .arg("--no-optional-locks")
-        .arg("--no-replace-objects")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE");
-    if literal_inventory {
-        for key in LITERAL_PATHSPEC_CONTROLS {
-            command.env(key, "0");
-        }
-    }
-    let o = command.output().map_err(|e| e.to_string())?;
-    if !o.status.success() {
-        return Err(format!(
-            "E_HISTORY_MISSING: git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&o.stderr)
-        ));
-    }
-    Ok(o.stdout)
-}
-#[cfg(not(verus_keep_ghost))]
-pub fn utf8(b: Vec<u8>) -> Result<String, String> {
-    crate::verified_status::git_output_text(String::from_utf8(b).ok())
-}
-#[cfg(not(verus_keep_ghost))]
-pub fn verify_oid(root: &Path, oid: &str) -> Result<String, String> {
-    Reader::legacy().verify_oid(root, oid)
-}
-#[cfg(not(verus_keep_ghost))]
-pub fn blob(root: &Path, oid: &str, path: &str) -> Result<Vec<u8>, String> {
-    Reader::legacy().blob(root, oid, path)
-}
-/// Read original commit headers, including parents hidden by a shallow boundary.
-#[cfg(not(verus_keep_ghost))]
-pub fn parents(root: &Path, oid: &str) -> Result<Vec<String>, String> {
-    Reader::legacy().parents(root, oid)
-}
-/// Parse physical commit headers, without revision-walk shallow semantics.
-#[cfg(not(verus_keep_ghost))]
-pub fn commit_parents(bytes: &[u8]) -> Result<Vec<String>, String> {
-    crate::verified_identifiers::parse_commit_parents(bytes, |record| {
-        std::str::from_utf8(record).ok()
-    })
-    .map_err(crate::verified_identifiers::CommitParentError::into_message)
-}
-#[cfg(not(verus_keep_ghost))]
-pub fn tree(root: &Path, oid: &str) -> Result<Tree, String> {
-    Reader::legacy().tree(root, oid)
-}
-#[cfg(not(verus_keep_ghost))]
-pub fn delta(a: &Tree, b: &Tree) -> Vec<Delta> {
-    crate::verified_status::delta_for_trees(a, b)
-}
-#[cfg(not(verus_keep_ghost))]
-fn paths(raw: Vec<u8>) -> Result<Vec<String>, String> {
-    let records = crate::verified_status::git_nul_records(&raw);
-    let decoded = records
-        .into_iter()
-        .map(|record| String::from_utf8(record.to_vec()).ok())
-        .collect();
-    crate::verified_status::parse_git_text_rows(decoded)
-}
-#[cfg(not(verus_keep_ghost))]
-pub fn checkout(root: &Path, candidate: &str) -> Result<Checkout, String> {
-    Reader::legacy().checkout(root, candidate)
-}
-/// Return exact fixed blob bytes from a regular checkout file when available.
-/// An unreadable, changed or filtered checkout falls back to the bound Git reader.
-#[cfg(not(verus_keep_ghost))]
-fn checkout_blob(root: &Path, path: &str, entry: &Entry, limit: u64) -> Option<Vec<u8>> {
-    if entry.kind != "blob" || !matches!(entry.mode.as_str(), "100644" | "100755") {
-        return None;
-    }
-    file_blob(root, path, &entry.oid, limit)
-}
-
-#[cfg(not(verus_keep_ghost))]
-pub(crate) fn file_blob(root: &Path, path: &str, oid: &str, limit: u64) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let path = no_symlink_parents(root, path).ok()?;
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let file = options.open(path).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > limit {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(metadata.len().saturating_add(1))
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 != metadata.len() || !crate::facts_binding::matches_blob_oid(oid, &bytes)
-    {
-        return None;
-    }
-    Some(bytes)
-}
 #[cfg(not(verus_keep_ghost))]
 pub fn registry_paths(config: &Value, path: &str) -> Result<Vec<String>, String> {
     let paths = [
@@ -375,34 +232,6 @@ pub fn registry_identity(
 
 #[cfg(not(verus_keep_ghost))]
 impl Reader {
-    pub fn verify_oid(&self, root: &Path, oid: &str) -> Result<String, String> {
-        crate::verified_status::verify_oid(
-            self,
-            oid,
-            |reader, oid| {
-                let observed = reader
-                    .git(
-                        root,
-                        &["rev-parse", "--verify", &format!("{oid}^{{commit}}")],
-                    )
-                    .and_then(utf8)
-                    .map(|text| text.trim().to_owned());
-                (reader, observed)
-            },
-            |reader, oid| {
-                let observed = reader
-                    .git(root, &["rev-parse", &format!("{oid}^{{tree}}")])
-                    .and_then(utf8)
-                    .map(|text| text.trim().to_owned());
-                (reader, observed)
-            },
-            |reader, oid| {
-                reader.record_verified_oid(oid);
-                reader
-            },
-        )
-        .1
-    }
     pub fn blob(&self, root: &Path, oid: &str, path: &str) -> Result<Vec<u8>, String> {
         relative_path(path)?;
         self.blob_with_reuse(root, oid, path)
@@ -425,111 +254,6 @@ impl Reader {
             },
         )
     }
-    pub fn parents(&self, root: &Path, oid: &str) -> Result<Vec<String>, String> {
-        full_oid(oid)?;
-        let bytes = self.git(root, &["cat-file", "commit", oid])?;
-        commit_parents(&bytes)
-    }
-    pub fn tree(&self, root: &Path, oid: &str) -> Result<Tree, String> {
-        self.tree_with_reuse(root, oid)
-    }
-    pub fn tracked_changes(&self, root: &Path, candidate: &str) -> Result<Vec<String>, String> {
-        let tree = self.tree(root, candidate)?;
-        let index = self.git(root, &["ls-files", "--stage", "-z"])?;
-        crate::checkout::changes_with_gitlinks(root, &tree, &index, |args| self.git(root, args))
-    }
-    pub fn index_flags(&self, root: &Path) -> Result<Vec<IndexFlag>, String> {
-        let raw = self.git(root, &["ls-files", "-v", "-z"])?;
-        let records = crate::verified_status::git_nul_records(&raw);
-        let observations: Vec<_> = records
-            .into_iter()
-            .map(|raw| crate::verified_status::GitIndexFlagObservation {
-                raw,
-                text: std::str::from_utf8(raw).ok(),
-            })
-            .collect();
-        crate::verified_status::parse_git_index_flag_rows(&observations)
-    }
-    pub fn checkout(&self, root: &Path, candidate: &str) -> Result<Checkout, String> {
-        crate::verified_status::collect_checkout(
-            self,
-            |reader| {
-                let head = reader
-                    .git(root, &["rev-parse", "HEAD"])
-                    .and_then(utf8)
-                    .map(|text| text.trim().to_owned());
-                (reader, head)
-            },
-            |reader| (reader, reader.tracked_changes(root, candidate)),
-            |reader| {
-                crate::verified_status::collect_checkout_untracked(
-                    reader,
-                    |reader| {
-                        (
-                            reader,
-                            reader
-                                .git(root, &["ls-files", "--others", "--exclude-standard", "-z"])
-                                .and_then(paths),
-                        )
-                    },
-                    |reader| {
-                        (
-                            reader,
-                            reader
-                                .git(
-                                    root,
-                                    &[
-                                        "ls-files",
-                                        "--others",
-                                        "--ignored",
-                                        "--exclude-standard",
-                                        "-z",
-                                    ],
-                                )
-                                .and_then(paths),
-                        )
-                    },
-                )
-            },
-            |reader| (reader, reader.index_flags(root)),
-        )
-        .1
-    }
-    pub fn untracked_excluding(
-        &self,
-        root: &Path,
-        artifacts: &[&str],
-    ) -> Result<Vec<String>, String> {
-        let exclusions = artifact_exclusions(artifacts);
-        let mut args = vec!["ls-files", "--others", "-z", "--", "."];
-        args.extend(exclusions.iter().map(String::as_str));
-        let paths = paths(self.literal_inventory(root, &args)?)?;
-        Ok(crate::verified_status::normalize_checkout_paths(
-            paths,
-            Vec::new(),
-        ))
-    }
-    pub fn checkout_excluding(
-        &self,
-        root: &Path,
-        candidate: &str,
-        artifacts: &[&str],
-    ) -> Result<Checkout, String> {
-        crate::verified_status::collect_checkout(
-            self,
-            |reader| {
-                let head = reader
-                    .git(root, &["rev-parse", "HEAD"])
-                    .and_then(utf8)
-                    .map(|text| text.trim().to_owned());
-                (reader, head)
-            },
-            |reader| (reader, reader.tracked_changes(root, candidate)),
-            |reader| (reader, reader.untracked_excluding(root, artifacts)),
-            |reader| (reader, reader.index_flags(root)),
-        )
-        .1
-    }
     /// Preserve the exact source bytes while enforcing the output owner's reservation before writes.
     pub fn export_limited(
         &self,
@@ -547,24 +271,27 @@ impl Reader {
             max_bytes,
             cfg!(unix),
             &SnapshotExportIo {
-                prefetch: |mut checkout: BTreeMap<String, Vec<u8>>, paths: &Vec<String>| {
+                prefetch: |checkout: BTreeMap<String, Vec<u8>>, paths: &Vec<String>| {
                     let fixed_tree = match self.tree(root, oid) {
                         Ok(tree) => tree,
                         Err(error) => return (checkout, Err(error)),
                     };
-                    let mut remaining = max_bytes;
-                    let mut missing = Vec::new();
-                    for path in paths {
-                        let entry = fixed_tree.get(&TreePath::from_text(path));
-                        if let Some(bytes) =
-                            entry.and_then(|entry| checkout_blob(root, path, entry, remaining))
-                        {
-                            remaining -= bytes.len() as u64;
-                            checkout.insert(path.clone(), bytes);
-                        } else {
-                            missing.push(path.clone());
-                        }
-                    }
+                    let (mut checkout, remaining, missing) = checkout_reads::prefetch(
+                        checkout,
+                        paths,
+                        max_bytes,
+                        |path, budget| {
+                            fixed_tree
+                                .get(&TreePath::from_text(path))
+                                .and_then(|entry| {
+                                    checkout_reads::checkout_blob(root, path, entry, budget)
+                                })
+                        },
+                        |mut cache, path, bytes| {
+                            cache.insert(path, bytes);
+                            cache
+                        },
+                    );
                     let result = self.acquire_snapshot_blobs(
                         root,
                         oid,
@@ -586,9 +313,9 @@ impl Reader {
                     )
                 },
                 read: |mut checkout: BTreeMap<String, Vec<u8>>, path: &String| {
-                    let bytes = checkout
-                        .remove(path)
-                        .map_or_else(|| self.blob(root, oid, path), Ok);
+                    let bytes = checkout_reads::cached_or_git(checkout.remove(path), || {
+                        self.blob(root, oid, path)
+                    });
                     (checkout, bytes)
                 },
                 decode: |reader, bytes| (reader, utf8(bytes)),
