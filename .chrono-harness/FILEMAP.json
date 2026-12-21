@@ -2773,6 +2773,14 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
         }
       ],
       "verification": {
@@ -4688,6 +4696,14 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
         }
       ],
       "verification": {
@@ -4775,6 +4791,14 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
         }
       ],
       "verification": {

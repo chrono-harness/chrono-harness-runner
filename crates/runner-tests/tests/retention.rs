@@ -836,6 +836,37 @@ fn consumer_recovery_requires_one_simultaneously_valid_reference_path() {
 }
 
 #[test]
+fn consumer_refuses_invalid_creation_evidence_without_touching_the_original() {
+    let h = deadline_host();
+    let path = ".chrono-harness/state/fixtures/creation-evidence";
+    fs::write(h.path().join(path), b"preserve").unwrap();
+    let inv = inventory(h.path());
+    let publication = inventory(h.path())
+        .begin("fixture", path, json!({}))
+        .unwrap();
+    let id = publication.id().to_owned();
+    publication.complete_sealed(json!({"exit": 0})).unwrap();
+    let original = ledger(h.path())["outputs"][0].clone();
+    for lifetime in [
+        json!({"deadline": 20}),
+        json!({"created_at": 21, "deadline": 20}),
+        json!({"created_at": 10, "deadline": 19}),
+    ] {
+        let mut output = original.clone();
+        output["lifetime"] = lifetime;
+        output["expires"] = json!(20);
+        retention_state::replace_output(h.path(), &output);
+        assert_eq!(
+            inv.consume(&id).err().unwrap(),
+            "invalid retained output inventory; preserve originals"
+        );
+        assert_eq!(fs::read(h.path().join(path)).unwrap(), b"preserve");
+    }
+    retention_state::replace_output(h.path(), &original);
+    drop(inv.consume(&id).unwrap());
+}
+
+#[test]
 fn explicit_lifetime_adoption_uses_physical_birth_and_never_renews_it() {
     if !isolated_capability_test(
         "explicit_lifetime_adoption_uses_physical_birth_and_never_renews_it",
