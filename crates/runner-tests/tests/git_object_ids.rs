@@ -22,6 +22,48 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn receipt_lookup_and_capture_stop_on_errors() {
+    use checkout::receipt_reuse::*;
+    let wrong = || -> (out:Result<(),u8>) ensures out == Err::<(),u8>(4), { Err(4) };
+    let no_lookup = || -> Option<u8> requires false, { panic!() };
+    let denied = source(true,wrong,no_lookup);
+    assert(denied == Err::<Source<u8>,u8>(4));
+    let never = |_:u8| -> Result<u8,u8> requires false, { panic!() };
+    let failed = || -> (out:Result<u8,u8>) ensures out == Err::<u8,u8>(8), { Err(8) };
+    let no_cache = |_:&u8| -> Result<(),u8> requires false, { panic!() };
+    let result = obtain(Source::<u8>::Capture,never,failed,no_cache);
+    assert(result == Err::<u8,u8>(8));
+    let cached = |r:u8| -> (out:Result<u8,u8>) ensures out == Ok::<u8,u8>(r), { Ok(r) };
+    let no_read = || -> Result<u8,u8> requires false, { panic!() };
+    let no_write = |_:&u8| -> Result<(),u8> requires false, { panic!() };
+    let hit = obtain(Source::Cached(3u8),cached,no_read,no_write);
+    assert(hit == Ok::<u8,u8>(3));
+}
+
+fn stale_receipts_never_escape_post_read_guards() {
+    use checkout::receipt_reuse::*;
+    let ok = || -> (out:Result<(),u8>) ensures out is Ok, { Ok(()) };
+    let bytes = || -> (out:Result<u8,u8>) ensures out == Ok::<u8,u8>(6), { Ok(6) };
+    let drift = || -> (out:Result<(),u8>) ensures out == Err::<(),u8>(7), { Err(7) };
+    let never = || -> Result<(),u8> requires false, { panic!() };
+    let denied = guarded(ok,bytes,drift,never);
+    assert(denied == Err::<u8,u8>(7));
+    let hash = || -> (out:Result<bool,u8>) ensures out == Ok::<bool,u8>(false), { Ok(false) };
+    let no_location = || -> Result<bool,u8> requires false, { panic!() };
+    let changed = executable_unchanged(true,true,hash,no_location);
+    assert(changed == Ok::<bool,u8>(false));
+    let frame = [10u8,0u8,255u8,10u8];
+    let payload = receipt_bytes(frame.as_slice(),1,3);
+    assert(payload is Ok && payload->Ok_0.len() == 2 && payload->Ok_0@[0] == 0 && payload->Ok_0@[1] == 255);
+    let truncated = receipt_bytes(frame.as_slice(),1,5);
+    assert(truncated is Err);
+    let empty = last_process(0);
+    assert(empty is Err);
+    let no_exit = |_:i32| -> String requires false, { panic!() };
+    let error = process_output(Some("interrupted"),7,frame.as_slice(),no_exit);
+    assert(error is Err && error->Err_0@ == "interrupted"@);
+}
+
 fn registry_rechecks_after_admission_and_stops_on_failure() {
     use checkout::registry_reads::*;
     let full = || -> (ok:bool) ensures ok, { true };
