@@ -540,7 +540,18 @@ fn standalone_registry_snapshot_preserves_declared_unit_profile() {
         capture(&config, false).err().unwrap(),
         format!("missing {profile}")
     );
+    config["canonical_check"]["profile"] = json!("../outside");
+    let mut reads = 0;
+    let rejected = chrono_harness::facts::registry_snapshot_with_batches(entry, |paths| {
+        reads += 1;
+        assert_eq!(paths, &[entry.to_owned()]);
+        Ok(vec![(entry.to_owned(), serde_json::to_vec(&config).unwrap())])
+    });
+    assert!(rejected.err().unwrap().contains("invalid relative path"));
+    assert_eq!(reads, 1);
     config["execution_units"] = json!({"units": {}});
+    assert!(capture(&config, false).is_ok());
+    config["canonical_check"]["profile"] = json!(profile);
     assert!(
         !capture(&config, false)
             .unwrap()

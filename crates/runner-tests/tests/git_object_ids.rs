@@ -22,6 +22,43 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn registry_rechecks_after_admission_and_stops_on_failure() {
+    use checkout::registry_reads::*;
+    let full = || -> (ok:bool) ensures ok, { true };
+    let stale = || -> (ok:bool) ensures !ok, { false };
+    let fail = || -> (out:Result<(),u8>) ensures out == Err::<(),u8>(7), { Err(7) };
+    let failed = prepare_registry(true,full,stale,fail);
+    assert(failed == Err::<(),u8>(7));
+    let unavailable = || -> bool requires false, { panic!() };
+    let no_batch = || -> Result<u8,u8> requires false, { panic!() };
+    let no_single = || -> Result<u8,u8> requires false, { panic!() };
+    let result = registry_read(failed,unavailable,no_batch,no_single);
+    assert(result == Err::<u8,u8>(7));
+    let now = || -> (ok:bool) ensures ok, { true };
+    let batch = || -> (out:Result<u8,u8>) ensures out == Ok::<u8,u8>(5), { Ok(5) };
+    let forbidden = || -> Result<u8,u8> requires false, { panic!() };
+    let got = registry_read(Ok::<(),u8>(()),now,batch,forbidden);
+    assert(got == Ok::<u8,u8>(5));
+    let skip = |_:&str| -> Result<(),u8> requires false, { panic!() };
+    let profiles = with_profile(Vec::new(),true,Some("../invalid"),skip);
+    assert(profiles is Ok && profiles->Ok_0.len() == 0);
+}
+
+fn registry_rejects_links_and_skips_unrelated_or_empty_reads() {
+    use checkout::registry_reads::*;
+    let other = || -> bool requires false, { panic!() };
+    let ignored = sibling("a/FILEMAP.json","b/filemap.x.json",Some("a"),Some("b"),other,"blob","100644");
+    assert(ignored is Ok && ignored->Ok_0 is None);
+    let yes = || -> (ok:bool) ensures ok, { true };
+    let link = sibling("root","filemap.x.json",None,None,yes,"blob","120000");
+    assert(link == Err::<Option<&str>,&str>("filemap.x.json"));
+    let never = |_:&[String]| -> Result<Vec<Vec<u8>>,u8> requires false, { panic!() };
+    let empty = read_pending(&[],never);
+    assert(empty is Ok && empty->Ok_0.len() == 0);
+    let missing = filemap_path(None);
+    assert(missing == Err::<&str,&str>("missing registry path filemap"));
+}
+
 fn checkout_reads_skip_unavailable_sources() {
     use checkout::checkout_reads::*;
     let unopened = || -> Option<u8> requires false, { panic!() };
