@@ -45,24 +45,24 @@ fn declared_path_and_process_failures_are_distinct() {
     let path: &[u8] = &[46,47,103,105,116];
     match policy::search_path(name, None) {
         Err(e) => expect_status_text(e.as_str(), "tool resolution requires declared PATH"),
-        Ok(_) => panic!(),
+        Ok(_) => { panic!(); },
     }
     match policy::search_path(name, Some("")) {
-        Ok(s) => expect_status_text(s, ""), Err(_) => panic!(),
+        Ok(s) => expect_status_text(s, ""), Err(_) => { panic!(); },
     }
     match policy::search_path(path, None) {
-        Ok(s) => expect_status_text(s, ""), Err(_) => panic!(),
+        Ok(s) => expect_status_text(s, ""), Err(_) => { panic!(); },
     }
     match policy::search_path(path, Some("bin")) {
-        Ok(s) => expect_status_text(s, "bin"), Err(_) => panic!(),
+        Ok(s) => expect_status_text(s, "bin"), Err(_) => { panic!(); },
     }
     expect_status_true(policy::require_process(Ok(true)).is_ok());
     match policy::require_process(Ok(false)) {
         Err(e) => expect_status_text(e.as_str(), "E_PROCESS_EVIDENCE: unsuccessful or inconsistent retained process"),
-        Ok(_) => panic!(),
+        Ok(_) => { panic!(); },
     }
     match policy::require_process(Err("encoding".to_string())) {
-        Err(e) => expect_status_text(e.as_str(), "encoding"), Ok(_) => panic!(),
+        Err(e) => expect_status_text(e.as_str(), "encoding"), Ok(_) => { panic!(); },
     }
 }
 
@@ -75,7 +75,7 @@ fn sharing_requires_the_complete_retained_observation() {
             expect_status_true(n == 1);
             expect_status_text(p, "ab");
         },
-        None => panic!(),
+        None => { panic!(); },
     }
     expect_status_true(streams::stream_source(encoding, Some(0), Some("d"), Some("ab")).is_none());
     expect_status_true(streams::stream_source(None, Some(1), Some("d"), Some("ab")).is_none());
@@ -106,7 +106,7 @@ fn judge_delivery_keeps_admitted_outputs_and_the_first_error() {
     };
     let unavailable = policy::prepared_decision(Err("transport".to_string()), "run", evaluator);
     expect_status_true(unavailable.0.is_none());
-    match unavailable.1 { Err(e) => expect_status_text(&e, "transport"), Ok(_) => panic!() }
+    match unavailable.1 { Err(e) => expect_status_text(&e, "transport"), Ok(_) => { panic!(); } }
     proof { reveal_strlit("other"); reveal_strlit("run"); }
     let other = "other".to_string();
     assert(other@ == "other"@);
@@ -116,25 +116,25 @@ fn judge_delivery_keeps_admitted_outputs_and_the_first_error() {
     let mismatch: Result<(u8, String, u8, Result<u8, String>), String> = Ok((7, other, 3, Err("input".to_string())));
     let rejected = policy::prepared_decision(mismatch, "run", evaluator);
     expect_status_true(rejected.0.is_none());
-    match rejected.1 { Err(e) => expect_status_text(&e, "E_PROTOCOL: prepared input identity"), Ok(_) => panic!() }
+    match rejected.1 { Err(e) => expect_status_text(&e, "E_PROTOCOL: prepared input identity"), Ok(_) => { panic!(); } }
     let input = policy::prepared_decision(Ok((7, "run".to_string(), 3, Err("input".to_string()))), "run", evaluator);
     expect_status_true(input.0 == Some(3));
-    match input.1 { Err(e) => expect_status_text(&e, "input"), Ok(_) => panic!() }
+    match input.1 { Err(e) => expect_status_text(&e, "input"), Ok(_) => { panic!(); } }
     let failed = policy::prepared_decision(Ok((7, "run".to_string(), 3, Ok(10))), "run", evaluator);
     expect_status_true(failed.0 == Some(3));
-    match failed.1 { Err(e) => expect_status_text(&e, "evaluation"), Ok(_) => panic!() }
+    match failed.1 { Err(e) => expect_status_text(&e, "evaluation"), Ok(_) => { panic!(); } }
     let success = policy::prepared_decision(Ok((7, "run".to_string(), 3, Ok(11))), "run", evaluator);
     expect_status_true(success.0 == Some(3));
-    match success.1 { Ok(value) => expect_status_true(value == 41), Err(_) => panic!() }
+    match success.1 { Ok(value) => expect_status_true(value == 41), Err(_) => { panic!(); } }
     let duplicate = |value: &u8| -> (out: bool) ensures out == (*value == 3), { *value == 3 };
     match policy::admit_decision(Err("decode".to_string()), duplicate) {
-        Err(e) => expect_status_text(&e, "decode"), Ok(_) => panic!(),
+        Err(e) => expect_status_text(&e, "decode"), Ok(_) => { panic!(); },
     }
     match policy::admit_decision(Ok(3), duplicate) {
-        Err(e) => expect_status_text(&e, "E_PROTOCOL: duplicate judge output"), Ok(_) => panic!(),
+        Err(e) => expect_status_text(&e, "E_PROTOCOL: duplicate judge output"), Ok(_) => { panic!(); },
     }
     match policy::admit_decision(Ok(4), duplicate) {
-        Ok(value) => expect_status_true(value == 4), Err(_) => panic!(),
+        Ok(value) => expect_status_true(value == 4), Err(_) => { panic!(); },
     }
 }
 
@@ -182,7 +182,7 @@ fn retained_process_checks_keep_the_observed_result_and_original_digest_error() 
     expect_status_true(matches!(environment, Ok(false)));
     match original {
         Err(message) => expect_status_true(scope_text::equal_text(message.as_str(), "encoding error")),
-        Ok(_) => panic!(),
+        Ok(_) => { panic!(); },
     }
 }
 
@@ -203,14 +203,14 @@ fn cloning_the_actual_report_result_preserves_every_field() {
 fn fixed_source_read_selects_only_the_eligible_path_and_preserves_inputs() {
     let batched = policy::fixed_source_read::select_fixed_source_read(
         true, (7u8, 9u8),
-        |_input: (u8, u8)| -> (u8, u8) requires false, { panic!() },
+        |_input: (u8, u8)| -> (u8, u8) requires false, { panic!(); },
         |input: (u8, u8)| -> (out: (u8, u8)) ensures out == input, { input },
     );
     expect_status_true(batched.0 == 7 && batched.1 == 9);
     let fallback = policy::fixed_source_read::select_fixed_source_read(
         false, (3u8, 5u8),
         |input: (u8, u8)| -> (out: (u8, u8)) ensures out == input, { input },
-        |_input: (u8, u8)| -> (u8, u8) requires false, { panic!() },
+        |_input: (u8, u8)| -> (u8, u8) requires false, { panic!(); },
     );
     expect_status_true(fallback.0 == 3 && fallback.1 == 5);
 }
@@ -521,19 +521,19 @@ fn export_expect_total(state: &ExportFixture, result: &Result<u64, String>,
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn snapshot_bytes_zero_exact_limit_and_overflow_priority() {
-    match export::byte_total(0, 0, 0) { Ok(value) => expect_status_true(value == 0), Err(_) => panic!("zero") }
-    match export::byte_total(3, 4, 7) { Ok(value) => expect_status_true(value == 7), Err(_) => panic!("exact") }
+    match export::byte_total(0, 0, 0) { Ok(value) => expect_status_true(value == 0), Err(_) => { panic!("zero"); } }
+    match export::byte_total(3, 4, 7) { Ok(value) => expect_status_true(value == 7), Err(_) => { panic!("exact"); } }
     match export::byte_total(u64::MAX, 0, u64::MAX) {
-        Ok(value) => expect_status_true(value == u64::MAX), Err(_) => panic!("maximum"),
+        Ok(value) => expect_status_true(value == u64::MAX), Err(_) => { panic!("maximum"); },
     }
     match export::byte_total(3, 4, 6) {
         Err(error) => expect_status_true(scope_text::equal_text(error.as_str(),
             "snapshot output byte capacity exceeded before writing")),
-        Ok(_) => panic!("capacity"),
+        Ok(_) => { panic!("capacity"); },
     }
     match export::byte_total(u64::MAX, 1, 0) {
         Err(error) => expect_status_true(scope_text::equal_text(error.as_str(), "snapshot byte accounting overflow")),
-        Ok(_) => panic!("overflow"),
+        Ok(_) => { panic!("overflow"); },
     }
 }
 
@@ -2057,11 +2057,11 @@ fn oid_reuse_record(cache: OidReuseFixture, oid: &str) -> (out: OidReuseFixture)
 fn oid_reuse_never_query(_cache: OidReuseFixture, _oid: &str)
     -> (OidReuseFixture, bool)
     requires false,
-{ panic!() }
+{ panic!(); }
 
 fn oid_reuse_never_record(_cache: OidReuseFixture, _oid: &str) -> OidReuseFixture
     requires false,
-{ panic!() }
+{ panic!(); }
 
 fn oid_reuse_bound_query_contract(oid: &str, hit: bool) {
     let cache = OidReuseFixture { calls: 0, observed: "prior".to_owned(), hit };
@@ -5716,7 +5716,7 @@ fn expect_checkout_metadata(out: Result<Option<String>, String>, expected: &str)
 {
     match out {
         Ok(Some(value)) => expect_status_text(value.as_str(), expected),
-        _ => panic!(),
+        _ => { panic!(); },
     }
 }
 
@@ -5725,14 +5725,14 @@ fn expect_checkout_observation_error<T>(out: Result<T, String>, expected: &str)
 {
     match out {
         Err(error) => expect_status_text(error.as_str(), expected),
-        Ok(_) => panic!(),
+        Ok(_) => { panic!(); },
     }
 }
 
 fn expect_checkout_parent(out: Result<bool, String>, expected: bool)
     requires out matches Ok(value) && value == expected,
 {
-    match out { Ok(value) => expect_status_true(value == expected), Err(_) => panic!() }
+    match out { Ok(value) => expect_status_true(value == expected), Err(_) => { panic!(); } }
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
@@ -5760,7 +5760,7 @@ fn checkout_metadata_only_collapses_the_observed_missing_error() {
             ensures missing == (error@ == "missing"@),
         { scope_text::equal_text(error.as_str(), "missing") },
     );
-    match absent { Ok(None) => {}, _ => panic!() }
+    match absent { Ok(None) => {}, _ => { panic!(); } }
     let suffix = policy::checkout_metadata_observation(
         Err::<String, String>("missing\0detail".to_owned()),
         |error: &String| -> (missing: bool)
@@ -5846,20 +5846,20 @@ fn checkout_open_identity_requires_full_permissions_and_size() {
 fn expect_checkout_sha1(out: Result<policy::CheckoutHashAlgorithm, String>)
     requires out matches Ok(policy::CheckoutHashAlgorithm::Sha1),
 {
-    match out { Ok(policy::CheckoutHashAlgorithm::Sha1) => {}, _ => panic!() }
+    match out { Ok(policy::CheckoutHashAlgorithm::Sha1) => {}, _ => { panic!(); } }
 }
 
 fn expect_checkout_sha256(out: Result<policy::CheckoutHashAlgorithm, String>)
     requires out matches Ok(policy::CheckoutHashAlgorithm::Sha256),
 {
-    match out { Ok(policy::CheckoutHashAlgorithm::Sha256) => {}, _ => panic!() }
+    match out { Ok(policy::CheckoutHashAlgorithm::Sha256) => {}, _ => { panic!(); } }
 }
 
 fn expect_checkout_algorithm_error(text: &str)
     requires !scope_text::oid(text.spec_bytes()),
 {
     match policy::checkout_hash_algorithm(text) {
-        Ok(_) => panic!(),
+        Ok(_) => { panic!(); },
         Err(message) => expect_status_text(
             message.as_str(), "expected full nonzero lowercase commit OID",
         ),
@@ -5946,7 +5946,7 @@ fn checkout_algorithm_rejects_zero_wrong_lengths_case_and_interior_control_bytes
 fn expect_checkout_hash_count(out: Result<u64, String>, expected: u64)
     requires out matches Ok(value) && value == expected,
 {
-    match out { Ok(value) => expect_status_true(value == expected), Err(_) => panic!() }
+    match out { Ok(value) => expect_status_true(value == expected), Err(_) => { panic!(); } }
 }
 
 fn blob_match_original_input(size: usize, bytes: &[u8])
@@ -6003,7 +6003,7 @@ fn blob_match_empty_long(size: usize, bytes: &[u8]) -> (out: String)
 
 fn blob_match_never(_size: usize, _bytes: &[u8]) -> String
     requires false,
-{ panic!() }
+{ panic!(); }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn blob_match_rejects_every_wrong_length_before_hashing() {
@@ -6107,7 +6107,7 @@ fn checkout_dispatch_error(size: u64, source: u8) -> (out: Result<String, String
 
 fn checkout_dispatch_never(_size: u64, _source: u8) -> Result<String, String>
     requires false,
-{ panic!() }
+{ panic!(); }
 
 fn checkout_dispatch_short_oid() -> (text: &'static str)
     ensures policy::identifiers::oid(text.spec_bytes()), text.spec_bytes().len() == 40,
@@ -6144,7 +6144,7 @@ fn checkout_dispatch_sha1_preserves_complete_source_size_and_digest() {
         checkout_dispatch_success, checkout_dispatch_never);
     match out {
         Ok(text) => expect_status_text(text.as_str(), "digest: é\0full\nend"),
-        _ => panic!(),
+        _ => { panic!(); },
     }
 }
 
@@ -6154,7 +6154,7 @@ fn checkout_dispatch_sha256_preserves_complete_source_size_and_digest() {
         checkout_dispatch_never, checkout_dispatch_success);
     match out {
         Ok(text) => expect_status_text(text.as_str(), "digest: é\0full\nend"),
-        _ => panic!(),
+        _ => { panic!(); },
     }
 }
 
@@ -6202,7 +6202,7 @@ fn expect_checkout_hash_error(out: Result<u64, String>, expected: &str)
 {
     match out {
         Err(message) => expect_status_text(message.as_str(), expected),
-        Ok(_) => panic!(),
+        Ok(_) => { panic!(); },
     }
 }
 
@@ -6211,7 +6211,7 @@ fn expect_checkout_hash_finished(out: Result<(), String>, expected: &str)
 {
     match out {
         Err(message) => expect_status_text(message.as_str(), expected),
-        Ok(()) => panic!(),
+        Ok(()) => { panic!(); },
     }
 }
 
@@ -6304,7 +6304,7 @@ fn expect_checkout_stream_success(out: Result<String, String>, expected: &str)
 {
     match out {
         Ok(value) => expect_status_text(value.as_str(), expected),
-        Err(_) => panic!(),
+        Err(_) => { panic!(); },
     }
 }
 
@@ -6313,7 +6313,7 @@ fn expect_checkout_stream_failure(out: Result<String, String>, expected: &str)
 {
     match out {
         Err(value) => expect_status_text(value.as_str(), expected),
-        Ok(_) => panic!(),
+        Ok(_) => { panic!(); },
     }
 }
 
@@ -6755,7 +6755,7 @@ fn copy_fixture_case(failure: u8)
                 expect_status_text(digest.as_str(), if failure == 0 { "digest: \0ÿ" } else { "empty" });
                 expect_status_true(length == if failure == 0 { 2u64 } else { 0u64 });
             },
-            Err(_) => panic!(),
+            Err(_) => { panic!(); },
         }
     } else {
         expect_checkout_observation_error(out,
@@ -7000,14 +7000,14 @@ fn expect_checkout_parent_path(out: Result<Option<Vec<u8>>, String>, expected: &
 {
     match out {
         Ok(Some(path)) => expect_status_true(scope_text::equal_bytes(path.as_slice(), expected)),
-        _ => panic!(),
+        _ => { panic!(); },
     }
 }
 
 fn expect_checkout_parent_absent(out: Result<Option<Vec<u8>>, String>)
     requires out == Ok::<Option<Vec<u8>>, String>(None),
 {
-    match out { Ok(None) => {}, _ => panic!() }
+    match out { Ok(None) => {}, _ => { panic!(); } }
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
@@ -8395,15 +8395,15 @@ fn registry_pending_handles_empty_input_shared_entry_and_exact_path_text() {
 
 // 独立边界预期：未选中的 IO 替身不可调用，普通执行时调用即失败。
 
-fn entry_match_no_locate() -> Result<Option<u8>, String> requires false, { panic!() }
-fn entry_match_no_metadata(_path: &u8) -> Result<policy::CheckoutEntryMetadata, (bool, u8)> requires false, { panic!() }
-fn entry_match_no_format(_error: u8) -> String requires false, { panic!() }
-fn entry_match_no_link(_path: u8) -> Result<u32, String> requires false, { panic!() }
-fn entry_match_no_link_hash(_target: u32) -> Result<String, String> requires false, { panic!() }
-fn entry_match_no_open(_path: u8) -> Result<u16, String> requires false, { panic!() }
-fn entry_match_no_opened(_file: &u16) -> Result<policy::CheckoutEntryMetadata, String> requires false, { panic!() }
-fn entry_match_no_file_hash(_size: u64, _file: u16) -> Result<String, String> requires false, { panic!() }
-fn entry_match_no_changed() -> String requires false, { panic!() }
+fn entry_match_no_locate() -> Result<Option<u8>, String> requires false, { panic!(); }
+fn entry_match_no_metadata(_path: &u8) -> Result<policy::CheckoutEntryMetadata, (bool, u8)> requires false, { panic!(); }
+fn entry_match_no_format(_error: u8) -> String requires false, { panic!(); }
+fn entry_match_no_link(_path: u8) -> Result<u32, String> requires false, { panic!(); }
+fn entry_match_no_link_hash(_target: u32) -> Result<String, String> requires false, { panic!(); }
+fn entry_match_no_open(_path: u8) -> Result<u16, String> requires false, { panic!(); }
+fn entry_match_no_opened(_file: &u16) -> Result<policy::CheckoutEntryMetadata, String> requires false, { panic!(); }
+fn entry_match_no_file_hash(_size: u64, _file: u16) -> Result<String, String> requires false, { panic!(); }
+fn entry_match_no_changed() -> String requires false, { panic!(); }
 
 fn entry_match_locate_none() -> (out: Result<Option<u8>, String>) ensures out == Ok::<Option<u8>, String>(None),
 { Ok(None) }
@@ -9269,7 +9269,7 @@ fn evidence_header_error_and_empty_sequence_preserve_the_original_state() {
     expect_status_true(state.is_empty());
     match result {
         Err(error) => expect_status_text(error.as_str(), "header 原错误\0\n"),
-        Ok(()) => panic!(),
+        Ok(()) => { panic!(); },
     }
     let empty = Vec::<policy::Evidence>::new();
     let (state, result) = policy::validate_response_evidence(Ok(()), Vec::<u8>::new(), empty.as_slice(),
