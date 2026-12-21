@@ -10,10 +10,14 @@ mod policy;
 #[path = "registration_reports.rs"]
 mod registration_reports;
 #[cfg(not(verus_keep_ghost))]
+use chrono_harness::full as streams;
+#[cfg(not(verus_keep_ghost))]
 use chrono_harness::verified_identifiers as scope_text;
 #[cfg(not(verus_keep_ghost))]
 use chrono_harness::verified_status as policy;
 use core::cmp::Ordering;
+#[cfg(verus_keep_ghost)]
+use policy::full as streams;
 #[cfg(verus_keep_ghost)]
 use policy::identifiers as scope_text;
 use policy::snapshot_export as export;
@@ -34,6 +38,63 @@ use vstd::string::StringSliceAdditionalSpecFns;
 use vstd::vpanic as panic;
 
 verus! {
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn declared_path_and_process_failures_are_distinct() {
+    let name: &[u8] = &[103,105,116];
+    let path: &[u8] = &[46,47,103,105,116];
+    match policy::search_path(name, None) {
+        Err(e) => expect_status_text(e.as_str(), "tool resolution requires declared PATH"),
+        Ok(_) => panic!(),
+    }
+    match policy::search_path(name, Some("")) {
+        Ok(s) => expect_status_text(s, ""), Err(_) => panic!(),
+    }
+    match policy::search_path(path, None) {
+        Ok(s) => expect_status_text(s, ""), Err(_) => panic!(),
+    }
+    match policy::search_path(path, Some("bin")) {
+        Ok(s) => expect_status_text(s, "bin"), Err(_) => panic!(),
+    }
+    expect_status_true(policy::require_process(Ok(true)).is_ok());
+    match policy::require_process(Ok(false)) {
+        Err(e) => expect_status_text(e.as_str(), "E_PROCESS_EVIDENCE: unsuccessful or inconsistent retained process"),
+        Ok(_) => panic!(),
+    }
+    match policy::require_process(Err("encoding".to_string())) {
+        Err(e) => expect_status_text(e.as_str(), "encoding"), Ok(_) => panic!(),
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn sharing_requires_the_complete_retained_observation() {
+    let encoding = Some("chrono-retained-process/v2");
+    match streams::stream_source(encoding, Some(1), Some("d"), Some("ab")) {
+        Some((d, n, p)) => {
+            expect_status_text(d, "d");
+            expect_status_true(n == 1);
+            expect_status_text(p, "ab");
+        },
+        None => panic!(),
+    }
+    expect_status_true(streams::stream_source(encoding, Some(0), Some("d"), Some("ab")).is_none());
+    expect_status_true(streams::stream_source(None, Some(1), Some("d"), Some("ab")).is_none());
+    expect_status_true(streams::stream_source(encoding, Some(1), Some("d"), None).is_none());
+    expect_status_true(streams::stream_source(encoding, Some(1), None, Some("ab")).is_none());
+    expect_status_true(streams::environment_source(false, true, Some("d")).is_none());
+    expect_status_true(streams::environment_source(true, false, Some("d")).is_none());
+    expect_status_true(streams::environment_source(true, true, Some("d")).is_some());
+    expect_status_true(streams::shared_environment(2, Some(true)) == Some(2usize));
+    expect_status_true(streams::shared_environment(2, None).is_none());
+    expect_status_true(streams::shared_environment(2, Some(false)).is_none());
+    expect_status_true(streams::shared_stream(7, 1, "ab", Some(1), Some("ab")) == Some(7usize));
+    expect_status_true(streams::shared_stream(7, 1, "ab", Some(2), Some("ab")).is_none());
+    proof { reveal_strlit("ab"); reveal_strlit("ac"); }
+    expect_status_true(streams::shared_stream(7, 1, "ab", Some(1), Some("ac")).is_none());
+    expect_status_true(streams::retained_response(Some("warn"), encoding).is_some());
+    expect_status_true(streams::retained_response(None, encoding).is_none());
+    expect_status_true(streams::retained_response(Some("warn"), None).is_none());
+}
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn judge_delivery_keeps_admitted_outputs_and_the_first_error() {
@@ -5035,6 +5096,20 @@ fn index_lookup_distinguishes_full_paths_and_owns_a_stable_snapshot() {
     expect_status_true(lookup.len() == 1);
 }
 
+fn expect_duplicate_unchanged<'a>(stages: &mut policy::GitIndexStages<'a>,
+    original: &'a str, copy: &'a str, stage: &'a str)
+    requires btree_map_inv(old(stages)),
+        old(stages)@.contains_key(policy::GitIndexStage { path: original, stage }),
+        copy.spec_bytes() == original.spec_bytes(),
+    ensures btree_map_inv(final(stages)), final(stages)@ == old(stages)@,
+{
+    assert(exists|key: policy::GitIndexStage| (#[trigger] stages@.contains_key(key))
+        && key.path.spec_bytes() == copy.spec_bytes()
+        && key.stage.spec_bytes() == stage.spec_bytes());
+    let out = policy::record_git_index_stage(stages, copy, stage);
+    expect_index_stage_duplicate(out);
+}
+
 // 独立列出五个预期键、数量、完整重复错误及失败后的原集合。
 fn index_stage_insertion_keeps_all_paths_and_stages(a: &str, b: &str)
     requires a@ != b@,
@@ -5072,31 +5147,12 @@ fn index_stage_insertion_keeps_all_paths_and_stages(a: &str, b: &str)
     expect_index_stage_slot(&stages, b, "0");
 
     let ghost before = stages@;
-    let copied_path = copied_a.as_str();
-    proof {
-        assert(copied_path.spec_bytes() == a.spec_bytes());
-        assert(stages@.contains_key(policy::GitIndexStage { path: a, stage: "0" }));
-        assert(exists|key: policy::GitIndexStage| (#[trigger] stages@.contains_key(key))
-            && key.path.spec_bytes() == copied_path.spec_bytes()
-            && key.stage.spec_bytes() == "0".spec_bytes());
-    }
-    let out = policy::record_git_index_stage(&mut stages, copied_path, "0");
-    expect_index_stage_duplicate(out);
+    expect_duplicate_unchanged(&mut stages, a, copied_a.as_str(), "0");
     assert(stages@ == before);
     expect_status_true(stages.len() == 5);
-    let copied_path = copied_b.as_str();
-    proof {
-        assert(copied_path.spec_bytes() == b.spec_bytes());
-        assert(stages@.contains_key(policy::GitIndexStage { path: b, stage: "0" }));
-        assert(exists|key: policy::GitIndexStage| (#[trigger] stages@.contains_key(key))
-            && key.path.spec_bytes() == copied_path.spec_bytes()
-            && key.stage.spec_bytes() == "0".spec_bytes());
-    }
-    let out = policy::record_git_index_stage(&mut stages, copied_path, "0");
-    expect_index_stage_duplicate(out);
+    expect_duplicate_unchanged(&mut stages, b, copied_b.as_str(), "0");
     assert(stages@ == before);
-    let out = policy::record_git_index_stage(&mut stages, a, "3");
-    expect_index_stage_duplicate(out);
+    expect_duplicate_unchanged(&mut stages, a, a, "3");
     assert(stages@ == before);
     expect_index_stage_slot(&stages, a, "0");
     expect_index_stage_slot(&stages, a, "1");

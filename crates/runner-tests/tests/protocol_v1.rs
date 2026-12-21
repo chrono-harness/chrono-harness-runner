@@ -4726,6 +4726,29 @@ fn scoped_git_environment_replays_only_equal_observed_values() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn git_reuse_chooses_the_first_eligible_row_and_preserves_mismatches() {
+    use chrono_harness::full::RequestGitSources;
+    let row = value!({"encoding":"chrono-retained-process/v2", "stdout_length":1,
+        "stdout_sha256":"d", "stdout_zlib_hex":"ab", "environment_digest":"e",
+        "environment":{"PATH":"/usr/bin"}});
+    let mut empty = row.clone();
+    empty["stdout_length"] = value!(0);
+    let facts = value!({"processes":[empty,row,row]});
+    let sources = RequestGitSources::new(&facts, true);
+    let mut exact = row.clone();
+    sources.share(&mut exact);
+    assert_eq!(exact["stdout_from_request"], 1);
+    assert_eq!(exact["environment_from_request"], 0);
+    let mut mismatch = row.clone();
+    mismatch["stdout_length"] = value!(2);
+    mismatch.as_object_mut().unwrap().remove("environment");
+    let original = mismatch.clone();
+    sources.share(&mut mismatch);
+    assert_eq!(mismatch, original);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn scoped_git_stdout_uses_exact_request_bytes_and_preserves_each_execution() {
     use chrono_harness::full::{
         RequestGitSources, compact_process, expand_process, resolve_git_process,
