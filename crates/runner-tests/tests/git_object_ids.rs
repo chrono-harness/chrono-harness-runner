@@ -10,14 +10,7 @@ mod cli_child;
 #[path = "../../runner/src/facts_binding.rs"]
 mod facts_binding;
 #[cfg(verus_keep_ghost)]
-#[path = "../../runner/src/git_facts_session.rs"]
-mod git_facts_session;
-#[cfg(verus_keep_ghost)]
-#[path = "../../proofs/identifiers/src/lib.rs"]
-mod identifiers;
-#[cfg(verus_keep_ghost)]
-#[path = "../../runner/src/initial.rs"]
-mod initial;
+use checkout::{git_facts_session, identifiers, initial};
 #[cfg(verus_keep_ghost)]
 #[path = "protocol_v1.rs"]
 mod protocol;
@@ -30,6 +23,61 @@ use vstd::{prelude::*, vpanic as panic};
 #[cfg(verus_keep_ghost)]
 verus! {
 fn require_observed(value: bool) requires value, { if !value { panic!(); } }
+
+fn checkout_rejects_stale_or_undeclared_children_without_reading() {
+    let never = || -> Result<bool,u8> requires false, { panic!() };
+    let absent = checkout::declared_link(false, never);
+    assert(absent == Ok::<bool,u8>(false));
+    let fail = || -> (out: Result<bool,u8>) ensures out == Err::<bool,u8>(5), { Err(5) };
+    let error = checkout::declared_link(true, fail);
+    assert(error == Err::<bool,u8>(5));
+    let skip = || -> Result<bool,u8> requires false, { panic!() };
+    let dirty = checkout::child_clean(1, skip);
+    assert(dirty == Ok::<bool,u8>(false));
+    let missing = checkout::child_metadata(true, Err((true, 1u8)));
+    assert(missing matches Ok(checkout::Child::CheckEmpty));
+    let regular = checkout::child_metadata::<u8>(false, Ok((true,false)));
+    assert(regular matches Ok(checkout::Child::Reject));
+    let bad = checkout::child_metadata(false, Err((false, 4u8)));
+    assert(bad == Err::<checkout::Child,u8>(4));
+}
+
+fn initial_limits_and_report_integrity(recorded: &String) {
+    let upper = initial::profile_limits("p", "p", true, 1, 67108864);
+    let over = initial::profile_limits("p", "p", true, 1, 67108865);
+    let none = initial::profile_limits("p", "p", true, 0, 1);
+    assert(upper && !over && !none);
+    let skip = || -> Result<String,u8> requires false, { panic!() };
+    let invalid = initial::initial_identity(false, recorded, skip);
+    assert(invalid == Ok::<bool,u8>(false));
+    let read = || -> (out: Result<Vec<u8>,String>)
+        ensures out is Ok && out->Ok_0.len() == 1 && out->Ok_0@[0] == 9, { Ok(vec![9u8]) };
+    let write = || -> Result<(),String> requires false, { panic!() };
+    let expected = [8u8];
+    let conflict = initial::publish_once(true, expected.as_slice(), read, write);
+    assert(conflict.is_err());
+}
+
+fn checked_snapshot_stops_at_first_error() {
+    use git_facts_session::*;
+    let head = || -> (out: Result<(),u8>) ensures out == Err::<(),u8>(7), { Err(7) };
+    let config = || -> Result<(),u8> requires false, { panic!() };
+    let registry = || -> Result<u8,u8> requires false, { panic!() };
+    let result = snapshot_read(true, head, config, registry);
+    assert(result == Err::<u8,u8>(7));
+    let base = endpoint_commit(None, "head", true);
+    assert(base.is_err());
+    let history = session_allowed(false, Access::Commit);
+    let configured = session_allowed(false, Access::Configured);
+    assert(history && !configured);
+    let denied = retain_modes(true, false);
+    assert(denied.is_err());
+    let missing = output_sources::<u8,u8>(None, None);
+    assert(missing == Err::<(u8,u8),&str>("E_PROTOCOL: no registered CI output binding"));
+    let shallow = fetch_args("oid", true);
+    let full = fetch_args("oid", false);
+    assert(shallow.len() == 6 && full.len() == 4);
+}
 
 fn session_reads_exact_payload_and_checks_current_checkout() {
     use git_facts_session::{complete_frame, require_checkout_config, require_checkout_head};
@@ -182,6 +230,31 @@ fn checkout_requires_declared_gitlink_and_clean_fixed_child() {
         [path]
     );
     assert_eq!(observe(declared, other, child_oid), [path]);
+    let changed = format!("100644 {module_oid} 0\t.gitmodules\x00160000 {other} 0\t{path}\0");
+    assert_eq!(
+        changes_with_gitlinks(&root, &tree, changed.as_bytes(), |_| panic!(
+            "index mismatch must skip Git"
+        ))
+        .unwrap(),
+        [path]
+    );
+    let index = format!("100644 {module_oid} 0\t.gitmodules\x00160000 {child_oid} 0\t{path}\0");
+    let duplicate = changes_with_gitlinks(&root, &tree, index.as_bytes(), |args| {
+        assert_eq!(
+            args,
+            [
+                "config",
+                "--no-includes",
+                "--null",
+                "--blob",
+                module_oid,
+                "--list"
+            ]
+        );
+        Ok(declared.as_str().unwrap().repeat(2).into_bytes())
+    })
+    .unwrap_err();
+    assert!(duplicate.contains("duplicate .gitmodules path declaration"));
     fs::create_dir(child.join(".git")).unwrap();
     fs::write(
         child.join("payload"),
@@ -201,7 +274,11 @@ fn reachable_difference_counts_one_fixed_git_range() {
     for width in [40, 64] {
         let include = "a".repeat(width);
         let exclude = "b".repeat(width);
-        for (output, count) in [(b"0\n".as_slice(), 0), (b"1723\n", 1723)] {
+        for (output, count) in [
+            (b"0\n".as_slice(), 0),
+            (b"1723\n", 1723),
+            (b"18446744073709551615\n", u64::MAX),
+        ] {
             let result = reachable_difference_count(&include, &exclude, |args| {
                 assert_eq!(args, ["rev-list", "--count", &include, "--not", &exclude]);
                 Ok(output.to_vec())
@@ -214,6 +291,8 @@ fn reachable_difference_counts_one_fixed_git_range() {
             b"+1\n",
             b"1\n2\n",
             b"-1\n",
+            b"1\r\n",
+            b"\n",
             b"18446744073709551616\n",
         ] {
             assert!(

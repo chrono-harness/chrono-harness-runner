@@ -9,7 +9,147 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
-pub(super) fn check_initial_profile(actual: &[u8], committed: &[u8]) -> (out: Result<(), &'static str>)
+/// Preserve the order of missing or failed prerequisites for the blocked record.
+pub(crate) fn blocked_by<'a,F>(ids: &'a [String], passed: F) -> (blocked: Vec<&'a String>)
+    where F: Fn(&String) -> bool,
+    requires forall|i: int| 0 <= i < ids.len() ==> passed.requires((&(#[trigger] ids@[i]),)),
+    ensures blocked.len() <= ids.len(),
+        forall|i: int| 0 <= i < ids.len() ==>
+            passed.ensures((&(#[trigger] ids@[i]),), true)
+                || (passed.ensures((&ids@[i],), false) && blocked@.contains(&ids@[i])),
+        forall|j: int| 0 <= j < blocked.len() ==>
+            ids@.contains(*#[trigger] blocked@[j]) && passed.ensures((blocked@[j],), false),
+{
+    let mut blocked = Vec::new();
+    let mut i = 0;
+    while i < ids.len()
+        invariant i <= ids.len(), blocked.len() <= i,
+            forall|j: int| 0 <= j < ids.len() ==> passed.requires((&(#[trigger] ids@[j]),)),
+            forall|j: int| 0 <= j < i ==> passed.ensures((&(#[trigger] ids@[j]),), true)
+                || (passed.ensures((&ids@[j],), false) && blocked@.contains(&ids@[j])),
+            forall|j: int| 0 <= j < blocked.len() ==>
+                ids@.contains(*#[trigger] blocked@[j]) && passed.ensures((blocked@[j],), false),
+        decreases ids.len() - i,
+    {
+        if !passed(&ids[i]) {
+            assert(ids@.contains(ids@[i as int]));
+            let ghost before = blocked@;
+            blocked.push(&ids[i]);
+            proof {
+                assert(blocked@[before.len() as int] == &ids@[i as int]);
+                assert(blocked@.contains(&ids@[i as int]));
+                assert forall|j: int| 0 <= j < i && before.contains(&(#[trigger] ids@[j]))
+                    implies blocked@.contains(&ids@[j]) by {
+                    let p = choose|p: int| 0 <= p < before.len() && before[p] == &ids@[j];
+                    assert(blocked@[p] == &ids@[j]);
+                }
+            }
+        }
+        i += 1;
+    }
+    blocked
+}
+
+pub(crate) fn report_directory<E,F>(canonical: bool, load: F) -> (out: Result<String,E>)
+    where F: FnOnce() -> Result<Option<String>,E>,
+    requires canonical ==> load.requires(()),
+    ensures match out {
+        Err(error) => canonical && load.ensures((), Err(error)),
+        Ok(dir) => (canonical && load.ensures((), Ok(Some(dir))))
+            || (dir@ == ".chrono-harness/state/"@ && (!canonical || load.ensures((), Ok(None)))),
+    },
+{
+    if canonical {
+        if let Some(dir) = load()? { return Ok(dir); }
+    }
+    Ok(".chrono-harness/state/".to_string())
+}
+
+pub(crate) fn publish_once<R,W>(exists: bool, expected: &[u8], read: R, write: W)
+    -> (out: Result<(),String>)
+    where R: FnOnce() -> Result<Vec<u8>,String>, W: FnOnce() -> Result<(),String>,
+    requires exists ==> read.requires(()), !exists ==> write.requires(()),
+    ensures if !exists { write.ensures((), out) } else {
+        (out is Err && read.ensures((), Err(out->Err_0)))
+            || exists|bytes: Vec<u8>| #[trigger] read.ensures((), Ok(bytes)) &&
+                (if bytes@ == expected@ { out is Ok }
+                    else { out is Err && out->Err_0@ == "initial report identity collision"@ })
+    },
+{
+    if !exists { return write(); }
+    let bytes = read()?;
+    if identifiers::equal_bytes(bytes.as_slice(), expected) { Ok(()) }
+    else { Err("initial report identity collision".to_string()) }
+}
+
+pub(crate) fn profile_limits(schema: &str, expected: &str, local: bool, timeout: u64, bound: usize)
+    -> (ok: bool)
+    ensures ok == (schema@ == expected@ && local && timeout > 0 && 1 <= bound <= 67108864),
+{
+    identifiers::equal_text(schema, expected) && local && timeout != 0 && bound != 0
+        && bound <= 64 * 1024 * 1024
+}
+
+pub(crate) fn initial_identity<E,F>(valid: bool, recorded: &String, compute: F)
+    -> (result: Result<bool,E>)
+    where F: FnOnce() -> Result<String,E>,
+    requires valid ==> compute.requires(()),
+    ensures if !valid { result == Ok::<bool,E>(false) } else {
+        match result {
+            Err(e) => compute.ensures((), Err(e)),
+            Ok(ok) => exists|s: String| #[trigger] compute.ensures((), Ok(s)) && ok == (s@ == recorded@),
+        }
+    },
+{
+    Ok(valid && *recorded == compute()?)
+}
+
+pub(crate) fn binding_allowed(id: &str, judge: &str, selector: &str, modes: &[String], args: &[String])
+    -> (ok: bool)
+    ensures ok == (id@ == judge@ && selector@ == "every-initial"@ && modes.len() == 1
+        && modes@[0]@ == "inventory"@
+        && forall|i: int| 0 <= i < args.len() ==> #[trigger] args@[i]@ != "{base}"@),
+{
+    if !identifiers::equal_text(id, judge) || !str::eq(selector, "every-initial")
+        || modes.len() != 1 || !str::eq(modes[0].as_str(), "inventory") {
+        return false;
+    }
+    let mut i = 0;
+    while i < args.len()
+        invariant i <= args.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] args@[j]@ != "{base}"@,
+        decreases args.len() - i,
+    {
+        if str::eq(args[i].as_str(), "{base}") { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub(crate) fn candidate_arg(arg: &String, oid: &String) -> (out: String)
+    ensures out@ == (if arg@ == "{candidate}"@ { oid@ } else { arg@ }),
+{
+    if str::eq(arg.as_str(), "{candidate}") { oid.clone() } else { arg.clone() }
+}
+
+pub(crate) fn initial_response<T,E,F>(failed: Option<E>, decode: F) -> (out: Result<T,E>)
+    where F: FnOnce() -> Result<T,E>,
+    requires failed is None ==> decode.requires(()),
+    ensures match failed {
+        Some(e) => out == Err::<T,E>(e),
+        None => decode.ensures((), out),
+    },
+{
+    match failed { Some(e) => Err(e), None => decode() }
+}
+
+pub(crate) fn failure_state(executed: bool) -> (label: &'static str)
+    ensures label@ == (if executed { "executed"@ } else { "error"@ }),
+{
+    if executed { "executed" } else { "error" }
+}
+
+pub(crate) fn check_initial_profile(actual: &[u8], committed: &[u8]) -> (out: Result<(), &'static str>)
     ensures out == if actual@ == committed@ { Ok::<(), &str>(()) }
         else { Err::<(), &str>("initial profile differs from candidate") },
 {
@@ -17,7 +157,7 @@ pub(super) fn check_initial_profile(actual: &[u8], committed: &[u8]) -> (out: Re
     else { Err("initial profile differs from candidate") }
 }
 
-pub(super) fn require_parentless(parents: usize) -> (out: Result<(), &'static str>)
+pub(crate) fn require_parentless(parents: usize) -> (out: Result<(), &'static str>)
     ensures out == if parents == 0 { Ok::<(), &str>(()) }
         else { Err::<(), &str>("initial inventory requires parentless commit") },
 {
@@ -25,7 +165,7 @@ pub(super) fn require_parentless(parents: usize) -> (out: Result<(), &'static st
 }
 
 /// The runner's existing WireStatus contract maps pass/warn to 0, fail to 1 and error to 2.
-pub(super) fn inventory_status(exit: i32) -> (label: &'static str)
+pub(crate) fn inventory_status(exit: i32) -> (label: &'static str)
     ensures label == if exit == 0 { "complete" } else if exit == 1 { "failed" } else { "error" },
 {
     match exit { 0 => "complete", 1 => "failed", _ => "error" }
@@ -61,13 +201,16 @@ pub struct Profile {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Profile {
+    // verus-boundary d032a5f0a1854b94ba182b16baf604de92cd7118102b5c9774c2c08cebf72b74 Supply profile values to profile_limits, path validation and schedule_mode.
     pub fn validate(&self) -> Result<(), String> {
         crate::relative_path(&self.host_config)?;
-        if self.schema != PROFILE
-            || !self.host_config.starts_with(".chrono-harness/")
-            || self.timeout_seconds == 0
-            || !(1..=64 * 1024 * 1024).contains(&self.stdout_limit_bytes)
-        {
+        if !profile_limits(
+            &self.schema,
+            PROFILE,
+            self.host_config.starts_with(".chrono-harness/"),
+            self.timeout_seconds,
+            self.stdout_limit_bytes,
+        ) {
             return Err("invalid initial profile/config/limits".into());
         }
         for binding in &self.judges {
@@ -98,6 +241,7 @@ pub struct Request {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Request {
+    // verus-boundary 14298e86cdf8441b8b717d011e5462fecad927752779e024ddc40a88ee40bde1 Serialize the request projection and digest it without request_id.
     fn identity(&self) -> Result<String, String> {
         let mut v = serde_json::to_value(self).map_err(|e| e.to_string())?;
         v.as_object_mut()
@@ -105,23 +249,29 @@ impl Request {
             .remove("request_id");
         wire::digest(&v)
     }
+    // verus-boundary eda4279401fb6283d22a0225cc5769d9e9b508992ca55900d4c1fd5c102f6f11 Store the computed request digest.
     pub fn seal(&mut self) -> Result<(), String> {
         self.request_id = self.identity()?;
         Ok(())
     }
+    // verus-boundary 4c07b0a6667bf62debe559fd889e23441f4324f6328450ddc9f0570cc9289c45 Pass header validity and the serialized digest callback to initial_identity.
     pub fn validate(&self) -> Result<(), String> {
-        if !crate::verified_identifiers::valid_request_header(
-            self.protocol.as_str(),
-            self.mode.as_str(),
-            self.judge_id.as_str(),
-            PROTOCOL,
-            "inventory",
-        ) || self.request_id != self.identity()?
-        {
+        if !initial_identity(
+            crate::verified_identifiers::valid_request_header(
+                self.protocol.as_str(),
+                self.mode.as_str(),
+                self.judge_id.as_str(),
+                PROTOCOL,
+                "inventory",
+            ),
+            &self.request_id,
+            || self.identity(),
+        )? {
             return Err("E_PROTOCOL: initial request identity/mode".into());
         }
         Ok(())
     }
+    // verus-boundary db17e08d3505e031d89fbbe0486970f158fae237dad8a894c9d922b494cb9df3 Copy the request identifiers into the native response envelope.
     pub fn response(&self, status: Status) -> Response {
         Response {
             protocol: PROTOCOL.into(),
@@ -136,6 +286,7 @@ impl Request {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8b403864e62fbd78ebd9d3a8ce47789f4f9a601a528c0bf2057002fed7b8c56c Bind the process transport to binding_allowed, candidate_arg and initial_response.
 pub fn invoke(
     req: &Request,
     b: &Binding,
@@ -144,23 +295,13 @@ pub fn invoke(
     limit: usize,
 ) -> Result<(Response, ProcessResult), TransportFailure> {
     req.validate()?;
-    if b.id != req.judge_id
-        || b.selector != "every-initial"
-        || b.modes != ["inventory"]
-        || b.argv.iter().any(|a| a == "{base}")
-    {
+    if !binding_allowed(&b.id, &req.judge_id, &b.selector, &b.modes, &b.argv) {
         return Err("E_PROTOCOL: initial binding identity/base placeholder".into());
     }
     let args = b
         .argv
         .iter()
-        .map(|arg| {
-            if arg == "{candidate}" {
-                req.candidate.commit.clone()
-            } else {
-                arg.clone()
-            }
-        })
+        .map(|arg| candidate_arg(arg, &req.candidate.commit))
         .collect();
     let p = wire::run_judge(
         &req.candidate.root,
@@ -171,24 +312,23 @@ pub fn invoke(
         args,
         &wire::canonical(req)?,
     )?;
-    if let Some(message) = p.failure.clone() {
-        return Err(TransportFailure::with_process(message, p));
-    }
-    let response = decode::<Response>(&p.stdout_bytes)
-        .map_err(|message| format!("E_PROTOCOL: {message}"))
-        .and_then(|r| {
-            wire::validate_response_at(
-                &req.candidate.root,
-                PROTOCOL,
-                &req.request_id,
-                &req.judge_id,
-                &r,
-                p.exit_code,
-                None,
-                req,
-            )?;
-            Ok(r)
-        });
+    let response = initial_response(p.failure.clone(), || {
+        decode::<Response>(&p.stdout_bytes)
+            .map_err(|message| format!("E_PROTOCOL: {message}"))
+            .and_then(|r| {
+                wire::validate_response_at(
+                    &req.candidate.root,
+                    PROTOCOL,
+                    &req.request_id,
+                    &req.judge_id,
+                    &r,
+                    p.exit_code,
+                    None,
+                    req,
+                )?;
+                Ok(r)
+            })
+    });
     match response {
         Ok(r) => Ok((r, p)),
         Err(message) => Err(TransportFailure::with_process(message, p)),
@@ -196,6 +336,7 @@ pub fn invoke(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 12eb9e0be24c16464783496edbf7a055fbd632b2a35a4e7518defe3588d49411 Supply Git state, environment and scheduled process observations to blocked_by, report_directory and publish_once.
 pub fn check(
     root: &Path,
     profile_path: &str,
@@ -287,12 +428,9 @@ pub fn check(
     let mut records = vec![];
     let mut status = Status::Pass;
     for binding in full::schedule_mode(&profile.judges, "every-initial", "inventory")? {
-        let blocked: Vec<_> = binding
-            .after
-            .iter()
-            .filter(|id| responses.get(*id).is_none_or(|r| r.status >= Status::Fail))
-            .cloned()
-            .collect();
+        let blocked = blocked_by(&binding.after, |id| {
+            responses.get(id).is_some_and(|r| r.status < Status::Fail)
+        });
         if !blocked.is_empty() {
             records.push(value!({"id":binding.id,"binding":binding,"state":"blocked","blocked_by":blocked,"exit_code":null}));
             status = Status::Error;
@@ -321,21 +459,21 @@ pub fn check(
             }
             Err(failure) => {
                 status = Status::Error;
-                records.push(value!({"id":binding.id,"binding":binding,"state":if failure.process.is_some(){"executed"}else{"error"},
+                records.push(value!({"id":binding.id,"binding":binding,"state":failure_state(failure.process.is_some()),
                     "request_id":request.request_id,"transport_failure":failure.message,"process":failure.process}));
             }
         }
     }
-    let directory = if cfg["canonical_check"].get("profile").is_some() {
-        let req: crate::prepared::InputRequest =
-            serde_json::from_value(request.observations["entry"]["preparation"]["request"].clone())
-                .map_err(|e| e.to_string())?;
-        req.native_artifacts
-            .map(|a| a.directory)
-            .unwrap_or_else(|| ".chrono-harness/state/".into())
-    } else {
-        ".chrono-harness/state/".into()
-    };
+    let directory = report_directory(
+        cfg["canonical_check"].get("profile").is_some(),
+        || -> Result<_, String> {
+            let req: crate::prepared::InputRequest = serde_json::from_value(
+                request.observations["entry"]["preparation"]["request"].clone(),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(req.native_artifacts.map(|a| a.directory))
+        },
+    )?;
     let state = no_symlink_parents(root, directory.trim_end_matches('/'))?;
     fs::create_dir_all(&state).map_err(|e| e.to_string())?;
     let mut report = value!({"schema":"chrono-initial-report/v1","git_facts":reader.observation(),"scope":"initial-inventory",
@@ -347,20 +485,21 @@ pub fn check(
     report["retained_report"] = value!(retained);
     let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())? + "\n";
     let unique = no_symlink_parents(root, &retained)?;
-    if unique.exists() {
-        if fs::read(&unique).map_err(|e| e.to_string())? != text.as_bytes() {
-            return Err("initial report identity collision".into());
-        }
-    } else {
-        use std::io::Write;
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&unique)
-            .map_err(|e| e.to_string())?
-            .write_all(text.as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
+    publish_once(
+        unique.exists(),
+        text.as_bytes(),
+        || fs::read(&unique).map_err(|e| e.to_string()),
+        || {
+            use std::io::Write;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&unique)
+                .map_err(|e| e.to_string())?
+                .write_all(text.as_bytes())
+                .map_err(|e| e.to_string())
+        },
+    )?;
     fs::write(
         no_symlink_parents(root, &format!("{directory}initial-report.json"))?,
         &text,
