@@ -14,6 +14,53 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn duplicate_and_bad_window_stop_header_checks() {
+    let forbidden = || -> bool requires false, { panic!(); };
+    let duplicate = check_header(false,forbidden,forbidden,forbidden);
+    let invalid = check_header(true,|| -> (ok:bool) ensures !ok, { false },forbidden,forbidden);
+    let yes = || -> (ok:bool) ensures ok, { true };
+    let good = check_header(true,yes,yes,yes);
+    assert(duplicate is Err && invalid is Err && good is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn migration_and_creation_use_the_bound_policy() {
+    let old = require_window(true,true,|| -> (ok:bool) ensures !ok, { false });
+    let current = require_window(true,true,|| -> (ok:bool) ensures ok, { true });
+    let present = require_window(true,false,|| -> bool requires false, { panic!(); });
+    assert(!old && current && !present);
+    let skip = check_creation("released",None,|| -> String requires false, { panic!(); });
+    let stale = check_creation("creating",Some("other"),
+        || -> (s:String) ensures s@ == "creation-id"@, { "creation-id".to_string() });
+    assert(skip is Ok && stale is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn frontier_and_retiring_outputs_keep_unloaded_edges() {
+    let ids = vec!["outside".to_string()];
+    let skip = |_:&String| -> bool requires false, { panic!(); };
+    let retained = check_references(References::Output {retained:true,retiring:false},&ids,skip);
+    let retiring = check_references(References::Output {retained:false,retiring:true},&ids,skip);
+    let mutable = check_references(References::Output {retained:false,retiring:false},&ids,
+        |_:&String| -> (ok:bool) ensures !ok, { false });
+    assert(retained is Ok && retiring is Ok);
+    assert(mutable is Err && mutable->Err_0@ == "missing retained output dependency"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn root_capacity_never_waives_identity() {
+    let ids = vec!["inside".to_string()];
+    let full = check_references(References::Consumer {limit:1},&ids,
+        |_:&String| -> (ok:bool) ensures ok, { true });
+    let over = check_references(References::Consumer {limit:0},&ids,
+        |_:&String| -> bool requires false, { panic!(); });
+    let missing = check_references(References::Consumer {limit:1},&ids,
+        |_:&String| -> (ok:bool) ensures !ok, { false });
+    assert(full is Ok && over is Err);
+    assert(missing is Err && missing->Err_0@ == "missing current consumer output reference"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn producer_prefix_and_member_boundary_are_distinct() {
     use vstd::string::StringSliceAdditionalSpecFns;
     let scopes = vec!["other".to_string(), "a".to_string()];

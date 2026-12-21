@@ -2516,6 +2516,44 @@ fn full_execution_units_preserve_path_boundaries() {
 }
 
 #[test]
+fn original_input_checks_paths_and_regular_files_before_copying() {
+    use chrono_harness::{file_identity, no_symlink_parents};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let link = root.join("link");
+    std::os::unix::fs::symlink("missing", &link).unwrap();
+    assert_eq!(
+        no_symlink_parents(root, "link/../item").unwrap_err(),
+        "invalid relative path: \"link/../item\""
+    );
+    assert_eq!(
+        no_symlink_parents(root, "link/item").unwrap_err(),
+        format!("symlink path is not allowed: {}", link.display())
+    );
+    let path = no_symlink_parents(root, "missing/item").unwrap();
+    assert_eq!(path, root.join("missing/item"));
+    assert!(
+        file_identity(&path)
+            .unwrap_err()
+            .starts_with(&format!("{}: ", path.display()))
+    );
+    assert_eq!(
+        file_identity(root).unwrap_err(),
+        format!("not a regular input file: {}", root.display())
+    );
+    fs::create_dir(root.join("missing")).unwrap();
+    fs::write(&path, b"abc").unwrap();
+    assert_eq!(
+        file_identity(&path).unwrap(),
+        (
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+            3
+        )
+    );
+}
+
+#[test]
 fn publication_preflight_rejects_symlink_and_parent_type_conflicts() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join(".chrono-harness/state")).unwrap();

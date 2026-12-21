@@ -21,6 +21,47 @@ use vstd::vpanic as panic;
 
 verus! {
 
+#[cfg(verus_keep_ghost)]
+fn reject_before_open_or_before_read() {
+    let irregular = || -> (n:u8) ensures n == 1u8, { 1u8 };
+    let no_read = |_:u8| -> Result<u8,u8> requires false, { panic!(); };
+    let changed = |_:&u8| -> (r:Result<bool,u8>) ensures r == Ok::<bool,u8>(false), { Ok(false) };
+    let directory = policy::regular_input(Ok(false),
+        || -> Result<u8,u8> requires false, { panic!(); }, changed, no_read, irregular);
+    let replaced = policy::regular_input(Ok(true),
+        || -> (r:Result<u8,u8>) ensures r == Ok::<u8,u8>(7), { Ok(7) }, changed, no_read, irregular);
+    assert(directory == Err::<u8,u8>(1) && replaced == Err::<u8,u8>(1));
+}
+
+#[cfg(verus_keep_ghost)]
+fn file_errors_and_observed_handle_are_preserved() {
+    let open = || -> (r:Result<u8,u8>) ensures r == Ok::<u8,u8>(7), { Ok(7) };
+    let file = |_:&u8| -> (r:Result<bool,u8>) ensures r == Ok::<bool,u8>(true), { Ok(true) };
+    let read = |h:u8| -> (r:Result<u8,u8>) ensures r == Ok::<u8,u8>(h), { Ok(h) };
+    let fail = || 0u8;
+    let missing = policy::regular_input(Err(3u8),open,file,read,fail);
+    let denied = policy::regular_input(Ok(true),
+        || -> (r:Result<u8,u8>) ensures r == Err::<u8,u8>(4), { Err(4) },file,read,fail);
+    let stat = policy::regular_input(Ok(true),open,
+        |_:&u8| -> (r:Result<bool,u8>) ensures r == Err::<bool,u8>(5), { Err(5) },read,fail);
+    let copied = policy::regular_input(Ok(true),open,file,read,fail);
+    assert(missing == Err::<u8,u8>(3) && denied == Err::<u8,u8>(4));
+    assert(stat == Err::<u8,u8>(5) && copied == Ok::<u8,u8>(7));
+}
+
+#[cfg(verus_keep_ghost)]
+fn invalid_relative_stops_before_walk() {
+    proof {
+        reveal_strlit("");
+        broadcast use vstd::string::is_ascii_spec_bytes;
+        assert(vstd::string::is_ascii(""));
+        assert("".spec_bytes().len() == 0);
+    }
+    let result = policy::checked_relative("",|_:&str| -> (e:u8) ensures e == 9u8, { 9u8 },
+        || -> Result<u8,u8> requires false, { panic!(); });
+    assert(result == Err::<u8,u8>(9));
+}
+
 fn expect_path_true(actual: bool)
     requires actual,
 {
