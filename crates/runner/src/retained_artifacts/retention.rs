@@ -914,82 +914,88 @@ impl Inventory {
     }
     fn load_bound(&self, gate: &Gate, policy_digest: &str) -> Result<Ledger, String> {
         let l = self.partition_load(gate, policy_digest)?;
-        let mut ids = BTreeSet::new();
-        for o in &l.outputs {
+        use manifest::seal_policy::{
+            References, check_creation, check_header, check_references, check_rows,
+            cursor_identity, inventory_shape, manifest_path, require_window, valid_window,
+        };
+        let ids = check_rows(&l.outputs, BTreeSet::new(), |mut ids, o| {
             crate::relative_path(&o.path)?;
             crate::relative_path(&o.lease)?;
-            if !ids.insert(o.id.clone())
-                || !manifest::seal_policy::valid_window(
-                    o.lifetime.clone(),
-                    &o.phase,
-                    o.expires,
-                    self.policy.max_lifetime_seconds.is_some()
-                        && o.lifetime.is_none()
-                        && policy_digest == sha256(&self.policy_bytes),
-                    o.batch_directory,
-                    o.tree,
-                )
-                || !manifest::seal_policy::inventory_shape(
-                    &o.phase,
-                    o.path.len(),
-                    o.byte_limit,
-                    self.policy.max_output_bytes,
-                    o.stack.len(),
-                    o.references.len(),
-                    self.policy.max_related_outputs,
-                    o.manifest.entries.len(),
-                    self.policy.max_manifest_nodes,
-                )
-                || !self.accepts(&o.producer, &o.path)
-            {
-                return Err("invalid retained output inventory; preserve originals".into());
-            }
-            if let Some(creation) = &o.creation {
-                manifest::seal_policy::creation_intent(
-                    &o.phase,
-                    &creation.staged,
-                    &format!("creation-{}", o.id),
-                )?;
-            }
-            let mut manifest_paths = BTreeSet::new();
-            for entry in &o.manifest.entries {
+            check_header(
+                ids.insert(o.id.clone()),
+                || {
+                    valid_window(
+                        o.lifetime.clone(),
+                        &o.phase,
+                        o.expires,
+                        require_window(
+                            self.policy.max_lifetime_seconds.is_some(),
+                            o.lifetime.is_none(),
+                            || policy_digest == sha256(&self.policy_bytes),
+                        ),
+                        o.batch_directory,
+                        o.tree,
+                    )
+                },
+                || {
+                    inventory_shape(
+                        &o.phase,
+                        o.path.len(),
+                        o.byte_limit,
+                        self.policy.max_output_bytes,
+                        o.stack.len(),
+                        o.references.len(),
+                        self.policy.max_related_outputs,
+                        o.manifest.entries.len(),
+                        self.policy.max_manifest_nodes,
+                    )
+                },
+                || self.accepts(&o.producer, &o.path),
+            )?;
+            check_creation(
+                &o.phase,
+                o.creation.as_ref().map(|c| c.staged.as_str()),
+                || format!("creation-{}", o.id),
+            )?;
+            check_rows(&o.manifest.entries, BTreeSet::new(), |mut paths, entry| {
                 crate::relative_path(&entry.path)?;
-                manifest::seal_policy::manifest_path(
-                    o.path.as_bytes(),
-                    o.tree,
-                    entry.path.as_bytes(),
-                    || manifest_paths.insert(&entry.path),
-                )?;
-            }
-            for node in &o.stack {
-                manifest::seal_policy::cursor_identity(
+                manifest_path(o.path.as_bytes(), o.tree, entry.path.as_bytes(), || {
+                    paths.insert(&entry.path)
+                })?;
+                Ok(paths)
+            })?;
+            check_rows(&o.stack, (), |(), node| {
+                cursor_identity(
                     &o.path,
                     o.tree,
                     &node.path,
                     &node.identity,
                     node.entry.as_ref(),
-                )?;
-            }
-        }
-        for o in &l.outputs {
-            // Retained frontier originals and observation members keep their
-            // outward edges unchanged. A rootless retiring report also keeps
-            // its unvisited edges until its bytes are absent and each edge is
-            // durably detached. Other mutable outputs need full dependencies.
-            if !gate.retained_dependencies().contains(&o.id)
-                && !gate.retiring_report(&o.id)
-                && o.references.iter().any(|id| !ids.contains(id))
-            {
-                return Err("missing retained output dependency".into());
-            }
-        }
-        for refs in l.roots.values() {
-            if refs.len() > self.policy.max_related_outputs
-                || refs.iter().any(|id| !ids.contains(id))
-            {
-                return Err("missing current consumer output reference".into());
-            }
-        }
+                )
+            })?;
+            Ok(ids)
+        })?;
+        // Resolve references only after collecting every ID, including later outputs.
+        let contains = |id: &String| ids.contains(id);
+        check_rows(&l.outputs, (), |(), o| {
+            check_references(
+                References::Output {
+                    retained: gate.retained_dependencies().contains(&o.id),
+                    retiring: gate.retiring_report(&o.id),
+                },
+                &o.references,
+                contains,
+            )
+        })?;
+        l.roots.values().try_for_each(|refs| {
+            check_references(
+                References::Consumer {
+                    limit: self.policy.max_related_outputs,
+                },
+                refs,
+                contains,
+            )
+        })?;
         Ok(l)
     }
     fn save(&self, l: &Ledger, gate: &Gate) -> Result<(), String> {

@@ -318,6 +318,168 @@ pub(crate) fn admit_ids<F>(ids: &[String], at: u64, lookup: F) -> (out: Result<(
     Ok(())
 }
 
+/// Thread the actual set of IDs or member paths through the checks. An error
+/// must come from the first failing row after a successful prefix.
+#[verifier::prophetic]
+pub open spec fn rows_checked<'a,T,S,F>(rows: &'a [T], initial: S, check: F, states: Seq<S>) -> bool
+    where F: Fn(S,&'a T) -> Result<S,String>,
+{
+    &&& 1 <= states.len() <= rows.len() + 1
+    &&& states[0] == initial
+    &&& forall|j:int| 0 <= j < states.len()-1 ==>
+        #[trigger] check.ensures((states[j],&rows@[j]),Ok::<S,String>(states[j+1]))
+}
+
+pub(crate) fn check_rows<'a,T,S,F>(rows: &'a [T], initial: S, check: F)
+    -> (out: Result<S,String>)
+    where F: Fn(S,&'a T) -> Result<S,String>,
+    requires forall|s:S, row:&'a T| check.requires((s,row)),
+    ensures exists|states:Seq<S>| #[trigger] rows_checked(rows,initial,check,states)
+        && match out {
+            Ok(s) => states.len() == rows.len()+1 && states.last() == s,
+            Err(e) => states.len() <= rows.len()
+                && check.ensures((states.last(),&rows@[states.len()-1]),Err::<S,String>(e)),
+        },
+{
+    let mut state = initial;
+    let ghost mut states = seq![initial];
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), states.len() == i + 1, states.last() == state,
+            rows_checked(rows,initial,check,states),
+            forall|s:S, row:&'a T| check.requires((s,row)),
+        decreases rows.len() - i,
+    {
+        let step = check(state,&rows[i]);
+        assert(check.ensures((state,&rows@[i as int]),step));
+        state = match step {
+            Ok(next) => next,
+            Err(e) => {
+                assert(rows_checked(rows,initial,check,states));
+                return Err(e);
+            },
+        };
+        let ghost prior = states;
+        proof {
+            states = states.push(state);
+            assert forall|j:int| 0 <= j < states.len()-1 implies
+                #[trigger] check.ensures((states[j],&rows@[j]),Ok::<S,String>(states[j+1])) by {
+                if j < i {
+                    assert(check.ensures((prior[j],&rows@[j]),Ok::<S,String>(prior[j+1])));
+                }
+            }
+        }
+        i += 1;
+    }
+    assert(rows_checked(rows,initial,check,states));
+    Ok(state)
+}
+
+/// A previous policy may still be filling in missing lifetimes.
+pub(crate) fn require_window<F>(capped: bool, missing: bool, current: F) -> (required: bool)
+    where F: FnOnce() -> bool,
+    requires capped && missing ==> current.requires(()),
+    ensures if capped && missing { current.ensures((),required) } else { !required },
+{
+    capped && missing && current()
+}
+
+pub(crate) fn check_header<W,S,P>(fresh: bool, window: W, shape: S, scope: P)
+    -> (out: Result<(),String>)
+    where W: FnOnce() -> bool, S: FnOnce() -> bool, P: FnOnce() -> bool,
+    requires fresh ==> window.requires(()),
+        fresh && window.ensures((),true) ==> shape.requires(()),
+        fresh && window.ensures((),true) && shape.ensures((),true) ==> scope.requires(()),
+    ensures if out is Ok {
+        fresh && window.ensures((),true) && shape.ensures((),true) && scope.ensures((),true)
+    } else {
+        out->Err_0@ == "invalid retained output inventory; preserve originals"@
+            && (!fresh || window.ensures((),false) || (window.ensures((),true)
+                && (shape.ensures((),false) || (shape.ensures((),true) && scope.ensures((),false)))))
+    },
+{
+    if !fresh || !window() || !shape() || !scope() {
+        return Err("invalid retained output inventory; preserve originals".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn check_creation<F>(phase: &str, staged: Option<&str>, expected: F)
+    -> (out: Result<(),String>)
+    where F: FnOnce() -> String,
+    requires staged is Some ==> expected.requires(()),
+    ensures match staged {
+        None => out is Ok,
+        Some(name) => exists|target:String| #[trigger] expected.ensures((),target)
+            && (out.is_ok() == (name@ == target@ && (phase@ == "reserving"@ || phase@ == "creating"@))),
+    },
+    out is Err ==> out->Err_0@ == "invalid output creation intent; preserve originals"@,
+{
+    let Some(name) = staged else { return Ok(()); };
+    let target = expected();
+    assert(expected.ensures((),target));
+    creation_intent(phase,name,target.as_str())
+}
+
+pub enum References {
+    Output { retained: bool, retiring: bool },
+    Consumer { limit: usize },
+}
+
+/// Only retained frontier members and a retiring report may have outward
+/// edges to originals outside this partial load. Root references never may.
+pub(crate) fn check_references<F>(from: References, ids: &[String], contains: F)
+    -> (out: Result<(),String>)
+    where F: Fn(&String) -> bool,
+    requires (match from {
+        References::Output {retained,retiring} => !retained && !retiring,
+        References::Consumer {limit} => ids.len() <= limit,
+    }) ==> (forall|id:&String| contains.requires((id,))),
+    ensures
+        if (from is Output && (from->Output_retained || from->Output_retiring)) { out is Ok }
+        else if from is Consumer && ids.len() > from->Consumer_limit { out is Err }
+        else {
+            if out is Ok {
+                forall|j:int| 0 <= j < ids.len() ==> contains.ensures((&(#[trigger] ids@[j]),),true)
+            } else {
+                exists|i:int| 0 <= i < ids.len() && contains.ensures((&(#[trigger] ids@[i]),),false)
+                    && (forall|j:int| 0 <= j < i ==> contains.ensures((&(#[trigger] ids@[j]),),true))
+            }
+        },
+        out is Err ==> out->Err_0@ == if from is Output { "missing retained output dependency"@ }
+            else { "missing current consumer output reference"@ },
+{
+    let message = match from {
+        References::Output {retained,retiring} => {
+            if retained || retiring { return Ok(()); }
+            "missing retained output dependency"
+        },
+        References::Consumer {limit} => {
+            if ids.len() > limit { return Err("missing current consumer output reference".to_string()); }
+            "missing current consumer output reference"
+        },
+    };
+    let mut i = 0;
+    while i < ids.len()
+        invariant i <= ids.len(),
+            from is Output ==> !from->Output_retained && !from->Output_retiring,
+            from is Consumer ==> ids.len() <= from->Consumer_limit,
+            forall|id:&String| contains.requires((id,)),
+            forall|j:int| 0 <= j < i ==> contains.ensures((&(#[trigger] ids@[j]),),true),
+            message@ == if from is Output { "missing retained output dependency"@ }
+                else { "missing current consumer output reference"@ },
+        decreases ids.len() - i,
+    {
+        let ok = contains(&ids[i]);
+        assert(contains.ensures((&ids@[i as int],),ok));
+        if !ok {
+            return Err(message.to_string());
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 pub open spec fn prefix(name: Seq<u8>, base: Seq<u8>) -> bool {
     base.len() <= name.len() && name.take(base.len() as int) == base
 }

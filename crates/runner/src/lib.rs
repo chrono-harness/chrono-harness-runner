@@ -404,6 +404,7 @@ pub fn sha256(bytes: &[u8]) -> String {
 }
 /// Transport bytes with bounded memory, returning their observed identity.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c74cd681b4a76a019927a0b9a4426b5993d34f577e21014c747726af51195d79 Connects Read, Write and the SHA-256 state to copy_hash_stream, which checks each read, write and byte count.
 pub fn copy_hashed(input: impl Read, output: impl Write) -> Result<(String, u64), String> {
     verified_status::copy_hash_stream(
         (input, output, Sha256::new()),
@@ -425,59 +426,72 @@ pub fn copy_hashed(input: impl Read, output: impl Write) -> Result<(String, u64)
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 09069fc971e80f2eb7fad636e8a079a5ac4b9994a40d2987c97da86295451ebb Supplies path and open-handle metadata, the native open and the stream reader to regular_input.
 pub fn file_identity(path: &Path) -> Result<(String, u64), String> {
-    if !fs::metadata(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .is_file()
-    {
-        return Err(format!("not a regular input file: {}", path.display()));
-    }
-    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err(format!("not a regular input file: {}", path.display()));
-    }
-    copy_hashed(file, std::io::sink())
+    verified_paths::regular_input(
+        fs::metadata(path)
+            .map(|m| m.is_file())
+            .map_err(|e| format!("{}: {e}", path.display())),
+        || fs::File::open(path).map_err(|e| format!("{}: {e}", path.display())),
+        |file| {
+            file.metadata()
+                .map(|m| m.is_file())
+                .map_err(|e| e.to_string())
+        },
+        |file| copy_hashed(file, std::io::sink()),
+        || format!("not a regular input file: {}", path.display()),
+    )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4f0c268ac4c16d2d378719f37deed86217ce5d4383dc0666326a182d41fe6a99 Formats the invalid input returned by admit_relative_path.
 pub fn relative_path(value: &str) -> Result<(), String> {
     admit_relative_path(value).map_err(|invalid| format!("invalid relative path: {invalid:?}"))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 64c562db48aa61d94ceace922b300a7a900ef8085c09a79f05ee4155798ce04a Projects the process error message from the detailed path check.
 pub fn no_symlink_parents(root: &Path, relative: &str) -> Result<PathBuf, String> {
     no_symlink_parents_detailed(root, relative).map_err(|error| error.message)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ee4289eb774ce38f6abb9bf3a2d0badf41c63cd83fb39976a7da9eb1b3b4ea88 Supplies path components, symlink metadata and native error rendering to checked_relative and no_symlink_path.
 pub(crate) fn no_symlink_parents_detailed(
     root: &Path,
     relative: &str,
 ) -> Result<PathBuf, ProcessFailure> {
-    relative_path(relative)?;
-    verified_paths::no_symlink_path(
-        Path::new(relative).components(),
-        root.to_path_buf(),
-        |mut parts: std::path::Components<'_>| {
-            let part = parts.next();
-            (parts, part)
+    verified_paths::checked_relative(
+        relative,
+        |invalid| format!("invalid relative path: {invalid:?}").into(),
+        || {
+            verified_paths::no_symlink_path(
+                Path::new(relative).components(),
+                root.to_path_buf(),
+                |mut parts: std::path::Components<'_>| {
+                    let part = parts.next();
+                    (parts, part)
+                },
+                |mut path: PathBuf, part: std::path::Component<'_>| {
+                    path.push(part);
+                    path
+                },
+                |path: PathBuf| {
+                    let observation = fs::symlink_metadata(&path)
+                        .map(|metadata| metadata.file_type().is_symlink());
+                    (path, observation)
+                },
+                |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound,
+            )
+            .map_err(|failure| {
+                failure.render(
+                    |path: PathBuf| {
+                        format!("symlink path is not allowed: {}", path.display()).into()
+                    },
+                    |error: std::io::Error| {
+                        ProcessFailure::native("E_PROCESS_PATH_READ", error.to_string(), error)
+                    },
+                )
+            })
         },
-        |mut path: PathBuf, part: std::path::Component<'_>| {
-            path.push(part);
-            path
-        },
-        |path: PathBuf| {
-            let observation =
-                fs::symlink_metadata(&path).map(|metadata| metadata.file_type().is_symlink());
-            (path, observation)
-        },
-        |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound,
     )
-    .map_err(|failure| {
-        failure.render(
-            |path: PathBuf| format!("symlink path is not allowed: {}", path.display()).into(),
-            |error: std::io::Error| {
-                ProcessFailure::native("E_PROCESS_PATH_READ", error.to_string(), error)
-            },
-        )
-    })
 }
 
 /// Validate and prepare one registered publication destination before any

@@ -253,6 +253,55 @@ pub fn valid_host_state_path(path: &[u8]) -> (valid: bool)
     valid_relative_path(path)
 }
 
+/// Check the path before opening it and check the actual handle before reading.
+pub fn regular_input<H, T, E, O, M, R, N>(
+    path_kind: Result<bool,E>, open: O, kind: M, read: R, irregular: N,
+) -> (out: Result<T,E>)
+    where O: FnOnce() -> Result<H,E>, M: FnOnce(&H) -> Result<bool,E>,
+        R: FnOnce(H) -> Result<T,E>, N: FnOnce() -> E,
+    requires
+        path_kind == Ok::<bool,E>(true) ==> open.requires(()),
+        forall|h:H| open.ensures((), Ok::<H,E>(h)) ==> kind.requires((&h,)),
+        forall|h:H| open.ensures((), Ok::<H,E>(h)) && kind.ensures((&h,),Ok::<bool,E>(true))
+            ==> read.requires((h,)),
+        irregular.requires(()),
+    ensures match path_kind {
+        Err(e) => out == Err::<T,E>(e),
+        Ok(false) => out is Err && irregular.ensures((),out->Err_0),
+        Ok(true) => exists|opened:Result<H,E>| #[trigger] open.ensures((),opened)
+            && match opened {
+                Err(e) => out == Err::<T,E>(e),
+                Ok(h) => exists|observed:Result<bool,E>| #[trigger] kind.ensures((&h,),observed)
+                    && match observed {
+                        Err(e) => out == Err::<T,E>(e),
+                        Ok(false) => out is Err && irregular.ensures((),out->Err_0),
+                        Ok(true) => read.ensures((h,),out),
+                    },
+            },
+    },
+{
+    if !path_kind? { return Err(irregular()); }
+    let opened = open();
+    assert(open.ensures((),opened));
+    let handle = opened?;
+    let observed = kind(&handle);
+    assert(kind.ensures((&handle,),observed));
+    if !observed? { return Err(irregular()); }
+    read(handle)
+}
+
+/// No filesystem component may be inspected before lexical admission.
+pub fn checked_relative<P,E,F,W>(relative: &str, invalid: F, walk: W) -> (out: Result<P,E>)
+    where F: FnOnce(&str) -> E, W: FnOnce() -> Result<P,E>,
+    requires !relative_path(relative.spec_bytes()) ==> invalid.requires((relative,)),
+        relative_path(relative.spec_bytes()) ==> walk.requires(()),
+    ensures if relative_path(relative.spec_bytes()) { walk.ensures((),out) }
+        else { out is Err && invalid.ensures((relative,),out->Err_0) },
+{
+    if !valid_relative_path(relative.as_bytes()) { return Err(invalid(relative)); }
+    walk()
+}
+
 pub enum ParentPathFailure<P, E> {
     Symlink(P),
     Native(E),
