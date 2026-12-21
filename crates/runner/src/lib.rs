@@ -177,23 +177,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(not(verus_keep_ghost))]
 pub const PROTOCOL: &str = "chrono-ci-judge/v1";
 
-/// 字符串入口共用无损 OS 参数边界；原生路径入口沿用 logged_main。
 #[cfg(not(verus_keep_ghost))]
-pub fn logged_text_main(producer: &str, work: impl FnOnce(&[String]) -> u8) -> u8 {
-    let native: Vec<_> = std::env::args_os().collect();
-    let decoded: Vec<_> = native.iter().map(|argument| argument.to_str()).collect();
-    match verified_cli::decoded_arguments(&decoded) {
-        Ok(arguments) => {
-            let arguments: Vec<_> = arguments.into_iter().skip(1).map(str::to_owned).collect();
-            logged_main(producer, || work(&arguments))
-        }
-        Err(position) => diagnostic_session::invalid_argument(
-            producer,
-            position.argv_index,
-            native[position.argv_index].as_encoded_bytes(),
-        ),
-    }
-}
+pub use cli_entry::logged_text_main;
 
 #[derive(Debug, PartialEq, Eq)]
 #[cfg(not(verus_keep_ghost))]
@@ -2937,23 +2922,15 @@ fn execute_check(
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn dispatch_cli(arguments: &[String]) -> u8 {
-    let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
-    let output = dispatch(&arguments);
-    if !output.stderr.is_empty() {
-        log_cli_error(&output.stderr);
-    }
-    match publish_native_output(&output) {
-        Ok(exit_code) => exit_code,
-        Err(_failure) => 2,
-    }
-}
-
+mod cli_entry;
 #[cfg(not(verus_keep_ghost))]
 pub fn cli_main() -> std::process::ExitCode {
-    let mode = std::env::args_os().nth(1);
-    if mode.as_deref() == Some(std::ffi::OsStr::new("inherited-descriptors-v1")) {
-        if std::env::args_os().len() != 2 {
+    use cli_entry::{Command, Compiler, Mode, Service};
+    let raw = std::env::args_os().nth(1);
+    let text = raw.as_deref().and_then(std::ffi::OsStr::to_str);
+    let mode = cli_entry::classify(text);
+    if mode == Mode::Inherited {
+        if !cli_entry::valid_arity(mode, std::env::args_os().len()) {
             eprintln!("E_USAGE: inherited-descriptors-v1");
             return 2.into();
         }
@@ -2968,7 +2945,7 @@ pub fn cli_main() -> std::process::ExitCode {
             }
         };
     }
-    if mode.as_deref() == Some(std::ffi::OsStr::new("exec-with-descriptors-v1")) {
+    if mode == Mode::Exec {
         use std::os::unix::process::CommandExt;
         let mut args = std::env::args_os().skip(2);
         let Some(program) = args.next() else {
@@ -2985,7 +2962,7 @@ pub fn cli_main() -> std::process::ExitCode {
         eprintln!("{error}");
         return 2.into();
     }
-    if mode.as_deref() == Some(std::ffi::OsStr::new("native-source-v1")) {
+    if mode == Mode::Native {
         let args: Option<Vec<_>> = std::env::args_os()
             .skip(2)
             .map(|arg| arg.into_string().ok())
@@ -2994,12 +2971,8 @@ pub fn cli_main() -> std::process::ExitCode {
             .as_deref()
             .and_then(|args| native_source::Invocation::parse(args).ok())
         else {
-            let usage = match args.as_ref().and_then(|v| v.first()).map(String::as_str) {
-                Some("lean-import") => "lean-import SOURCE CONSUMER SOURCE_MODULE CONSUMER_MODULE",
-                Some("lake-config") => "lake-config SOURCE CONSUMER CONSUMER_MODULE",
-                Some("python-case") => "python-case SOURCE CONSUMER CLASS.METHOD",
-                _ => "KIND SOURCE CONSUMER",
-            };
+            let usage =
+                cli_entry::native_usage(args.as_ref().and_then(|v| v.first()).map(String::as_str));
             eprintln!("E_USAGE: native-source-v1 {usage}");
             return 2.into();
         };
@@ -3017,38 +2990,30 @@ pub fn cli_main() -> std::process::ExitCode {
             }
         };
     }
-    if let Some(
-        operation @ ("observed-tool-v1"
-        | "tool-version-v1"
-        | "compiler-output-v1"
-        | "git-facts-v1"
-        | "judge-evidence-v1"
-        | "source-coverage-v1"
-        | "selected-host-config-v1"
-        | "installed-query-v1"
-        | "check-invocation-v1"),
-    ) = mode.as_deref().and_then(std::ffi::OsStr::to_str)
-    {
+    if let (Mode::Service(service), Some(operation)) = (mode, text) {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
-        if operation == "compiler-output-v1"
-            && args.first().is_some_and(|a| a == "pack-cargo-roots")
-        {
+        let subcommand = cli_entry::compiler(mode, args.first().and_then(|arg| arg.to_str()));
+        if matches!(subcommand, Compiler::Pack) {
             let [_, records, roots @ ..] = args.as_slice() else {
                 eprintln!("E_USAGE: compiler-output-v1 pack-cargo-roots RECORDS ROOT ...");
                 return 2.into();
             };
-            let Some(roots) = roots
-                .iter()
-                .map(|a| a.to_str().map(str::to_owned))
-                .collect::<Option<Vec<_>>>()
-            else {
-                eprintln!("non-UTF-8 Cargo root");
-                return 1.into();
+            let roots = match cli_entry::pack_roots(
+                roots
+                    .iter()
+                    .map(|a| a.to_str().map(str::to_owned))
+                    .collect(),
+            ) {
+                Ok(paths) => paths,
+                Err(code) => {
+                    if code == 1 {
+                        eprintln!("non-UTF-8 Cargo root");
+                    } else {
+                        eprintln!("E_USAGE: compiler-output-v1 pack-cargo-roots RECORDS ROOT ...");
+                    }
+                    return code.into();
+                }
             };
-            if roots.is_empty() {
-                eprintln!("E_USAGE: compiler-output-v1 pack-cargo-roots RECORDS ROOT ...");
-                return 2.into();
-            }
             return match route_evidence::pack_cargo_roots(
                 std::path::Path::new(records),
                 &roots,
@@ -3062,17 +3027,11 @@ pub fn cli_main() -> std::process::ExitCode {
             };
         }
 
-        if operation == "compiler-output-v1"
-            && args.first().is_some_and(|arg| arg == "select-cargo-bin")
-        {
+        if matches!(subcommand, Compiler::Select) {
             let fields: Vec<_> = args.iter().skip(1).map(|arg| arg.to_str()).collect();
-            let (manifest, source) = match fields.as_slice() {
-                [Some(manifest)] => (*manifest, None),
-                [Some(manifest), Some(source)] => (*manifest, Some(*source)),
-                _ => {
-                    eprintln!("E_USAGE: compiler-output-v1 select-cargo-bin MANIFEST [SOURCE]");
-                    return 2.into();
-                }
+            let Some((manifest, source)) = cli_entry::cargo_bin(&fields) else {
+                eprintln!("E_USAGE: compiler-output-v1 select-cargo-bin MANIFEST [SOURCE]");
+                return 2.into();
             };
             return match route_evidence::select_cargo_bin(
                 std::io::stdin().lock(),
@@ -3087,152 +3046,112 @@ pub fn cli_main() -> std::process::ExitCode {
                 }
             };
         }
-        if !args.is_empty() {
+        if !cli_entry::valid_arity(mode, args.len()) {
             eprintln!("E_USAGE: {operation}");
             return 2.into();
         }
-        let result = std::env::current_dir()
-            .map_err(|e| e.to_string())
-            .and_then(|cwd| match operation {
-                "observed-tool-v1" | "compiler-output-v1" => route_evidence::serve(
-                    operation,
-                    std::io::stdin().lock(),
-                    std::io::stdout().lock(),
-                ),
-                "tool-version-v1" => {
-                    tool_version::serve(std::io::stdin().lock(), std::io::stdout().lock())
-                }
-                "git-facts-v1" => git_facts_session::serve(
-                    &cwd,
-                    std::io::stdin().lock(),
-                    std::io::stdout().lock(),
-                ),
-                "selected-host-config-v1" => (|| {
-                    let path: String = serde_json::from_reader(std::io::stdin().lock())
-                        .map_err(|e| e.to_string())?;
-                    let config = load_selected_config(&cwd, &path)?;
-                    serde_json::to_writer(std::io::stdout().lock(), &config)
-                        .map_err(|e| e.to_string())
-                })(),
-                "judge-evidence-v1" => {
-                    judge_evidence::serve(std::io::stdin().lock(), std::io::stdout().lock())
-                }
-                "check-invocation-v1" => {
-                    invocation_query::serve(std::io::stdin().lock(), std::io::stdout().lock())
-                }
-                "installed-query-v1" => {
-                    installed_query::serve(std::io::stdin().lock(), std::io::stdout().lock())
-                }
-                _ => {
-                    source_coverage::serve(&cwd, std::io::stdin().lock(), std::io::stdout().lock())
-                }
-            });
-        return match result {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("{error}");
-                2.into()
-            }
-        };
+        let result =
+            std::env::current_dir()
+                .map_err(|e| e.to_string())
+                .and_then(|cwd| match service {
+                    Service::ObservedTool | Service::CompilerOutput => route_evidence::serve(
+                        operation,
+                        std::io::stdin().lock(),
+                        std::io::stdout().lock(),
+                    ),
+                    Service::ToolVersion => {
+                        tool_version::serve(std::io::stdin().lock(), std::io::stdout().lock())
+                    }
+                    Service::GitFacts => git_facts_session::serve(
+                        &cwd,
+                        std::io::stdin().lock(),
+                        std::io::stdout().lock(),
+                    ),
+                    Service::SelectedHost => (|| {
+                        let path: String = serde_json::from_reader(std::io::stdin().lock())
+                            .map_err(|e| e.to_string())?;
+                        let config = load_selected_config(&cwd, &path)?;
+                        serde_json::to_writer(std::io::stdout().lock(), &config)
+                            .map_err(|e| e.to_string())
+                    })(),
+                    Service::JudgeEvidence => {
+                        judge_evidence::serve(std::io::stdin().lock(), std::io::stdout().lock())
+                    }
+                    Service::CheckInvocation => {
+                        invocation_query::serve(std::io::stdin().lock(), std::io::stdout().lock())
+                    }
+                    Service::InstalledQuery => {
+                        installed_query::serve(std::io::stdin().lock(), std::io::stdout().lock())
+                    }
+                    Service::SourceCoverage => source_coverage::serve(
+                        &cwd,
+                        std::io::stdin().lock(),
+                        std::io::stdout().lock(),
+                    ),
+                });
+        return cli_entry::command_exit(result, |error| eprintln!("{error}")).into();
     }
-    if mode.as_deref() == Some(std::ffi::OsStr::new("judge-pipeline")) {
+    if mode == Mode::JudgePipeline {
         let name = std::env::args_os().nth(2);
         let name = name
             .as_deref()
             .and_then(std::ffi::OsStr::to_str)
             .unwrap_or("chrono-harness");
         return std::process::ExitCode::from(logged_text_main(name, |args| {
-            let [
-                _,
-                name,
-                version,
-                producer,
-                operation,
-                evaluator,
-                evaluation,
-                rest @ ..,
-            ] = args
-            else {
+            let Some(parsed) = cli_entry::pipeline(args) else {
                 eprintln!(
                     "E_USAGE: judge-pipeline NAME VERSION PRODUCER OPERATION EVALUATOR OPERATION [ARGS]"
                 );
                 return 2;
             };
-            wire::judge_entry(name, version, rest, |req| {
-                wire::judge_pipeline(req, [producer, operation], [evaluator, evaluation])
+            wire::judge_entry(parsed.name, parsed.version, parsed.rest, |req| {
+                wire::judge_pipeline(req, parsed.producer, parsed.evaluator)
             })
         }));
     }
-    if let Some(operation @ ("run-command-v1" | "observed-command-v1" | "record-command-v1")) =
-        mode.as_deref().and_then(std::ffi::OsStr::to_str)
-    {
+    if let Mode::Command(command) = mode {
         return std::process::ExitCode::from(logged_text_main("chrono-harness", |args| {
-            if args.len() != 1 {
+            if !cli_entry::valid_arity(mode, args.len()) {
                 eprintln!("E_USAGE: the command is supplied on stdin");
                 return 2;
             }
             let result = std::env::current_dir()
                 .map_err(|error| error.to_string())
-                .and_then(|root| match operation {
-                    "record-command-v1" => command_stream::record(&root),
-                    "observed-command-v1" => observed_command::command(&root),
-                    _ => command_stream::command(&root),
+                .and_then(|root| match command {
+                    Command::Record => command_stream::record(&root),
+                    Command::Observe => observed_command::command(&root),
+                    Command::Run => command_stream::command(&root),
                 });
-            match result {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("{error}");
-                    2
-                }
-            }
+            cli_entry::command_exit(result, |error| eprintln!("{error}"))
         }));
     }
-    if mode.as_deref() == Some(std::ffi::OsStr::new("prepare-command-v1")) {
+    if mode == Mode::Prepare {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
-        let result = match args.as_slice() {
-            [p, op] => p
-                .to_str()
-                .zip(op.to_str())
-                .ok_or_else(|| "E_USAGE: non UTF-8 command".to_owned())
-                .and_then(|(p, op)| {
-                    wire::prepare_command(
-                        [p, op],
-                        std::io::stdin().lock(),
-                        std::io::stdout().lock(),
-                    )
-                }),
-            _ => Err("E_USAGE: prepare-command-v1 PROGRAM OPERATION".into()),
-        };
-        return match result {
-            Ok(()) => std::process::ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("{error}");
-                2.into()
-            }
-        };
+        let fields: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
+        let result = cli_entry::prepare(&fields)
+            .map_err(str::to_owned)
+            .and_then(|pair| {
+                wire::prepare_command(pair, std::io::stdin().lock(), std::io::stdout().lock())
+            });
+        return cli_entry::command_exit(result, |error| eprintln!("{error}")).into();
     }
-    if mode.as_deref() == Some(std::ffi::OsStr::new("judge-command-v1")) {
+    if mode == Mode::Judge {
         let name = std::env::args_os().nth(2);
         let name = name
             .as_deref()
             .and_then(std::ffi::OsStr::to_str)
             .unwrap_or("chrono-harness");
         return std::process::ExitCode::from(logged_text_main(name, |args| {
-            let [_, name, version, p, op, error, rest @ ..] = args else {
+            let Some(parsed) = cli_entry::judge(args) else {
                 eprintln!(
                     "E_USAGE: judge-command-v1 NAME VERSION PROGRAM OPERATION ERROR_CODE [ARGS]"
                 );
                 return 2;
             };
-            let (native, rest) = match rest.split_first() {
-                Some((flag, args)) if flag == "--inherited" => ("inherited", args),
-                Some((flag, args)) if flag == "--admission-result" => ("admission-result", args),
-                _ => ("registered", rest),
-            };
-            wire::judge_entry(name, version, rest, |req| {
-                wire::single_judge(req, [p, op], error, native)
+            wire::judge_entry(parsed.name, parsed.version, parsed.rest, |req| {
+                wire::single_judge(req, parsed.program, parsed.error, parsed.native)
             })
         }));
     }
-    std::process::ExitCode::from(logged_text_main("chrono-harness", dispatch_cli))
+    std::process::ExitCode::from(logged_text_main("chrono-harness", cli_entry::dispatch_cli))
 }

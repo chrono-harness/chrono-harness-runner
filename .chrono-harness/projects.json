@@ -24,7 +24,9 @@
     "coverage-endpoints",
     "coverage-endpoints-tests",
     "git-inventory",
-    "git-inventory-tests"
+    "git-inventory-tests",
+    "cli-entry",
+    "cli-entry-tests"
   ],
   "projects": [
     {
@@ -103,7 +105,7 @@
     {
       "id": "runner-core",
       "kind": "production",
-      "path": "crates/runner/src/main.rs",
+      "path": "crates/runner/src/lib.rs",
       "test_project": "runner",
       "actions": {
         "verify_report_paths": {
@@ -800,6 +802,75 @@
             "rust-contracts",
             ".chrono-harness/rust-contracts.json",
             "git-inventory"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cli-entry",
+      "kind": "production",
+      "path": "crates/runner/src/main.rs",
+      "test_project": "cli-entry-tests",
+      "actions": {
+        "verify": {
+          "operation": "verify.cli-entry",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.cli-entry.rlib,dep-info={operation_state}/verify.cli-entry.rlib.d",
+            "crates/runner/src/main.rs",
+            "-o",
+            "{operation_state}/verify.cli-entry.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "cli-entry-tests",
+      "kind": "test",
+      "path": "crates/runner-tests/tests/cli_entry.rs",
+      "tests_for": "cli-entry",
+      "actions": {
+        "execute": {
+          "operation": "verify.cli-entry-tests",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.cli-entry-tests.rlib,dep-info={operation_state}/verify.cli-entry-tests.rlib.d",
+            "crates/runner-tests/tests/cli_entry.rs",
+            "-o",
+            "{operation_state}/verify.cli-entry-tests.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "contracts": {
+          "operation": "validate.rust-contracts.cli-entry",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "cli-entry"
           ]
         }
       }

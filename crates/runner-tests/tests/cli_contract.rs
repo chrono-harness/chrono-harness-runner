@@ -338,6 +338,74 @@ fn collection_reader_admits_original_lengths_before_consuming_binary_frames() {
 
 #[test]
 #[cfg(unix)]
+fn cli_entry_rejects_invalid_arguments_before_opening_inputs() {
+    use std::os::unix::ffi::OsStrExt;
+    let binary = env!("CARGO_BIN_EXE_chrono-harness-test-cli");
+    let cases: &[(&[&str], bool, i32, &str)] = &[
+        (
+            &["compiler-output-v1", "pack-cargo-roots", "records"],
+            false,
+            2,
+            "E_USAGE: compiler-output-v1 pack-cargo-roots RECORDS ROOT ...",
+        ),
+        (
+            &["compiler-output-v1", "pack-cargo-roots", "records"],
+            true,
+            1,
+            "non-UTF-8 Cargo root",
+        ),
+        (
+            &["compiler-output-v1", "select-cargo-bin", "manifest"],
+            true,
+            2,
+            "E_USAGE: compiler-output-v1 select-cargo-bin MANIFEST [SOURCE]",
+        ),
+        (
+            &["observed-tool-v1", "pack-cargo-roots"],
+            false,
+            2,
+            "E_USAGE: observed-tool-v1",
+        ),
+        (
+            &["prepare-command-v1"],
+            true,
+            2,
+            "E_USAGE: prepare-command-v1 PROGRAM OPERATION",
+        ),
+        (
+            &["prepare-command-v1", "program"],
+            true,
+            2,
+            "E_USAGE: non UTF-8 command",
+        ),
+        (
+            &["inherited-descriptors-v1", "extra"],
+            false,
+            2,
+            "E_USAGE: inherited-descriptors-v1",
+        ),
+        (
+            &["native-source-v1", "python-case"],
+            false,
+            2,
+            "E_USAGE: native-source-v1 python-case SOURCE CONSUMER CLASS.METHOD",
+        ),
+    ];
+    for &(args, invalid_tail, status, error) in cases {
+        let mut command = Command::new(binary);
+        command.args(args);
+        if invalid_tail {
+            command.arg(std::ffi::OsStr::from_bytes(&[0xff]));
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(status), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert_eq!(output.stderr, format!("{error}\n").as_bytes(), "{args:?}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn invalid_utf8_cli_argument_emits_structured_domain_error_on_stderr() {
     use std::os::unix::ffi::OsStringExt;
     let binary = Path::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"));

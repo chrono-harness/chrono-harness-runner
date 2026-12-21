@@ -125,6 +125,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -193,6 +197,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -261,6 +269,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -329,6 +341,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -397,6 +413,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -470,6 +490,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -772,6 +796,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -896,6 +924,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -968,6 +1000,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -1040,6 +1076,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -1112,6 +1152,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -1184,6 +1228,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -1256,6 +1304,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -1328,6 +1380,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -1400,6 +1456,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -1518,6 +1578,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -2212,6 +2276,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -2327,6 +2395,31 @@
       }
     },
     {
+      "path": "crates/runner-tests/tests/cli_entry.rs",
+      "owner": "cli-entry-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
+        }
+      ],
+      "verification": {
+        "role": "specification",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/cli_entry.rs",
+            "operation": "verify.cli-entry-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/runner-tests/tests/git_object_ids.rs",
       "owner": "git-inventory-tests",
       "surface": "test",
@@ -2414,6 +2507,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -3252,6 +3349,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -3976,6 +4077,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -3993,16 +4098,62 @@
       }
     },
     {
-      "path": "crates/runner/src/main.rs",
-      "owner": "runner",
+      "path": "crates/runner/src/cli_entry.rs",
+      "owner": "cli-entry",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
-      ]
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/main.rs",
+            "operation": "verify.cli-entry"
+          },
+          {
+            "path": "crates/runner-tests/tests/cli_entry.rs",
+            "operation": "verify.cli-entry-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/runner/src/main.rs",
+      "owner": "cli-entry",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/main.rs",
+            "operation": "verify.cli-entry"
+          },
+          {
+            "path": "crates/runner-tests/tests/cli_entry.rs",
+            "operation": "verify.cli-entry-tests"
+          }
+        ]
+      }
     },
     {
       "path": "crates/runner/src/maintenance_signal.rs",
@@ -5359,6 +5510,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -5519,6 +5674,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
         }
       ],
       "verification": {
@@ -5784,6 +5943,10 @@
     {
       "test": "git-inventory-tests",
       "cost": "unmeasured"
+    },
+    {
+      "test": "cli-entry-tests",
+      "cost": "unmeasured"
     }
   ],
   "execution_plans": {
@@ -5916,6 +6079,15 @@
         "verify.git-inventory",
         "verify.git-object-ids",
         "validate.rust-contracts.git-inventory"
+      ],
+      "timeout_seconds": 1800,
+      "output_limit_bytes": 1048576
+    },
+    "test:cli-entry-tests": {
+      "operations": [
+        "verify.cli-entry",
+        "verify.cli-entry-tests",
+        "validate.rust-contracts.cli-entry"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
