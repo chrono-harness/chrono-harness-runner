@@ -14,6 +14,122 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn retained_address_rejects_wrong_prefix_and_non_alphanumeric_suffix() {
+    let good = [b'o',b'u',b't',b'p',b'u',b't',b'-',b'Z',b'9'];
+    let bad = [b'o',b'u',b't',b'p',b'u',b't',b'-',b'.'];
+    let accepted = output_address(&good);
+    let dot = output_address(&bad);
+    let short = output_address(&[]);
+    assert(good@.take(7) =~= seq![b'o',b'u',b't',b'p',b'u',b't',b'-']);
+    assert forall|j:int| 0 <= j < good.len() implies address_byte(#[trigger] good@[j]) by {}
+    assert(!address_byte(bad@[7]));
+    assert(accepted is Ok && dot is Err && short is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn missing_declaration_is_distinct_from_read_failure() {
+    let absent = opened_record::<u8>(Err((true,"absent".to_string())));
+    let skipped = with_open_record(absent,|_:u8| -> Result<u8,String> requires false, { panic!() });
+    let error = opened_record::<u8>(Err((false,"permission".to_string())));
+    let failed = with_open_record(error,|_:u8| -> Result<u8,String> requires false, { panic!() });
+    let ready = opened_record::<u8>(Ok(7));
+    let result = with_open_record(ready,|n:u8| -> (v:Result<u8,String>) ensures v == Ok::<u8,String>(n), { Ok(n) });
+    assert(skipped == Ok::<Option<u8>,String>(None));
+    assert(failed is Err && failed->Err_0@ == "permission"@);
+    assert(result == Ok::<Option<u8>,String>(Some(7)));
+    let original = require_object(Some(5u8),|| -> String requires false, { panic!() });
+    assert(original == Ok::<u8,String>(5));
+}
+
+#[cfg(verus_keep_ghost)]
+fn physical_file_and_growth_are_both_checked() {
+    let fifo = physical_record(false,|| -> Result<bool,String> requires false, { panic!() });
+    let link = physical_record(true,|| -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(true), { Ok(true) });
+    let oversized = read_declaration(3,2,|_:u64| -> Result<Vec<u8>,String> requires false, { panic!() });
+    let grew = read_declaration(1,2,|n:u64| -> (v:Result<Vec<u8>,String>)
+        requires n == 3, ensures v is Ok && v->Ok_0.len() == 3, { Ok(vec![1u8,2,3]) });
+    let exact = read_declaration(2,2,|n:u64| -> (v:Result<Vec<u8>,String>)
+        requires n == 3, ensures v is Ok && v->Ok_0.len() == 2, { Ok(vec![1u8,2]) });
+    assert(fifo is Err && link is Err && oversized is Err && grew is Err && exact is Ok);
+    let stopped = charge_before(Err("budget".to_string()),
+        || -> Result<(),String> requires false, { panic!() });
+    assert(stopped is Err && stopped->Err_0@ == "budget"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn unchanged_metadata_never_charges_and_failed_writes_never_commit() {
+    let bytes = vec![1u8,2];
+    let prior = vec![1u8,3];
+    let same = persist_declaration(Some(bytes.as_slice()),bytes.as_slice(),1,
+        |_:u64| -> Result<(),String> requires false, { panic!() },
+        || -> Result<(),String> requires false, { panic!() });
+    assert(same == Ok::<bool,String>(false));
+    let no_save = save_written(same,|| -> () requires false, { panic!() });
+    assert(no_save is Ok);
+    let changed = persist_declaration(Some(prior.as_slice()),bytes.as_slice(),2,
+        |size:u64| -> (r:Result<(),String>) requires size == 2, ensures r is Ok, { Ok(()) },
+        || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "write"@,
+            { Err("write".to_string()) });
+    let failed = save_written(changed,|| -> () requires false, { panic!() });
+    assert(failed is Err && failed->Err_0@ == "write"@);
+    let too_long = persist_declaration(None,bytes.as_slice(),1,
+        |_:u64| -> Result<(),String> requires false, { panic!() },
+        || -> Result<(),String> requires false, { panic!() });
+    assert(too_long is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn object_identity_precedes_counts_and_path() {
+    let wrong = object_header("wrong","bad","id");
+    let missing = declaration_location("dir","dir",None,Some("volume"));
+    let earlier = declaration_location("dir","moved",None,Some("volume"));
+    let first = object_fields(Some(("bad","other")),"id","path",2,2,2,1,1);
+    let equal = object_fields(Some(("id","path")),"id","path",1,1,1,1,1);
+    let counts = object_fields(None,"id","path",1,2,2,1,1);
+    assert(wrong is Err && wrong->Err_0@ == "schema"@);
+    assert(missing is Err && missing->Err_0@ == "volume_attachment"@);
+    assert(earlier is Err && earlier->Err_0@ == "directory_identity"@);
+    assert(first is Err && first->Err_0@ == "output.id"@ && equal is Ok);
+    assert(counts is Err && counts->Err_0@ == "roles exceeds max_related_outputs"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn role_limits_precede_observation_and_maintenance_is_scoped() {
+    let name = role_address(256);
+    let empty = role_address(0);
+    let long = role_address(257);
+    assert(name is Ok && empty is Err && long is Err);
+    let bad = role_fields(true,"chrono-retained-role/v2","role","role",2,2,1,1,
+        || -> bool requires false, { panic!() });
+    assert(bad is Err && bad->Err_0@ == "ids exceeds max_related_outputs"@);
+    let invalid = role_fields(true,"chrono-retained-role/v2","role","role",1,1,1,1,
+        || -> (v:bool) ensures !v, { false });
+    assert(invalid is Err && invalid->Err_0@ == "observation"@);
+    let ids = vec!["one".to_string()];
+    let member = current_member(&ids,Some("one"));
+    let missing = current_member(&ids,Some("two"));
+    let legacy = optional_check(None::<u8>,|_:u8| -> bool requires false, { panic!() });
+    assert(member && !missing && legacy);
+    let ordinary = maintain_member(false,|| -> bool requires false, { panic!() });
+    let protected = maintain_member(true,|| -> (v:bool) ensures !v, { false });
+    assert(ordinary && !protected);
+}
+
+#[cfg(verus_keep_ghost)]
+fn interrupted_report_needs_exact_evidence_and_no_live_edges() {
+    let receipt = release_matches(Some("chrono-preserved-original-release/v1"),Some("one"),
+        Some("path"),Some("identity"),"one","path","identity");
+    let moved = release_matches(Some("chrono-preserved-original-release/v1"),Some("one"),
+        Some("path"),Some("other"),"one","path","identity");
+    assert(receipt && !moved);
+    let retired = interrupted_report(false,true,"sealing",Some("interrupted"),Some("not-established"),
+        0,0,0,|| -> (v:bool) ensures v, { true });
+    let live = interrupted_report(false,true,"sealing",Some("interrupted"),Some("not-established"),
+        0,1,0,|| -> (v:bool) ensures v, { true });
+    assert(retired && !live);
+}
+
+#[cfg(verus_keep_ghost)]
 fn failed_install_cannot_select_obsolete_edges() {
     let paths = vec!["blocked".to_string()];
     let stopped = reconcile(&paths,(),
