@@ -18,7 +18,9 @@
     "cargo-root-bindings",
     "cargo-root-bindings-tests",
     "roadmap-adapters",
-    "roadmap-adapters-tests"
+    "roadmap-adapters-tests",
+    "process-ownership-exit",
+    "process-ownership-exit-tests"
   ],
   "projects": [
     {
@@ -115,28 +117,6 @@
             "crates/runner/src/source_coverage.rs",
             "-o",
             "{operation_state}/verify.coverage-endpoints.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
-        "verify_process_ownership_exit": {
-          "operation": "verify.process-ownership-exit",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.process-ownership-exit.rlib,dep-info={operation_state}/verify.process-ownership-exit.rlib.d",
-            "crates/runner/src/process_ownership.rs",
-            "-o",
-            "{operation_state}/verify.process-ownership-exit.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
@@ -697,6 +677,53 @@
             "rust-contracts",
             ".chrono-harness/rust-contracts.json",
             "roadmap-adapters"
+          ]
+        }
+      }
+    },
+    {
+      "id": "process-ownership-exit",
+      "kind": "production",
+      "path": "crates/runner/src/process_ownership.rs",
+      "test_project": "process-ownership-exit-tests",
+      "actions": {
+        "verify": {
+          "operation": "verify.process-ownership-exit",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.process-ownership-exit.rlib,dep-info={operation_state}/verify.process-ownership-exit.rlib.d",
+            "crates/runner/src/process_ownership.rs",
+            "-o",
+            "{operation_state}/verify.process-ownership-exit.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "process-ownership-exit-tests",
+      "kind": "test",
+      "path": "crates/runner-tests/tests/process_control.rs",
+      "tests_for": "process-ownership-exit",
+      "actions": {
+        "execute": {
+          "operation": "validate.rust-contracts.process-ownership-exit",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "process-ownership-exit"
           ]
         }
       }
