@@ -399,15 +399,6 @@ impl Gate {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Inventory {
-    fn metadata_creation_expiry(&self) -> Result<u64, String> {
-        let created = now()?;
-        let requested = created.saturating_add(self.policy.metadata_keep_seconds);
-        Ok(match self.policy.max_lifetime_seconds {
-            Some(window) => super::bounded_expiry(requested, created.saturating_add(window)),
-            None => requested,
-        })
-    }
-
     /// The held role is the existing owner's authority. Follow only reciprocal
     /// incoming edges of the requested original, preferring that role's direct
     /// members. Discovery uses one local metadata descriptor at a time; the
@@ -1425,33 +1416,6 @@ impl Inventory {
             }
         }
         Ok(())
-    }
-
-    // Old writers could restart the metadata TTL when a body or role member
-    // retired. The excluded, identity-checked directory is the same generation
-    // across atomic replacements of record.json.
-    fn metadata_directory_deadline(
-        &self,
-        directory: &Path,
-        stored: u64,
-        observed: u64,
-    ) -> Result<u64, String> {
-        if stored <= observed {
-            return Ok(stored);
-        }
-        let Some(window) = self.policy.max_lifetime_seconds else {
-            return Ok(stored);
-        };
-        let metadata = fs::symlink_metadata(directory).map_err(|e| e.to_string())?;
-        let birth = match metadata.created() {
-            Ok(time) => time.duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?,
-            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => return Ok(stored),
-            Err(error) => return Err(error.to_string()),
-        };
-        Ok(super::bounded_expiry(
-            stored,
-            birth.as_secs().saturating_add(window),
-        ))
     }
 
     fn prune_object(

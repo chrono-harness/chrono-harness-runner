@@ -38,6 +38,286 @@ pub struct Manifest {
 }
 
 
+/// A creation window is closed at its deadline. Clock rollback does not admit
+/// a reader before the recorded birth either.
+pub fn within_creation_window(created_at: u64, deadline: u64, observed: u64) -> (admitted: bool)
+    ensures admitted == (created_at <= observed && observed < deadline),
+{
+    created_at <= observed && observed < deadline
+}
+
+/// Completion and diagnostic requests never extend eligibility beyond birth's deadline.
+pub fn bounded_expiry(requested: u64, deadline: u64) -> (expires: u64)
+    ensures expires <= deadline, expires <= requested,
+        expires == if requested < deadline { requested } else { deadline },
+{
+    if requested < deadline { requested } else { deadline }
+}
+
+/// A missing birth is allowed for terminal accounting only.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(not(verus_keep_ghost), derive(Serialize, Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub struct Lifetime {
+    #[cfg_attr(not(verus_keep_ghost), serde(default, skip_serializing_if = "Option::is_none"))]
+    pub created_at: Option<u64>,
+    pub deadline: u64,
+}
+
+pub(crate) fn cap_expiry(requested: u64, window: Option<Lifetime>) -> (expires: u64)
+    ensures expires == match window {
+        None => requested,
+        Some(w) => if requested < w.deadline { requested } else { w.deadline },
+    },
+{
+    match window {
+        None => requested,
+        Some(w) => bounded_expiry(requested, w.deadline),
+    }
+}
+
+pub open spec fn eligible(window: Option<Lifetime>, observed: u64) -> bool {
+    match window {
+        None => true,
+        Some(w) => w.created_at is Some && w.created_at->Some_0 <= observed && observed < w.deadline,
+    }
+}
+
+pub(crate) fn admit_window(window: Option<Lifetime>, observed: u64) -> (out: Result<(), ()>)
+    ensures out.is_ok() == eligible(window, observed),
+{
+    if let Some(w) = window {
+        let Some(birth) = w.created_at else { return Err(()); };
+        if !within_creation_window(birth, w.deadline, observed) { return Err(()); }
+    }
+    Ok(())
+}
+
+/// A policy migration reads the previous binding before it fills a missing window.
+pub(crate) fn valid_window(window: Option<Lifetime>, phase: &str, expires: u64,
+    required: bool, batch: bool, tree: bool) -> (valid: bool)
+    ensures valid == match window {
+        None => !required && !batch,
+        Some(w) => w.deadline > 0 && expires <= w.deadline && (!batch || tree)
+            && match w.created_at {
+                None => phase@ == "disposing"@ || phase@ == "sealing"@,
+                Some(birth) => birth < w.deadline || (birth == w.deadline
+                    && (phase@ == "released"@ || phase@ == "disposing"@)),
+            },
+    },
+{
+    let Some(w) = window else { return !required && !batch; };
+    if w.deadline == 0 || expires > w.deadline || (batch && !tree) { return false; }
+    match w.created_at {
+        None => phase == "disposing" || phase == "sealing",
+        Some(birth) => w.deadline > birth
+            || (w.deadline == birth && (phase == "released" || phase == "disposing")),
+    }
+}
+
+pub(crate) fn metadata_expiry(birth: u64, keep: u64, window: Option<u64>) -> (expiry: u64)
+    ensures ({
+        let period = match window { Some(w) if w < keep => w, _ => keep };
+        expiry == if birth + period > u64::MAX { u64::MAX as int } else { birth + period }
+    }),
+{
+    let requested = birth.saturating_add(keep);
+    match window {
+        None => requested,
+        Some(w) => bounded_expiry(requested, birth.saturating_add(w)),
+    }
+}
+
+/// A retired directory's stored deadline can only be shortened.
+pub(crate) fn directory_deadline<B>(stored: u64, observed: u64, window: Option<u64>, birth: B)
+    -> (out: Result<u64, String>)
+    where B: FnOnce() -> Result<Option<u64>, String>,
+    requires stored > observed && window is Some ==> birth.requires(()),
+    ensures if stored <= observed || window is None { out == Ok::<u64,String>(stored) }
+        else {
+            exists|read: Result<Option<u64>,String>| #[trigger] birth.ensures((),read)
+                && match read {
+                    Err(e) => out == Err::<u64,String>(e),
+                    Ok(None) => out == Ok::<u64,String>(stored),
+                    Ok(Some(t)) => out is Ok && out->Ok_0 == if t + window->Some_0 < stored {
+                        t + window->Some_0
+                    } else { stored as int },
+                }
+        },
+        out is Ok ==> out->Ok_0 <= stored,
+{
+    if stored <= observed { return Ok(stored); }
+    let Some(period) = window else { return Ok(stored); };
+    let value = birth();
+    assert(birth.ensures((),value));
+    match value? {
+        Some(t) => Ok(bounded_expiry(stored, t.saturating_add(period))),
+        None => Ok(stored),
+    }
+}
+
+/// The clock and both identity reads refer to the same resolved original.
+#[verifier::prophetic]
+pub open spec fn confirmed<P,I,B,A,C,N>(path: P, expected: Seq<char>, seconds: u64,
+    identify: I, birth: B, recheck: A, clock: C, new: N, out: Result<Lifetime,String>) -> bool
+    where I: FnOnce(&P) -> Result<String,String>, B: FnOnce(&P) -> Result<u64,String>,
+          A: FnOnce(&P) -> Result<String,String>, C: FnOnce() -> Result<u64,String>,
+          N: FnOnce(u64,u64) -> Result<Lifetime,String>,
+{
+    exists|first:Result<String,String>| #[trigger] identify.ensures((&path,),first)
+        && match first {
+            Err(e) => out == Err::<Lifetime,String>(e),
+            Ok(id) => if id@ != expected {
+                out is Err && out->Err_0@ == "original identity changed before creation-window migration"@
+            } else {
+                exists|read:Result<u64,String>| #[trigger] birth.ensures((&path,),read)
+                    && match read {
+                        Err(e) => out == Err::<Lifetime,String>(e),
+                        Ok(t) => exists|second:Result<String,String>| #[trigger] recheck.ensures((&path,),second)
+                            && match second {
+                                Err(e) => out == Err::<Lifetime,String>(e),
+                                Ok(last) => if last@ != expected {
+                                    out is Err && out->Err_0@ == "original identity changed while reading birth evidence"@
+                                } else {
+                                    exists|now:Result<u64,String>| #[trigger] clock.ensures((),now)
+                                        && match now {
+                                            Err(e) => out == Err::<Lifetime,String>(e),
+                                            Ok(seen) => if t > seen {
+                                                out is Err && out->Err_0@ == "original birth time is in the future; preserve before migration"@
+                                            } else { new.ensures((t,seconds),out) },
+                                        }
+                                },
+                            },
+                    }
+            },
+        }
+}
+
+fn from_original<P,I,B,A,C,N>(path: &P, expected: &str, seconds: u64,
+    identify: I, birth: B, recheck: A, clock: C, new: N) -> (out: Result<Lifetime,String>)
+    where I: FnOnce(&P) -> Result<String,String>, B: FnOnce(&P) -> Result<u64,String>,
+          A: FnOnce(&P) -> Result<String,String>, C: FnOnce() -> Result<u64,String>,
+          N: FnOnce(u64,u64) -> Result<Lifetime,String>,
+    requires identify.requires((path,)), birth.requires((path,)), recheck.requires((path,)), clock.requires(()),
+        forall|t:u64| new.requires((t,seconds)),
+    ensures confirmed(*path,expected@,seconds,identify,birth,recheck,clock,new,out),
+{
+    let first = identify(path);
+    assert(identify.ensures((path,),first));
+    if first?.as_str() != expected {
+        return Err("original identity changed before creation-window migration".to_string());
+    }
+    let read = birth(path);
+    assert(birth.ensures((path,),read));
+    let t = read?;
+    let second = recheck(path);
+    assert(recheck.ensures((path,),second));
+    if second?.as_str() != expected {
+        return Err("original identity changed while reading birth evidence".to_string());
+    }
+    let now = clock();
+    assert(clock.ensures((),now));
+    if t > now? {
+        return Err("original birth time is in the future; preserve before migration".to_string());
+    }
+    new(t, seconds)
+}
+
+pub(crate) fn migrate<P,R,M,I,B,A,C,N>(existing: Option<Lifetime>, window: Option<u64>,
+    phase: &str, expires: u64, expected: &str, resolve: R, missing: M,
+    identify: I, birth: B, recheck: A, clock: C, new: N) -> (out: Result<Option<Lifetime>,String>)
+    where R: FnOnce() -> Result<P,String>, M: FnOnce(&P) -> bool,
+          I: FnOnce(&P) -> Result<String,String>, B: FnOnce(&P) -> Result<u64,String>,
+          A: FnOnce(&P) -> Result<String,String>, C: FnOnce() -> Result<u64,String>,
+          N: FnOnce(u64,u64) -> Result<Lifetime,String>,
+    requires existing is None && window is Some ==> (
+        resolve.requires(()) && clock.requires(())
+        && (forall|p:&P| identify.requires((p,))) && (forall|p:&P| birth.requires((p,)))
+        && (forall|p:&P| recheck.requires((p,)))
+        && (forall|t:u64| new.requires((t,window->Some_0)))
+        && (phase@ == "disposing"@ || phase@ == "sealing"@ ==> (forall|p:&P| missing.requires((p,))))),
+    ensures if existing is Some || window is None {
+        out == Ok::<Option<Lifetime>,String>(existing)
+    } else {
+        exists|resolved:Result<P,String>| #[trigger] resolve.ensures((),resolved)
+            && match resolved {
+                Err(e) => out == Err::<Option<Lifetime>,String>(e),
+                Ok(path) => {
+                    let terminal = phase@ == "disposing"@ || phase@ == "sealing"@;
+                    (terminal && missing.ensures((&path,),true) &&
+                    if expires == 0 {
+                        out is Err && out->Err_0@ == "terminal original has no finite expiry; preserve before migration"@
+                    } else {
+                        out == Ok::<Option<Lifetime>,String>(Some(Lifetime { created_at:None, deadline:expires }))
+                    }) || ((!terminal || missing.ensures((&path,),false)) &&
+                    exists|v:Result<Lifetime,String>| #[trigger] confirmed(path,expected@,window->Some_0,
+                        identify,birth,recheck,clock,new,v) && out == match v {
+                            Ok(w) => Ok(Some(w)), Err(e) => Err(e),
+                        })
+                },
+            }
+    },
+{
+    let Some(seconds) = window else { return Ok(existing); };
+    if existing.is_some() { return Ok(existing); }
+    let resolved = resolve();
+    assert(resolve.ensures((),resolved));
+    let path = resolved?;
+    if phase == "disposing" || phase == "sealing" {
+        let absent = missing(&path);
+        assert(missing.ensures((&path,),absent));
+        if absent {
+            if expires == 0 {
+                return Err("terminal original has no finite expiry; preserve before migration".to_string());
+            }
+            return Ok(Some(Lifetime { created_at: None, deadline: expires }));
+        }
+    }
+    let result = from_original(&path, expected, seconds, identify, birth, recheck, clock, new);
+    Ok(Some(result?))
+}
+
+/// Lookup returns None only for an absent original. A present original may
+/// legitimately have no deadline under the previous policy.
+pub enum Denial { Missing, Closed(usize) }
+
+#[verifier::prophetic]
+pub open spec fn accepted<F>(id: String, at: u64, lookup: F) -> bool
+    where F: Fn(&String) -> Option<Option<Lifetime>>,
+{
+    exists|w:Option<Lifetime>| #[trigger] lookup.ensures((&id,),Some(w)) && eligible(w,at)
+}
+
+pub(crate) fn admit_ids<F>(ids: &[String], at: u64, lookup: F) -> (out: Result<(),Denial>)
+    where F: Fn(&String) -> Option<Option<Lifetime>>,
+    requires forall|id:&String| lookup.requires((id,)),
+    ensures match out {
+        Ok(()) => forall|i:int| 0 <= i < ids.len() ==> accepted(#[trigger] ids@[i],at,lookup),
+        Err(reason) => exists|i:int| 0 <= i < ids.len()
+            && (forall|j:int| 0 <= j < i ==> accepted(#[trigger] ids@[j],at,lookup))
+            && match reason {
+                Denial::Missing => lookup.ensures((&(#[trigger] ids@[i]),),None),
+                Denial::Closed(index) => index == i && exists|w:Option<Lifetime>|
+                    #[trigger] lookup.ensures((&ids@[i],),Some(w)) && !eligible(w,at),
+            },
+    },
+{
+    let mut i = 0;
+    while i < ids.len()
+        invariant i <= ids.len(), forall|id:&String| lookup.requires((id,)),
+            forall|j:int| 0 <= j < i ==> accepted(#[trigger] ids@[j],at,lookup),
+        decreases ids.len() - i,
+    {
+        let row = lookup(&ids[i]);
+        assert(lookup.ensures((&ids@[i as int],),row));
+        let Some(window) = row else { return Err(Denial::Missing); };
+        if admit_window(window, at).is_err() { return Err(Denial::Closed(i)); }
+        assert(accepted(ids@[i as int],at,lookup));
+        i += 1;
+    }
+    Ok(())
+}
+
 pub fn entry_bytes(directory: bool, file: bool, symlink: bool, len: u64) -> (size: Option<u64>)
     ensures
         size.is_some() == (directory || file || symlink),
@@ -449,6 +729,113 @@ pub(crate) fn advance<O,L,F>(manifest:&mut Manifest, path:&str, limit:usize,
 use crate::artifact_disposal::{entry_path, identity};
 #[cfg(not(verus_keep_ghost))]
 use std::{fs, path::Path};
+
+#[cfg(not(verus_keep_ghost))]
+use super::super::{Inventory, Ledger, Output, no_symlink_parents, now};
+#[cfg(not(verus_keep_ghost))]
+use std::time::UNIX_EPOCH;
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary e913c400e62f4ca6adfda8137f998387c669f27b16e92b46bb06cc92ccd5ef86 Formats the original diagnostic for the ID refused by admit_window.
+fn closed(id: &str) -> String {
+    format!(
+        "output creation deadline closed: {id}; transfer valuable bytes and consumers before expiry"
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Output {
+    // verus-boundary 7753918fdc2a722c4c1a04d9d416acd8814d041061da786f46fe6a1421f0faee Passes the stored lifetime to the verified expiry cap.
+    pub(in super::super) fn bound_expiry(&self, requested: u64) -> u64 {
+        cap_expiry(requested, self.lifetime.clone())
+    }
+
+    // verus-boundary ec1faf51f91ab0f42cc1d2735e2ab26429de286ef9252de23517ef9473b208f4 Attaches the output identifier to a verified admission error.
+    pub(in super::super) fn admit(&self, observed: u64) -> Result<(), String> {
+        admit_window(self.lifetime.clone(), observed).map_err(|()| closed(&self.id))
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Inventory {
+    // verus-boundary 0d2d7d43864dab40b049da435a3d3a2c1b7253748274b027342babba84aba631 Supplies one clock reading and exact ledger lookups. Renders the first rejection from admit_ids.
+    pub(in super::super) fn admit(&self, ledger: &Ledger, ids: &[String]) -> Result<(), String> {
+        admit_ids(ids, now()?, |id| {
+            ledger
+                .outputs
+                .iter()
+                .find(|output| output.id == *id)
+                .map(|o| o.lifetime.clone())
+        })
+        .map_err(|reason| match reason {
+            Denial::Missing => "required original unavailable".to_string(),
+            Denial::Closed(i) => closed(&ids[i]),
+        })
+    }
+
+    // verus-boundary c05f137aed306a2bfb15699ae725a15178718dc52362d27a1f31a5ef3c788e05 Supplies OS path, identity, birth and clock observations to migrate. Lifetime::new uses the checked deadline_from.
+    pub(in super::super) fn lifetime_for_existing(
+        &self,
+        output: &Output,
+        window: Option<u64>,
+    ) -> Result<Option<Lifetime>, String> {
+        migrate(
+            output.lifetime.clone(),
+            window,
+            &output.phase,
+            output.expires,
+            &output.identity,
+            || no_symlink_parents(&self.root, &output.path),
+            |path| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+            |path| identity(path),
+            |path| {
+                let time = fs::symlink_metadata(path)
+                    .map_err(|e| e.to_string())?
+                    .created()
+                    .map_err(|e| {
+                        format!("original birth time unavailable; preserve before migration: {e}")
+                    })?;
+                Ok(time
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_secs())
+            },
+            |path| identity(path),
+            now,
+            Lifetime::new,
+        )
+    }
+
+    // verus-boundary 1288ed595e4fd3e3013fc6af48ca1360569300a04d937abea1dc786f42c65a92 Reads wall time and configured retention periods for metadata_expiry.
+    pub(in super::super) fn metadata_creation_expiry(&self) -> Result<u64, String> {
+        Ok(metadata_expiry(
+            now()?,
+            self.policy.metadata_keep_seconds,
+            self.policy.max_lifetime_seconds,
+        ))
+    }
+
+    // verus-boundary a8bf185c103e69aec40d9c8fa2d10fbff7d23ec7f7d2f78f5e00624448ac86da Converts the OS birth timestamp to Unix seconds. Only an unsupported timestamp supplies no observation.
+    pub(in super::super) fn metadata_directory_deadline(
+        &self,
+        directory: &Path,
+        stored: u64,
+        observed: u64,
+    ) -> Result<u64, String> {
+        directory_deadline(stored, observed, self.policy.max_lifetime_seconds, || {
+            let metadata = fs::symlink_metadata(directory).map_err(|e| e.to_string())?;
+            match metadata.created() {
+                Ok(time) => Ok(Some(
+                    time.duration_since(UNIX_EPOCH)
+                        .map_err(|e| e.to_string())?
+                        .as_secs(),
+                )),
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        })
+    }
+}
 
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 69f0d3ac0edbd39630237bd9a547673e0de48ad593c5c9c9d996d5ca64e3135e Serializes Unix metadata fields into the existing on-disk timestamp format.

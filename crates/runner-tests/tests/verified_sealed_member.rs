@@ -14,6 +14,115 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn creation_window_distinguishes_cleanup_from_new_readers() {
+    let cleanup = valid_window(Some(Lifetime { created_at: None, deadline: 19 }), "sealing", 19, true, false, false);
+    let reader = admit_window(Some(Lifetime { created_at: None, deadline: 19 }), 10);
+    let forged = valid_window(Some(Lifetime { created_at: None, deadline: 19 }), "released", 19, true, false, false);
+    let legacy = valid_window(None, "released", 19, false, false, false);
+    let required = valid_window(None, "released", 19, true, false, false);
+    let batch = valid_window(None, "released", 19, false, true, true);
+    assert(cleanup && reader is Err && !forged && legacy && !required && !batch);
+}
+
+#[cfg(verus_keep_ghost)]
+fn creation_admission_is_half_open_and_never_extends_expiry() {
+    let rollback = admit_window(Some(Lifetime { created_at: Some(10), deadline: 15 }), 9);
+    let first = admit_window(Some(Lifetime { created_at: Some(10), deadline: 15 }), 10);
+    let last = admit_window(Some(Lifetime { created_at: Some(10), deadline: 15 }), 14);
+    let expired = admit_window(Some(Lifetime { created_at: Some(10), deadline: 15 }), 15);
+    let allowed = cap_expiry(14, Some(Lifetime { created_at: Some(10), deadline: 15 }));
+    let clipped = cap_expiry(20, Some(Lifetime { created_at: Some(10), deadline: 15 }));
+    let early = valid_window(Some(Lifetime { created_at: Some(10), deadline: 15 }), "publishing", 16, true, false, false);
+    assert(rollback is Err && first is Ok && last is Ok && expired is Err);
+    assert(allowed == 14 && clipped == 15 && !early);
+    let release = valid_window(Some(Lifetime { created_at: Some(15), deadline: 15 }), "released", 15, true, true, true);
+    let pending = valid_window(Some(Lifetime { created_at: Some(15), deadline: 15 }), "sealing", 15, true, false, true);
+    let file = valid_window(Some(Lifetime { created_at: Some(15), deadline: 15 }), "released", 15, true, true, false);
+    assert(release && !pending && !file);
+}
+
+#[cfg(verus_keep_ghost)]
+fn batch_admission_returns_the_first_denial() {
+    let lookup = |id:&String| -> (row:Option<Option<Lifetime>>)
+        ensures row == (if id@ == "legacy"@ { Some(None) } else if id@ == "late"@ {
+            Some(Some(Lifetime {created_at:Some(3),deadline:8}))
+        } else { None }),
+    {
+        if id.as_str() == "legacy" { Some(None) }
+        else if id.as_str() == "late" { Some(Some(Lifetime {created_at:Some(3),deadline:8})) }
+        else { None }
+    };
+    let ids = vec!["legacy".to_string(), "late".to_string(), "unknown".to_string()];
+    let closed = admit_ids(&ids, 8, lookup);
+    let missing = admit_ids(&ids, 7, lookup);
+    assert(closed == Err::<(),Denial>(Denial::Closed(1)));
+    assert(missing == Err::<(),Denial>(Denial::Missing));
+}
+
+#[cfg(verus_keep_ghost)]
+fn directory_ttl_cannot_restart_after_replacement() {
+    let birth = || -> (r:Result<Option<u64>,String>) ensures r == Ok::<Option<u64>,String>(Some(10u64)),
+        { Ok(Some(10)) };
+    let prior = directory_deadline(90, 20, Some(15), birth);
+    let unsupported = directory_deadline(90, 20, Some(15),
+        || -> (r:Result<Option<u64>,String>) ensures r == Ok::<Option<u64>,String>(None), { Ok(None) });
+    let expired = directory_deadline(20, 20, Some(15),
+        || -> Result<Option<u64>,String> requires false, { panic!(); });
+    let missing = directory_deadline(90, 20, Some(15),
+        || -> (r:Result<Option<u64>,String>) ensures r is Err, { Err("read".to_string()) });
+    let saturated = metadata_expiry(u64::MAX - 1, 9, Some(4));
+    let short = metadata_expiry(10, 7, Some(2));
+    assert(prior == Ok::<u64,String>(25) && unsupported == Ok::<u64,String>(90));
+    assert(expired == Ok::<u64,String>(20) && missing is Err);
+    assert(saturated == u64::MAX && short == 12);
+}
+
+#[cfg(verus_keep_ghost)]
+fn previous_deadline_is_authoritative_without_disk_access() {
+    let w = Lifetime { created_at: Some(3), deadline: 10 };
+    let kept = migrate(Some(w), Some(300), "released", 10, "id",
+        || -> Result<u8,String> requires false, { panic!(); },
+        |_:&u8| -> bool requires false, { panic!(); },
+        |_:&u8| -> Result<String,String> requires false, { panic!(); },
+        |_:&u8| -> Result<u64,String> requires false, { panic!(); },
+        |_:&u8| -> Result<String,String> requires false, { panic!(); },
+        || -> Result<u64,String> requires false, { panic!(); },
+        |_:u64,_:u64| -> Result<Lifetime,String> requires false, { panic!(); });
+    assert(kept == Ok::<Option<Lifetime>,String>(Some(w)));
+}
+
+#[cfg(verus_keep_ghost)]
+fn absent_terminal_needs_a_finite_prior_expiry() {
+    let resolve = || -> (p:Result<u8,String>) ensures p is Ok, { Ok(5) };
+    let absent = |_:&u8| -> (b:bool) ensures b, { true };
+    let identity = |_:&u8| -> Result<String,String> { Err("missing".to_string()) };
+    let birth = |_:&u8| -> Result<u64,String> { Err("missing".to_string()) };
+    let clock = || -> Result<u64,String> { Ok(1) };
+    let build = |_:u64,_:u64| -> Result<Lifetime,String> { Err("unexpected".to_string()) };
+    let ok = migrate(None,Some(60),"disposing",21,"id",resolve,absent,identity,birth,identity,clock,build);
+    let bad = migrate(None,Some(60),"sealing",0,"id",resolve,absent,identity,birth,identity,clock,build);
+    assert(ok == Ok::<Option<Lifetime>,String>(Some(Lifetime { created_at:None, deadline:21 })));
+    assert(bad is Err && bad->Err_0@ == "terminal original has no finite expiry; preserve before migration"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn migration_rechecks_identity_before_using_birth() {
+    let resolve = || -> (p:Result<u8,String>) ensures p is Ok, { Ok(5) };
+    let absent = |_:&u8| -> bool requires false, { panic!(); };
+    let identity = |_:&u8| -> (id:Result<String,String>) ensures id is Ok && id->Ok_0@ == "id"@,
+        { Ok("id".to_string()) };
+    let other = |_:&u8| -> (id:Result<String,String>) ensures id is Ok && id->Ok_0@ == "other"@,
+        { Ok("other".to_string()) };
+    let birth = |_:&u8| -> (r:Result<u64,String>) ensures r == Ok::<u64,String>(10), { Ok(10) };
+    let clock = || -> (r:Result<u64,String>) ensures r == Ok::<u64,String>(9), { Ok(9) };
+    let build = |_:u64,_:u64| -> Result<Lifetime,String> { Err("unexpected".to_string()) };
+    let changed = migrate(None,Some(60),"released",20,"id",resolve,absent,identity,birth,other,clock,build);
+    let future = migrate(None,Some(60),"released",20,"id",resolve,absent,identity,birth,identity,clock,build);
+    assert(changed is Err && changed->Err_0@ == "original identity changed while reading birth evidence"@);
+    assert(future is Err && future->Err_0@ == "original birth time is in the future; preserve before migration"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn fixture(directory:bool, bytes:u64) -> (out: Entry)
     ensures out.directory == directory, out.bytes == bytes, out.identity@ == "id"@,
         out.stamp@ == "time"@, out.path@ == "dir"@,

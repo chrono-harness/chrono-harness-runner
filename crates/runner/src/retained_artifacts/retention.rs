@@ -34,23 +34,8 @@ pub fn accounting_releases(completing: bool, sealed: bool) -> (released: bool)
 {
     completing && sealed
 }
-
-/// A creation window is closed at its deadline. Clock rollback does not admit
-/// a reader before the recorded birth either.
-pub fn within_creation_window(created_at: u64, deadline: u64, observed: u64) -> (admitted: bool)
-    ensures admitted == (created_at <= observed && observed < deadline),
-{
-    created_at <= observed && observed < deadline
 }
-
-/// Completion and diagnostic requests never extend eligibility beyond birth's deadline.
-pub fn bounded_expiry(requested: u64, deadline: u64) -> (expires: u64)
-    ensures expires <= deadline, expires <= requested,
-        expires == if requested < deadline { requested } else { deadline },
-{
-    if requested < deadline { requested } else { deadline }
-}
-}
+pub use manifest::seal_policy::{bounded_expiry, within_creation_window};
 
 #[cfg(not(verus_keep_ghost))]
 use crate::{decode, no_symlink_parents, ownership::Lease, sha256};
@@ -221,17 +206,8 @@ struct Creation {
     parent_identity: String,
     staged: String,
 }
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 #[cfg(not(verus_keep_ghost))]
-struct Lifetime {
-    /// Missing only for a terminal record migrated after its physical original
-    /// disappeared. Its existing deadline remains authoritative; no birth is
-    /// reconstructed and no reader can be admitted through this record.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    created_at: Option<u64>,
-    deadline: u64,
-}
+use manifest::seal_policy::Lifetime;
 #[derive(Clone, Copy, PartialEq)]
 #[cfg(not(verus_keep_ghost))]
 enum NewOutput {
@@ -277,27 +253,6 @@ struct Output {
     creation: Option<Creation>,
     #[serde(default)]
     overflow_disposal: bool,
-}
-#[cfg(not(verus_keep_ghost))]
-impl Output {
-    fn bound_expiry(&self, requested: u64) -> u64 {
-        self.lifetime.as_ref().map_or(requested, |window| {
-            bounded_expiry(requested, window.deadline)
-        })
-    }
-    fn admit(&self, observed: u64) -> Result<(), String> {
-        if self.lifetime.as_ref().is_some_and(|window| {
-            window.created_at.is_none_or(|created_at| {
-                !within_creation_window(created_at, window.deadline, observed)
-            })
-        }) {
-            return Err(format!(
-                "output creation deadline closed: {}; transfer valuable bytes and consumers before expiry",
-                self.id
-            ));
-        }
-        Ok(())
-    }
 }
 
 // A round owns typed records for only the explicitly addressed graph.
@@ -964,21 +919,16 @@ impl Inventory {
             crate::relative_path(&o.path)?;
             crate::relative_path(&o.lease)?;
             if !ids.insert(o.id.clone())
-                || o.lifetime.as_ref().is_some_and(|window| {
-                    window.deadline == 0
-                        || window.created_at.is_some_and(|created_at| {
-                            window.deadline < created_at
-                                || (window.deadline == created_at
-                                    && !matches!(o.phase.as_str(), "released" | "disposing"))
-                        })
-                        || (window.created_at.is_none()
-                            && !matches!(o.phase.as_str(), "disposing" | "sealing"))
-                        || o.expires > window.deadline
-                })
-                || (self.policy.max_lifetime_seconds.is_some()
-                    && o.lifetime.is_none()
-                    && policy_digest == sha256(&self.policy_bytes))
-                || (o.batch_directory && (!o.tree || o.lifetime.is_none()))
+                || !manifest::seal_policy::valid_window(
+                    o.lifetime.clone(),
+                    &o.phase,
+                    o.expires,
+                    self.policy.max_lifetime_seconds.is_some()
+                        && o.lifetime.is_none()
+                        && policy_digest == sha256(&self.policy_bytes),
+                    o.batch_directory,
+                    o.tree,
+                )
                 || o.path.len() > 4096
                 || o.byte_limit
                     .is_some_and(|n| n == 0 || n > self.policy.max_output_bytes)
@@ -1049,74 +999,6 @@ impl Inventory {
             }
         }
         Ok(l)
-    }
-    // Only newly admitted members are checked. Release, preservation and
-    // retirement must remain possible after a deadline, without inventing a
-    // successful domain result or ignoring a live capability.
-    fn admit(&self, ledger: &Ledger, ids: &[String]) -> Result<(), String> {
-        let observed = now()?;
-        for id in ids {
-            ledger
-                .outputs
-                .iter()
-                .find(|output| output.id == *id)
-                .ok_or("required original unavailable")?
-                .admit(observed)?;
-        }
-        Ok(())
-    }
-    fn lifetime_for_existing(
-        &self,
-        output: &Output,
-        window: Option<u64>,
-    ) -> Result<Option<Lifetime>, String> {
-        let Some(seconds) = window else {
-            return Ok(output.lifetime.clone());
-        };
-        // A previously migrated lifetime is authoritative. Re-running policy
-        // migration must not erase its birth evidence or change its deadline,
-        // including when the physical original has since disappeared.
-        if output.lifetime.is_some() {
-            return Ok(output.lifetime.clone());
-        }
-        let path = no_symlink_parents(&self.root, &output.path)?;
-        // This is a deadline for terminal accounting, not evidence of birth or
-        // domain completion. Keep the old boundary and forbid new consumers.
-        if matches!(output.phase.as_str(), "disposing" | "sealing")
-            && matches!(
-                fs::symlink_metadata(&path),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            )
-        {
-            if output.expires == 0 {
-                return Err(
-                    "terminal original has no finite expiry; preserve before migration".into(),
-                );
-            }
-            return Ok(Some(Lifetime {
-                created_at: None,
-                deadline: output.bound_expiry(output.expires),
-            }));
-        }
-        if identity(&path)? != output.identity {
-            return Err("original identity changed before creation-window migration".into());
-        }
-        let created_at = fs::symlink_metadata(&path)
-            .map_err(|e| e.to_string())?
-            .created()
-            .map_err(|e| {
-                format!("original birth time unavailable; preserve before migration: {e}")
-            })?
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs();
-        if identity(&path)? != output.identity {
-            return Err("original identity changed while reading birth evidence".into());
-        }
-        if created_at > now()? {
-            return Err("original birth time is in the future; preserve before migration".into());
-        }
-        Ok(Some(Lifetime::new(created_at, seconds)?))
     }
     fn save(&self, l: &Ledger, gate: &Gate) -> Result<(), String> {
         self.stable(gate)?;
