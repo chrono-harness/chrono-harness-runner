@@ -145,6 +145,8 @@ pub use verified_status::{CheckResult, Status};
 pub mod wire;
 #[cfg(not(verus_keep_ghost))]
 use crate::process_error::{ErrorRecord, Failure, NativeIoError};
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_limits::process_failures;
 #[cfg(unix)]
 #[cfg(not(verus_keep_ghost))]
 pub use publication::NativeOutput;
@@ -1876,11 +1878,13 @@ fn run_process_inner_with_stdout(
         // Record the child's original terminal signal before cleanup can kill
         // the owned group. Engine cancellation and bounds keep their own cause.
         #[cfg(unix)]
-        if failure.is_none() {
+        {
             use std::os::unix::process::ExitStatusExt;
-            if let Some(signal) = status.as_ref().and_then(ExitStatusExt::signal) {
-                failure = Some(format!("process terminated by signal {signal} (pid {pid})"));
-            }
+            failure = process_failures::terminal_signal(
+                failure,
+                || status.as_ref().and_then(ExitStatusExt::signal),
+                |signal| format!("process terminated by signal {signal} (pid {pid})"),
+            );
         }
         #[cfg(unix)]
         tracing::debug!(
@@ -1895,11 +1899,10 @@ fn run_process_inner_with_stdout(
         let descendants_joined = false;
         #[cfg(unix)]
         if !descendants_joined {
-            if failure_detail.is_none() {
-                failure_detail = failure
-                    .as_ref()
-                    .map(|message| Failure::new("E_PROCESS", message.clone()));
-            }
+            failure_detail =
+                process_failures::primary(failure_detail, failure.as_ref(), |message| {
+                    Failure::new("E_PROCESS", message.clone())
+                });
             let cleanup = Failure::new(
                 "E_PROCESS_OWNERSHIP_CLEANUP",
                 "nested owner did not acknowledge joined completion",
@@ -1909,10 +1912,11 @@ fn run_process_inner_with_stdout(
                 "ownership_after_cleanup",
                 child.ownership.monitor_observation(),
             );
-            failure_detail = Some(match failure_detail.take() {
-                Some(original) => original.with_related("ownership_cleanup", cleanup),
-                None => cleanup,
-            });
+            failure_detail = Some(process_failures::subsequent(
+                failure_detail,
+                cleanup,
+                |original, cleanup| original.with_related("ownership_cleanup", cleanup),
+            ));
             let original = failure
                 .take()
                 .unwrap_or_else(|| "process ownership cleanup failed".into());
@@ -1941,13 +1945,16 @@ fn run_process_inner_with_stdout(
                         format!("process join: {e}"),
                         NativeIoError::new(e),
                     );
-                    failure_detail = Some(match failure_detail.take() {
-                        Some(original) => original.with_related("process_join", join),
-                        None if original.is_empty() => join,
-                        None => {
-                            Failure::new("E_PROCESS", original).with_related("process_join", join)
-                        }
-                    });
+                    let primary = process_failures::primary(
+                        failure_detail,
+                        process_failures::join_message(original),
+                        |message| Failure::new("E_PROCESS", message),
+                    );
+                    failure_detail = Some(process_failures::subsequent(
+                        primary,
+                        join,
+                        |original, join| original.with_related("process_join", join),
+                    ));
                 }
             }
         }
@@ -1978,10 +1985,10 @@ fn run_process_inner_with_stdout(
                     errno: result.as_ref().err().and_then(|e| e.raw_os_error()),
                 };
                 // A child can finish successfully without consuming its entire input.
-                let error = result
-                    .err()
-                    .filter(|e| e.kind() != std::io::ErrorKind::BrokenPipe)
-                    .map(|e| {
+                let error = process_failures::input_failure(
+                    result,
+                    |e| e.kind() == std::io::ErrorKind::BrokenPipe,
+                    |e| {
                         Failure::wrap(
                             "E_PROCESS_STDIN",
                             format!("stdin write: {e}"),
@@ -1989,40 +1996,36 @@ fn run_process_inner_with_stdout(
                         )
                         .at("written", bytes)
                         .at("requested", input.len())
-                    });
+                    },
+                );
                 (Some(write), error)
             }
         };
         let a = stdout_result.map_err(|_| "stdout reader panicked")?;
         let b = stderr_result.map_err(|_| "stderr reader panicked")?;
-        if exceeded.load(Ordering::Relaxed)
-            && failure.as_deref() != Some("process output limit exceeded")
-        {
-            failure = Some(match failure {
-                Some(original) => format!("{original}; process output limit exceeded"),
-                None => "process output limit exceeded".into(),
+        failure =
+            process_failures::output_limit(failure, exceeded.load(Ordering::Relaxed), |original| {
+                format!("{original}; process output limit exceeded")
             });
-        }
         let launch_publication_failed = publication_failure.is_some();
-        if failure_detail.is_none() {
-            failure_detail = failure
-                .as_ref()
-                .map(|message| Failure::new("E_PROCESS", message.clone()));
-        }
-        for error in publication_failure
-            .into_iter()
-            .chain(stdin_error)
-            .chain(a.failures)
-            .chain(b.failures)
-        {
+        failure_detail = process_failures::primary(failure_detail, failure.as_ref(), |message| {
+            Failure::new("E_PROCESS", message.clone())
+        });
+        for error in process_failures::evidence_order(
+            publication_failure,
+            stdin_error,
+            a.failures,
+            b.failures,
+        ) {
             failure = Some(match failure {
                 Some(original) => format!("{original}; {error}"),
                 None => error.to_string(),
             });
-            failure_detail = Some(match failure_detail.take() {
-                Some(original) => original.with_related("process_evidence", error),
-                None => error,
-            });
+            failure_detail = Some(process_failures::subsequent(
+                failure_detail,
+                error,
+                |original, error| original.with_related("process_evidence", error),
+            ));
         }
         let stdout_complete = a.complete;
         let stderr_complete = b.complete;

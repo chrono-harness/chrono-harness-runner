@@ -19,6 +19,8 @@ pub fn received_source<T, F>(writer: Option<T>, wire: F) -> (source: Option<T>)
 }
 
 #[cfg(not(verus_keep_ghost))]
+use crate::verified_limits::process_failures;
+#[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize};
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
@@ -110,19 +112,26 @@ impl Error for NativeIoError {
 }
 #[cfg(not(verus_keep_ghost))]
 impl RecordedError for NativeIoError {
+    // verus-boundary 2f3cc4c61c3c96d2abf79e8d1bf26e96edb22d5b09f0f5577b6a091d916e0c48 Read std::io errors and downcast the payload for io_payload and native_code, then box the resulting wire nodes.
     fn error_node(&self) -> ErrorNode {
         let kind = format!("{:?}", self.0.kind());
         let mut io = ErrorNode::new("std::io::Error", format!("io::{kind}"), self.to_string());
         io.context.insert("kind".into(), json!(kind));
-        io.native_code = self.0.raw_os_error().map(i64::from);
-        if let Some(source) = self.0.get_ref() {
-            if let Some(recorded) = source.downcast_ref::<Failure>() {
+        io.native_code = process_failures::native_code(self.0.raw_os_error());
+        let io = process_failures::io_payload(
+            io,
+            self.0.get_ref(),
+            |source| source.downcast_ref::<Failure>(),
+            |mut io, recorded| {
                 io.source = Some(Box::new(recorded.error_node()));
-            } else {
+                io
+            },
+            |mut io| {
                 io.context
                     .insert("custom_source".into(), json!("not_recorded"));
-            }
-        }
+                io
+            },
+        );
         let mut cause = ErrorNode::new(
             std::any::type_name::<Self>(),
             "E_NATIVE_IO",
@@ -165,8 +174,9 @@ impl Failure {
         error.source = Some(Box::new(source));
         error
     }
+    // verus-boundary 3a6d723b03809a0f435227534ff0ec5c7651af8d410ee5a3df7cd0c9666a3283 Convert the role and box the dynamic error for push_related.
     pub fn with_related(mut self, role: impl Into<String>, error: impl RecordedError) -> Self {
-        self.related.push((role.into(), Box::new(error)));
+        process_failures::push_related(&mut self.related, role.into(), Box::new(error));
         self
     }
     pub fn related(&self) -> impl Iterator<Item = (&str, &dyn RecordedError)> {
@@ -189,22 +199,23 @@ impl fmt::Display for Failure {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Error for Failure {
+    // verus-boundary 97b72c87d0726cb53341585523b386657ac02ef86b615fa3fd199352475cde17 Expose the boxed RecordedError as a borrowed std::error::Error through record_source.
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.source.as_deref().map(|e| e as &dyn Error)
+        process_failures::record_source(self.source.as_deref(), |e| e as &dyn Error)
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl RecordedError for Failure {
+    // verus-boundary 31133cae50ada2f988516c36b710fafc84a5102671b7cdeef8555c18086c0b3c Clone the wire fields and dispatch trait objects through record_source and project_related.
     fn error_node(&self) -> ErrorNode {
         let mut node = self.node.clone();
-        node.source = self.source.as_ref().map(|e| Box::new(e.error_node()));
-        node.related = self
-            .related()
-            .map(|(role, error)| RelatedError {
-                role: role.into(),
+        node.source =
+            process_failures::record_source(self.source.as_ref(), |e| Box::new(e.error_node()));
+        node.related =
+            process_failures::project_related(&self.related, |role, error| RelatedError {
+                role: role.clone(),
                 error: error.error_node(),
-            })
-            .collect();
+            });
         node
     }
 }
@@ -217,8 +228,9 @@ impl fmt::Display for ErrorNode {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Error for ErrorNode {
+    // verus-boundary b0621c812e86ac6fcd60e24a08128ea86cc7ce0e9f91b105c3b16d4161147e13 Borrow the boxed wire node as a std::error::Error through record_source.
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.source.as_deref().map(|node| node as &dyn Error)
+        process_failures::record_source(self.source.as_deref(), |node| node as &dyn Error)
     }
 }
 #[cfg(not(verus_keep_ghost))]
@@ -257,9 +269,10 @@ impl fmt::Display for ReceivedError {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Error for ReceivedError {
+    // verus-boundary c862f606dde967bb328e5871d3453edf8ca997714c768ace501cff294b745420 Borrow the native writer and wire error as trait objects for received_source.
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         received_source(
-            self.writer.as_ref().map(|error| error as &dyn Error),
+            process_failures::record_source(self.writer.as_ref(), |error| error as &dyn Error),
             || self.node.source(),
         )
     }
