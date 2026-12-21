@@ -327,19 +327,14 @@ pub open spec fn rows_checked<'a,T,S,F>(rows: &'a [T], initial: S, check: F, sta
     &&& 1 <= states.len() <= rows.len() + 1
     &&& states[0] == initial
     &&& forall|j:int| 0 <= j < states.len()-1 ==>
-        #[trigger] check.ensures((states[j],&rows@[j]),Ok::<S,String>(states[j+1]))
+        check.ensures((states[j],&(#[trigger] rows@[j])),Ok::<S,String>(states[j+1]))
 }
 
 pub(crate) fn check_rows<'a,T,S,F>(rows: &'a [T], initial: S, check: F)
     -> (out: Result<S,String>)
     where F: Fn(S,&'a T) -> Result<S,String>,
     requires forall|s:S, row:&'a T| check.requires((s,row)),
-    ensures exists|states:Seq<S>| #[trigger] rows_checked(rows,initial,check,states)
-        && match out {
-            Ok(s) => states.len() == rows.len()+1 && states.last() == s,
-            Err(e) => states.len() <= rows.len()
-                && check.ensures((states.last(),&rows@[states.len()-1]),Err::<S,String>(e)),
-        },
+    ensures indexed(rows,initial,check,out),
 {
     let mut state = initial;
     let ghost mut states = seq![initial];
@@ -373,6 +368,234 @@ pub(crate) fn check_rows<'a,T,S,F>(rows: &'a [T], initial: S, check: F)
     }
     assert(rows_checked(rows,initial,check,states));
     Ok(state)
+}
+
+/// Only a complete index may be used to resolve references. Forward
+/// references are valid, and no consumer is consulted on a failed output.
+#[verifier::prophetic]
+pub open spec fn indexed<'a,T,S,F>(rows: &'a [T], initial: S, check: F, result: Result<S,String>) -> bool
+    where F: Fn(S,&'a T) -> Result<S,String>,
+{
+    exists|states:Seq<S>| #[trigger] rows_checked(rows,initial,check,states)
+        && match result {
+            Ok(s) => states.len() == rows.len()+1 && states.last() == s,
+            Err(e) => states.len() <= rows.len()
+                && check.ensures((states.last(),&rows@[states.len()-1]),Err::<S,String>(e)),
+        }
+}
+
+#[verifier::prophetic]
+pub open spec fn resolved<'a,T,S,D>(row: &'a T, ids: S, dependency: D) -> bool
+    where D: Fn(&S,&'a T) -> Result<(),String>,
+{
+    exists|r:Result<(),String>| #[trigger] dependency.ensures((&ids,row),r) && r is Ok
+}
+
+#[verifier::prophetic]
+pub open spec fn dependencies_ok<'a,T,S,D>(rows: &'a [T], ids: S, dependency: D, n: int) -> bool
+    where D: Fn(&S,&'a T) -> Result<(),String>,
+{
+    0 <= n <= rows.len() && forall|i:int| 0 <= i < n ==>
+        #[trigger] resolved(&rows@[i],ids,dependency)
+}
+
+pub(crate) fn check_inventory<'a,T,S,F,D,C>(rows: &'a [T], initial: S, check: F, dependency: D, consumers: C)
+    -> (out: Result<(),String>)
+    where F: Fn(S,&'a T) -> Result<S,String>,
+        D: Fn(&S,&'a T) -> Result<(),String>, C: FnOnce(&S) -> Result<(),String>,
+    requires forall|s:S, row:&'a T| check.requires((s,row)),
+        forall|s:&S, row:&'a T| indexed(rows,initial,check,Ok::<S,String>(*s))
+            ==> #[trigger] dependency.requires((s,row)),
+        forall|s:&S| indexed(rows,initial,check,Ok::<S,String>(*s))
+            && dependencies_ok(rows,*s,dependency,rows.len() as int)
+            ==> #[trigger] consumers.requires((s,)),
+    ensures (out is Err && indexed(rows,initial,check,Err::<S,String>(out->Err_0)))
+        || exists|ids:S| #[trigger] indexed(rows,initial,check,Ok::<S,String>(ids))
+            && ((out is Err && exists|i:int| #[trigger] dependencies_ok(rows,ids,dependency,i)
+                && i < rows.len() && dependency.ensures((&ids,&rows@[i]),out))
+                || (dependencies_ok(rows,ids,dependency,rows.len() as int)
+                    && consumers.ensures((&ids,),out))),
+{
+    let collected = check_rows(rows,initial,check);
+    assert(indexed(rows,initial,check,collected));
+    let ids = collected?;
+    let mut i = 0;
+    while i < rows.len()
+        invariant indexed(rows,initial,check,Ok::<S,String>(ids)),
+            dependencies_ok(rows,ids,dependency,i as int),
+            forall|s:&S, row:&'a T| indexed(rows,initial,check,Ok::<S,String>(*s))
+                ==> #[trigger] dependency.requires((s,row)),
+        decreases rows.len() - i,
+    {
+        let observed = dependency(&ids,&rows[i]);
+        assert(dependency.ensures((&ids,&rows@[i as int]),observed));
+        if let Err(e) = observed {
+            assert(dependencies_ok(rows,ids,dependency,i as int));
+            return Err(e);
+        }
+        assert(resolved(&rows@[i as int],ids,dependency));
+        assert(dependencies_ok(rows,ids,dependency,i+1));
+        i += 1;
+    }
+    assert(dependencies_ok(rows,ids,dependency,rows.len() as int));
+    consumers(&ids)
+}
+
+pub(crate) fn checked_partition<L,F>(loaded: Result<L,String>, check: F) -> (out: Result<L,String>)
+    where F: FnOnce(&L) -> Result<(),String>,
+    requires loaded is Ok ==> check.requires((&loaded->Ok_0,)),
+    ensures match loaded {
+        Err(e) => out == Err::<L,String>(e),
+        Ok(ledger) => match out {
+            Ok(admitted) => admitted == ledger && check.ensures((&ledger,),Ok::<(),String>(())),
+            Err(e) => check.ensures((&ledger,),Err::<(),String>(e)),
+        },
+    },
+{
+    let ledger = loaded?;
+    let result = check(&ledger);
+    assert(check.ensures((&ledger,),result));
+    result?;
+    Ok(ledger)
+}
+
+/// The adapter supplies a finite BTreeMap values iterator. Track its exact
+/// transitions without copying or sorting the consumer lists.
+#[verifier::prophetic]
+pub open spec fn consumer_step<'a,I,N,C>(before: I, after: I, next: N, check: C) -> bool
+    where N: Fn(I) -> (I,Option<&'a Vec<String>>), C: Fn(&'a Vec<String>) -> Result<(),String>,
+{
+    exists|ids:&'a Vec<String>, r:Result<(),String>|
+        #[trigger] next.ensures((before,),(after,Some(ids)))
+        && #[trigger] check.ensures((ids,),r) && r is Ok
+}
+
+#[verifier::prophetic]
+pub open spec fn consumer_prefix<'a,I,N,C>(states: Seq<I>, first: I, next: N, check: C) -> bool
+    where N: Fn(I) -> (I,Option<&'a Vec<String>>), C: Fn(&'a Vec<String>) -> Result<(),String>,
+{
+    states.len() > 0 && states[0] == first
+        && forall|j:int| 0 <= j < states.len()-1 ==>
+            #[trigger] consumer_step(states[j],states[j+1],next,check)
+}
+
+pub(crate) fn check_consumers<'a,I,N,C>(first: I, next: N, check: C,
+    #[cfg(verus_keep_ghost)] Ghost(rank): Ghost<spec_fn(I) -> nat>,
+) -> (out: Result<(),String>)
+    where N: Fn(I) -> (I,Option<&'a Vec<String>>), C: Fn(&'a Vec<String>) -> Result<(),String>,
+    requires forall|i:I| next.requires((i,)),
+        forall|ids:&'a Vec<String>| check.requires((ids,)),
+        forall|i:I, step:(I,Option<&'a Vec<String>>)| #[trigger] next.ensures((i,),step)
+            && step.1 is Some ==> rank(step.0) < rank(i),
+    ensures exists|states:Seq<I>, step:(I,Option<&'a Vec<String>>)| #[trigger] consumer_prefix(states,first,next,check)
+        && #[trigger] next.ensures((states.last(),),step)
+        && match step.1 {
+            None => out is Ok,
+            Some(ids) => out is Err && check.ensures((ids,),out),
+        },
+{
+    let mut source = first;
+    let ghost mut states = seq![first];
+    loop
+        invariant consumer_prefix(states,first,next,check), source == states.last(),
+            forall|i:I| next.requires((i,)),
+            forall|ids:&'a Vec<String>| check.requires((ids,)),
+            forall|i:I, step:(I,Option<&'a Vec<String>>)| #[trigger] next.ensures((i,),step)
+                && step.1 is Some ==> rank(step.0) < rank(i),
+        decreases rank(source),
+    {
+        let step = next(source);
+        assert(next.ensures((source,),step));
+        let (after, item) = step;
+        let Some(ids) = item else { return Ok(()); };
+        let result = check(ids);
+        assert(check.ensures((ids,),result));
+        result?;
+        assert(consumer_step(source,after,next,check));
+        let ghost prior = states;
+        proof {
+            states = states.push(after);
+            assert forall|j:int| 0 <= j < states.len()-1 implies
+                #[trigger] consumer_step(states[j],states[j+1],next,check) by {
+                if j < prior.len()-1 {
+                    assert(consumer_step(prior[j],prior[j+1],next,check));
+                }
+            }
+        }
+        source = after;
+    }
+}
+
+/// A row contributes its ID only after all of its evidence has passed.
+pub(crate) fn index_output<S,P,H,C,M,D>(ids:S, path:&str, lease:&str, relative:P,
+    header:H, creation:C, members:M, cursors:D) -> (out:Result<S,String>)
+    where P:Fn(&str) -> Result<(),String>, H:FnOnce(S) -> Result<S,String>,
+        C:FnOnce() -> Result<(),String>, M:FnOnce() -> Result<(),String>,
+        D:FnOnce() -> Result<(),String>,
+    requires relative.requires((path,)), relative.requires((lease,)),
+        header.requires((ids,)), creation.requires(()), members.requires(()), cursors.requires(()),
+    ensures exists|p:Result<(),String>| #[trigger] relative.ensures((path,),p) && match p {
+        Err(e) => out == Err::<S,String>(e),
+        Ok(()) => exists|l:Result<(),String>| #[trigger] relative.ensures((lease,),l) && match l {
+            Err(e) => out == Err::<S,String>(e),
+            Ok(()) => exists|h:Result<S,String>| #[trigger] header.ensures((ids,),h) && match h {
+                Err(e) => out == Err::<S,String>(e),
+                Ok(next) => exists|c:Result<(),String>| #[trigger] creation.ensures((),c) && match c {
+                    Err(e) => out == Err::<S,String>(e),
+                    Ok(()) => exists|m:Result<(),String>| #[trigger] members.ensures((),m) && match m {
+                        Err(e) => out == Err::<S,String>(e),
+                        Ok(()) => exists|d:Result<(),String>| #[trigger] cursors.ensures((),d)
+                            && match d {
+                                Err(e) => out == Err::<S,String>(e),
+                                Ok(()) => out == Ok::<S,String>(next),
+                            },
+                    },
+                },
+            },
+        },
+    },
+{
+    let p = relative(path);
+    assert(relative.ensures((path,),p));
+    p?;
+    let l = relative(lease);
+    assert(relative.ensures((lease,),l));
+    l?;
+    let h = header(ids);
+    assert(header.ensures((ids,),h));
+    let next = h?;
+    let c = creation();
+    assert(creation.ensures((),c));
+    c?;
+    let m = members();
+    assert(members.ensures((),m));
+    m?;
+    let d = cursors();
+    assert(cursors.ensures((),d));
+    d?;
+    Ok(next)
+}
+
+pub(crate) fn checked_member<P,F>(base:&[u8], tree:bool, path:&str, relative:P, insert:F)
+    -> (out:Result<(),String>)
+    where P:FnOnce(&str) -> Result<(),String>, F:FnOnce() -> bool,
+    requires relative.requires((path,)), insert.requires(()),
+    ensures exists|p:Result<(),String>| #[trigger] relative.ensures((path,),p) && match p {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(()) => {
+            let bytes = vstd::utf8::encode_utf8(path@);
+            &&& (out is Err ==> out->Err_0@ == "invalid sealed descendant manifest; preserve originals"@)
+            &&& if bytes.len() > 4096 { out is Err } else {
+                exists|unique:bool| #[trigger] insert.ensures((),unique)
+                    && (out.is_ok() == (unique && (bytes == base@ || (tree && descendant(bytes,base@)))))
+            }
+        },
+    },
+{
+    let p = relative(path);
+    assert(relative.ensures((path,),p));
+    p?;
+    manifest_path(base,tree,path.as_bytes(),insert)
 }
 
 /// A previous policy may still be filling in missing lifetimes.
