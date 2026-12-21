@@ -209,8 +209,175 @@ pub fn send_hint<S, T, O, B, W>(source: S, bytes: usize,
     assert(hint_send_completion(state, bytes, sent, out));
     out
 }
+pub struct RootShape {
+    pub absolute: bool,
+    pub traversal: bool,
 }
 
+/// Unrelated contexts must have valid syntax, but their hosts may have disappeared.
+pub fn route<P, A, B>(local: P, owner: P, source: RootShape, target: RootShape,
+    same: bool, check_source: A, check_owner: B) -> (out: Result<P, String>)
+    where A: FnOnce() -> Result<bool, String>, B: FnOnce() -> Result<bool, String>,
+    requires check_source.requires(()), check_owner.requires(()),
+    ensures if !source.absolute || source.traversal || !target.absolute || target.traversal {
+        out is Err && out->Err_0@ == "maintenance context requires physical absolute roots"@
+    } else if !same { out == Ok::<P, String>(local) }
+    else {
+        exists|first: Result<bool, String>| #[trigger] check_source.ensures((), first)
+            && match first {
+                Err(e) => out == Err::<P, String>(e),
+                Ok(false) => out is Err && out->Err_0@ == "maintenance context requires physical absolute roots"@,
+                Ok(true) => exists|last: Result<bool, String>| #[trigger] check_owner.ensures((), last)
+                    && match last {
+                        Err(e) => out == Err::<P, String>(e),
+                        Ok(false) => out is Err && out->Err_0@ == "maintenance context requires physical absolute roots"@,
+                        Ok(true) => out == Ok::<P, String>(owner),
+                    },
+            }
+    },
+{
+    let invalid = "maintenance context requires physical absolute roots";
+    if !source.absolute || source.traversal || !target.absolute || target.traversal {
+        return Err(invalid.to_string());
+    }
+    if !same { return Ok(local); }
+    let first = check_source();
+    assert(check_source.ensures((), first));
+    match first {
+        Err(e) => return Err(e),
+        Ok(false) => return Err(invalid.to_string()),
+        Ok(true) => (),
+    }
+    let last = check_owner();
+    assert(check_owner.ensures((), last));
+    match last {
+        Err(e) => Err(e),
+        Ok(false) => Err(invalid.to_string()),
+        Ok(true) => Ok(owner),
+    }
+}
+
+pub fn read_policy<P, D>(bytes: Result<Option<Vec<u8>>, String>, decode: D)
+    -> (out: Result<Option<(P, Vec<u8>)>, String>)
+    where D: FnOnce(&Vec<u8>) -> Result<P, String>,
+    requires forall|b: &Vec<u8>| decode.requires((b,)),
+    ensures match bytes {
+        Err(e) => out == Err::<Option<(P, Vec<u8>)>, String>(e),
+        Ok(None) => out == Ok::<Option<(P, Vec<u8>)>, String>(None),
+        Ok(Some(b)) => exists|policy: Result<P, String>| #[trigger] decode.ensures((&b,), policy)
+            && out == match policy { Ok(p) => Ok(Some((p, b))), Err(e) => Err(e) },
+    },
+{
+    match bytes {
+        Err(e) => Err(e),
+        Ok(None) => Ok(None),
+        Ok(Some(b)) => {
+            let policy = decode(&b);
+            assert(decode.ensures((&b,), policy));
+            match policy {
+                Ok(p) => Ok(Some((p, b))),
+                Err(e) => Err(e),
+            }
+        },
+    }
+}
+
+pub struct Wake {
+    pub status: &'static str,
+    pub accepted: bool,
+    pub error: Option<String>,
+}
+
+pub fn request<S, P, T, R, A, W>(depth: usize, state: S, destination: R, policy: A, wake: W)
+    -> (out: (S, Wake))
+    where R: FnOnce() -> Result<P, String>,
+        A: FnOnce(S, &P) -> (S, Result<Option<T>, String>),
+        W: FnOnce(S, P, T) -> (S, Result<(), String>),
+    requires destination.requires(()), forall|p: &P| policy.requires((state, p)),
+        forall|s: S, p: P, t: T| wake.requires((s, p, t)),
+    ensures if depth > 0 {
+        out.0 == state && out.1.status@ == "maintenance-internal-no-new-event"@
+            && !out.1.accepted && out.1.error is None
+    } else {
+        exists|root: Result<P, String>| #[trigger] destination.ensures((), root)
+            && match root {
+                Err(e) => out.0 == state && wake_error(out.1, e),
+                Ok(p) => exists|adopted: (S, Result<Option<T>, String>)|
+                    #[trigger] policy.ensures((state, &p), adopted)
+                    && match adopted.1 {
+                        Err(e) => out.0 == adopted.0 && wake_error(out.1, e),
+                        Ok(None) => out.0 == adopted.0 && out.1.status@ == "not-adopted"@
+                            && !out.1.accepted && out.1.error is None,
+                        Ok(Some(t)) => exists|sent: (S, Result<(), String>)|
+                            #[trigger] wake.ensures((adopted.0, p, t), sent) && out.0 == sent.0
+                            && match sent.1 {
+                                Err(e) => wake_error(out.1, e),
+                                Ok(()) => out.1.status@ == "requested"@ && out.1.accepted && out.1.error is None,
+                            },
+                    },
+            }
+    },
+{
+    if depth != 0 {
+        return (state, Wake { status: "maintenance-internal-no-new-event", accepted: false, error: None });
+    }
+    let root = destination();
+    assert(destination.ensures((), root));
+    let p = match root { Err(e) => return (state, failed(e)), Ok(p) => p };
+    let adopted = policy(state, &p);
+    assert(policy.ensures((state, &p), adopted));
+    let t = match adopted.1 {
+        Err(e) => return (adopted.0, failed(e)),
+        Ok(None) => return (adopted.0, Wake { status: "not-adopted", accepted: false, error: None }),
+        Ok(Some(t)) => t,
+    };
+    let sent = wake(adopted.0, p, t);
+    assert(wake.ensures((adopted.0, p, t), sent));
+    match sent.1 {
+        Err(e) => (sent.0, failed(e)),
+        Ok(()) => (sent.0, Wake { status: "requested", accepted: true, error: None }),
+    }
+}
+
+pub open spec fn wake_error(w: Wake, e: String) -> bool {
+    w.status@ == "wake-failed"@ && !w.accepted && w.error == Some(e)
+}
+
+fn failed(error: String) -> (w: Wake)
+    ensures wake_error(w, error),
+{
+    Wake { status: "wake-failed", accepted: false, error: Some(error) }
+}
+
+
+pub fn resolve_context<P, C, R>(local: P, context: Option<C>, resolve: R)
+    -> (out: Result<P, String>)
+    where R: FnOnce(P, C) -> Result<P, String>,
+    requires forall|c: C| resolve.requires((local, c)),
+    ensures match context {
+        None => out == Ok::<P, String>(local),
+        Some(c) => resolve.ensures((local, c), out),
+    },
+{
+    match context { None => Ok(local), Some(c) => resolve(local, c) }
+}
+
+pub fn dispatch_socket<S, P, W>(state: S, socket: Result<P, String>, write: W)
+    -> (out: (S, Result<(), String>))
+    where W: FnOnce(S, P) -> (S, Result<(), String>),
+    requires forall|p: P| write.requires((state, p)),
+    ensures match socket {
+        Err(e) => out == (state, Err::<(), String>(e)),
+        Ok(p) => write.ensures((state, p), out),
+    },
+{
+    match socket { Err(e) => (state, Err(e)), Ok(p) => write(state, p) }
+}
+
+}
+
+#[cfg(not(verus_keep_ghost))]
+use crate::artifact_disposal;
 #[cfg(not(verus_keep_ghost))]
 use crate::{decode, no_symlink_parents, relative_path, sha256};
 #[cfg(not(verus_keep_ghost))]
@@ -243,39 +410,41 @@ pub struct RequestContext {
 
 #[cfg(not(verus_keep_ghost))]
 impl RequestContext {
+    // verus-boundary a162af7e1f0bf12758ffba32accc4d4333579e1c7c7306768074fbe8480a9f2e Copy native paths and validate the constructed route against the caller's source path.
     pub fn new(source_root: &Path, owner_root: &Path) -> Result<Self, String> {
         let context = Self {
             source_root: source_root.into(),
             owner_root: owner_root.into(),
         };
-        context.validate()?;
+        context.destination(source_root)?;
         Ok(context)
     }
 
-    fn validate(&self) -> Result<(), String> {
-        self.validate_shape()?;
-        for root in [&self.source_root, &self.owner_root] {
-            if fs::canonicalize(root).map_err(|error| error.to_string())? != *root {
-                return Err("maintenance context requires physical absolute roots".into());
-            }
-        }
-        Ok(())
-    }
-
-    fn validate_shape(&self) -> Result<(), String> {
-        for root in [&self.source_root, &self.owner_root] {
-            if !root.is_absolute()
-                || root.components().any(|part| {
-                    matches!(
-                        part,
-                        std::path::Component::CurDir | std::path::Component::ParentDir
-                    )
-                })
-            {
-                return Err("maintenance context requires physical absolute roots".into());
-            }
-        }
-        Ok(())
+    // verus-boundary 72c265277a9133eea3fe8e1b33b39dc370d5d4157bca3a2249170b4dc078f483 Provide Path component facts and canonicalization callbacks to route.
+    fn destination<'a>(&'a self, root: &'a Path) -> Result<&'a Path, String> {
+        let shape = |path: &Path| RootShape {
+            absolute: path.is_absolute(),
+            traversal: path.components().any(|part| {
+                matches!(
+                    part,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )
+            }),
+        };
+        let physical = |path: &Path| {
+            fs::canonicalize(path)
+                .map(|resolved| resolved == path)
+                .map_err(|e| e.to_string())
+        };
+        route(
+            root,
+            self.owner_root.as_path(),
+            shape(&self.source_root),
+            shape(&self.owner_root),
+            self.source_root == root,
+            || physical(&self.source_root),
+            || physical(&self.owner_root),
+        )
     }
 }
 
@@ -289,6 +458,7 @@ pub struct Policy {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Policy {
+    // verus-boundary 695902f177b441df343f200bb0a46bf499454e19c451fabc438bbf78b8db7d35 Supply the host relative path validator for the two validate_policy callbacks.
     pub fn validate(&self) -> Result<(), String> {
         validate_policy(
             (),
@@ -300,6 +470,7 @@ impl Policy {
         )
         .1
     }
+    // verus-boundary 913bde8d889c458a1a6ae0b22053627e97997deb8eb709b7f247ec647aba8ee2 Resolve a validated socket using the host symlink guard.
     pub fn socket_path(&self, root: &Path) -> Result<PathBuf, String> {
         self.validate()?;
         no_symlink_parents(root, &self.socket)
@@ -307,16 +478,15 @@ impl Policy {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3531a25609cafd83622f3a11ad30d6cd2e7995ba5fcf56b602464b5434bdff76 Bind guarded filesystem reads, JSON deserialization and host validation to read_policy.
 pub fn adopted(root: &Path) -> Result<Option<(Policy, Vec<u8>)>, String> {
     let path = no_symlink_parents(root, POLICY_PATH)?;
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    let policy: Policy = decode(&bytes)?;
-    policy.validate()?;
-    Ok(Some((policy, bytes)))
+    let bytes = fs::read(path).map_err(|e| (e.kind() == io::ErrorKind::NotFound, e.to_string()));
+    read_policy(artifact_disposal::optional_read(bytes), |bytes| {
+        let policy: Policy = decode(bytes)?;
+        policy.validate()?;
+        Ok(policy)
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -327,6 +497,7 @@ pub fn adopted(root: &Path) -> Result<Option<(Policy, Vec<u8>)>, String> {
 pub struct RoundGuard;
 #[cfg(not(verus_keep_ghost))]
 impl RoundGuard {
+    // verus-boundary 901e9dc9613d76e477cafb32d4b1eaf5af36833281cb1f3106a5e9fbffb2d414 Acquire one thread-local nesting level for the lifetime of the native guard.
     pub fn enter() -> Self {
         IN_ROUND.with(|depth| depth.set(depth.get() + 1));
         Self
@@ -334,6 +505,7 @@ impl RoundGuard {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for RoundGuard {
+    // verus-boundary dff1fd4c39658123b676b056cd312b70c148da74b417c96d1417dd05636916a5 Release the thread-local nesting level from Rust Drop.
     fn drop(&mut self) {
         IN_ROUND.with(|depth| depth.set(depth.get() - 1));
     }
@@ -342,6 +514,7 @@ impl Drop for RoundGuard {
 /// A datagram is an activation hint, not an acknowledgement from the executor.
 /// Responsibility was durably recorded by the caller's original owner first.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 18dca4e2b33e20b38150bd967e23da865d7156d69694e671059a82a5ad3a2136 Read the optional process environment as UTF-8 for the context-aware caller.
 pub fn request_adopted(root: &Path, reason: &str) -> Value {
     let context = std::env::var(CONTEXT_ENV).ok();
     request_with_context(root, reason, context.as_deref())
@@ -350,55 +523,44 @@ pub fn request_adopted(root: &Path, reason: &str) -> Value {
 /// Explicit context is also available to admitted in-process callers. A route
 /// for a different source cannot redirect this host's event.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3933e788286cf3b3254dc74c2e6681760c36907a4ee5da0b00f1fc0d042f3df4 Supply thread-local depth, native paths, policy bytes and socket I/O to request and serialize its receipt.
 pub fn request_with_context(root: &Path, reason: &str, context: Option<&str>) -> Value {
-    let mut receipt = json!({"schema":"chrono-maintenance-request/v1", "reason":reason,
-        "accepted":false,"round_completion":"not-established", "disposal":"not-attempted",
+    let receipt = json!({"schema":"chrono-maintenance-request/v1", "reason":reason,
+        "round_completion":"not-established", "disposal":"not-attempted",
         "responsibility":"existing-owner-state"});
-    if IN_ROUND.with(|depth| depth.get() != 0) {
-        receipt["status"] = json!("maintenance-internal-no-new-event");
-        return receipt;
-    }
-    let request = (|| {
-        let context = context
-            .map(|raw| decode::<RequestContext>(raw.as_bytes()))
-            .transpose()?;
-        if let Some(context) = &context {
-            context.validate_shape()?;
-        }
-        let context = context
-            .as_ref()
-            .filter(|context| context.source_root == root);
-        if let Some(context) = context {
-            context.validate()?;
-        }
-        let root = context.map_or(root, |context| context.owner_root.as_path());
-        // Use the native path for I/O. JSON can represent it only when it is UTF-8.
-        receipt["activation_root"] = json!(root.to_str());
-        let Some((policy, bytes)) = adopted(root)? else {
-            return Ok(false);
-        };
-        receipt["policy_sha256"] = json!(sha256(&bytes));
-        let socket = policy.socket_path(root)?;
-        receipt["socket"] = json!(socket.to_str());
-        send(&socket, reason.as_bytes())?;
-        Ok::<_, String>(true)
-    })();
-    match request {
-        Ok(true) => {
-            receipt["status"] = json!("requested");
-            receipt["accepted"] = json!(true);
-        }
-        Ok(false) => receipt["status"] = json!("not-adopted"),
-        Err(error) => {
-            receipt["status"] = json!("wake-failed");
-            receipt["error"] = json!(error);
-        }
+    let (mut receipt, outcome) = request(
+        IN_ROUND.with(Cell::get),
+        receipt,
+        || {
+            resolve_context(root.to_owned(), context, |local, raw| {
+                let context: RequestContext = decode(raw.as_bytes())?;
+                context.destination(&local).map(Path::to_owned)
+            })
+        },
+        |mut receipt, root| {
+            // Keep the native path for I/O even when JSON cannot represent it.
+            receipt["activation_root"] = json!(root.to_str());
+            (receipt, adopted(root))
+        },
+        |mut receipt, root, (policy, bytes)| {
+            receipt["policy_sha256"] = json!(sha256(&bytes));
+            dispatch_socket(receipt, policy.socket_path(&root), |mut receipt, socket| {
+                receipt["socket"] = json!(socket.to_str());
+                (receipt, send(&socket, reason.as_bytes()))
+            })
+        },
+    );
+    receipt["status"] = json!(outcome.status);
+    receipt["accepted"] = json!(outcome.accepted);
+    if let Some(error) = outcome.error {
+        receipt["error"] = json!(error);
     }
     receipt
 }
 
 #[cfg(unix)]
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 57a111e5130b22a50c5361db0d00d81866ab00b3ff32cf3a810415d93147a035 Bind the UnixDatagram handle, flags and payload to send_hint.
 pub fn send(socket: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::unix::net::UnixDatagram;
     send_hint(
@@ -433,6 +595,7 @@ pub use self::unsupported::send;
 #[cfg(not(unix))]
 #[cfg(not(verus_keep_ghost))]
 mod unsupported {
+    // verus-boundary 860431f544b4e23410ebdc6a34b20d4feaec5a230b60fdfdf8647ccd53e25b41 Report the absence of a Unix socket provider on non-Unix targets.
     pub fn send(_: &std::path::Path, _: &[u8]) -> Result<(), String> {
         Err("maintenance activation requires an adopted Unix socket provider".into())
     }
@@ -440,6 +603,7 @@ mod unsupported {
 
 /// Void APIs retain their original result and expose activation separately.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 933fe956583e90daafcbd117ee1d0340fb3b73aee10ea24386ff1ba99d27a099 Write the JSON receipt to locked stderr when maintenance_notice_required selects it.
 pub fn announce_adopted(root: &Path, reason: &str) {
     let receipt = request_adopted(root, reason);
     if maintenance_notice_required(receipt["status"].as_str().unwrap_or_default()) {

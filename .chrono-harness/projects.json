@@ -12,7 +12,9 @@
     "cargo-admission",
     "cargo-admission-tests",
     "runner-core",
-    "identifier-library"
+    "identifier-library",
+    "maintenance-notice",
+    "maintenance-notice-tests"
   ],
   "projects": [
     {
@@ -175,28 +177,6 @@
             "crates/runner/src/verified_paths.rs",
             "-o",
             "{operation_state}/verify.report-paths.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
-        "verify_maintenance_notice": {
-          "operation": "verify.maintenance-notice",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.maintenance-notice.rlib,dep-info={operation_state}/verify.maintenance-notice.rlib.d",
-            "crates/runner/src/maintenance_signal.rs",
-            "-o",
-            "{operation_state}/verify.maintenance-notice.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
@@ -383,28 +363,6 @@
             "crates/runner-tests/tests/verified_paths.rs",
             "-o",
             "{operation_state}/verify.report-paths-tests.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
-        "verify_maintenance_notice_tests": {
-          "operation": "verify.maintenance-notice-tests",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.maintenance-notice-tests.rlib,dep-info={operation_state}/verify.maintenance-notice-tests.rlib.d",
-            "crates/runner-tests/tests/maintenance_signal.rs",
-            "-o",
-            "{operation_state}/verify.maintenance-notice-tests.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
@@ -617,6 +575,75 @@
             "version": "0.2026.12.06.d8ac11a",
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
+        }
+      }
+    },
+    {
+      "id": "maintenance-notice",
+      "kind": "production",
+      "path": "crates/runner/src/maintenance_signal.rs",
+      "test_project": "maintenance-notice-tests",
+      "actions": {
+        "verify": {
+          "operation": "verify.maintenance-notice",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.maintenance-notice.rlib,dep-info={operation_state}/verify.maintenance-notice.rlib.d",
+            "crates/runner/src/maintenance_signal.rs",
+            "-o",
+            "{operation_state}/verify.maintenance-notice.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "maintenance-notice-tests",
+      "kind": "test",
+      "path": "crates/runner-tests/tests/maintenance_signal.rs",
+      "tests_for": "maintenance-notice",
+      "actions": {
+        "execute": {
+          "operation": "verify.maintenance-notice-tests",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.maintenance-notice-tests.rlib,dep-info={operation_state}/verify.maintenance-notice-tests.rlib.d",
+            "crates/runner-tests/tests/maintenance_signal.rs",
+            "-o",
+            "{operation_state}/verify.maintenance-notice-tests.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "contracts": {
+          "operation": "validate.rust-contracts.maintenance-notice",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "maintenance-notice"
+          ]
         }
       }
     }

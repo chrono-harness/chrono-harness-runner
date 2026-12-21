@@ -11,6 +11,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -97,6 +101,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -141,6 +149,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -185,6 +197,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -229,6 +245,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -273,6 +293,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -322,6 +346,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -556,6 +584,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -600,6 +632,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -700,6 +736,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -748,6 +788,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -796,6 +840,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -844,6 +892,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -892,6 +944,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -940,6 +996,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -988,6 +1048,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1036,6 +1100,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1052,6 +1120,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1073,6 +1145,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1122,6 +1198,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1143,6 +1223,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1159,6 +1243,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -1193,6 +1281,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1214,6 +1306,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1235,6 +1331,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1256,6 +1356,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1277,6 +1381,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1298,6 +1406,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1319,6 +1431,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1335,6 +1451,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1351,6 +1471,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1372,6 +1496,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1393,6 +1521,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1414,6 +1546,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1435,6 +1571,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1456,6 +1596,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1477,6 +1621,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1493,6 +1641,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1509,6 +1661,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1530,6 +1686,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1551,6 +1711,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1572,6 +1736,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1593,6 +1761,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1614,6 +1786,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1635,6 +1811,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1656,6 +1836,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1677,6 +1861,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1698,6 +1886,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1719,6 +1911,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1740,6 +1936,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1788,6 +1988,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1804,6 +2008,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -1816,6 +2024,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1832,6 +2044,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1848,6 +2064,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1869,6 +2089,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1890,6 +2114,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1911,6 +2139,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1932,6 +2164,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1953,6 +2189,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -1974,6 +2214,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -1986,6 +2230,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2007,6 +2255,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2019,6 +2271,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2035,6 +2291,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2047,6 +2307,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2061,13 +2325,17 @@
     },
     {
       "path": "crates/runner-tests/tests/maintenance_signal.rs",
-      "owner": "runner",
+      "owner": "maintenance-notice-tests",
       "surface": "test",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2089,6 +2357,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2101,6 +2373,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2122,6 +2398,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2143,6 +2423,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2164,6 +2448,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2185,6 +2473,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2206,6 +2498,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2218,6 +2514,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2230,6 +2530,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2251,6 +2555,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2263,6 +2571,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2284,6 +2596,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2305,6 +2621,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2317,6 +2637,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2338,6 +2662,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2350,6 +2678,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2371,6 +2703,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2383,6 +2719,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2395,6 +2735,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2416,6 +2760,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2437,6 +2785,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2458,6 +2810,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2479,6 +2835,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2508,6 +2868,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2537,6 +2901,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2558,6 +2926,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2579,6 +2951,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2600,6 +2976,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2629,6 +3009,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2650,6 +3034,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2671,6 +3059,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2692,6 +3084,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2712,6 +3108,10 @@
         {
           "kind": "test-execution",
           "to": "test:identifiers"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2728,6 +3128,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2740,6 +3144,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -2780,6 +3188,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2789,13 +3201,17 @@
     },
     {
       "path": "crates/runner/src/artifact_disposal.rs",
-      "owner": "runner-core",
+      "owner": "maintenance-notice",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2821,6 +3237,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2842,6 +3262,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2871,6 +3295,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2904,6 +3332,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2929,6 +3361,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2958,6 +3394,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -2987,6 +3427,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3008,6 +3452,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3037,6 +3485,10 @@
         {
           "kind": "test-execution",
           "to": "test:identifiers"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3066,6 +3518,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3091,6 +3547,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3116,6 +3576,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3141,6 +3605,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3166,6 +3634,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3191,6 +3663,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3212,6 +3688,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3237,6 +3717,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3258,6 +3742,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3283,6 +3771,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3328,6 +3820,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3353,18 +3849,26 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
     {
       "path": "crates/runner/src/maintenance_signal.rs",
-      "owner": "runner-core",
+      "owner": "maintenance-notice",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3390,6 +3894,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3415,6 +3923,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3440,6 +3952,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3465,6 +3981,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3490,6 +4010,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3523,6 +4047,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3548,6 +4076,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3573,6 +4105,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3598,6 +4134,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3631,6 +4171,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3656,6 +4200,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3677,6 +4225,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3702,6 +4254,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3735,6 +4291,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3768,6 +4328,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3793,6 +4357,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3818,6 +4386,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3851,6 +4423,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3876,6 +4452,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3909,6 +4489,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3934,6 +4518,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3967,6 +4555,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -3992,6 +4584,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4017,6 +4613,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4046,6 +4646,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4067,6 +4671,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4092,6 +4700,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4117,6 +4729,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4142,6 +4758,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4167,6 +4787,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4192,6 +4816,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4217,6 +4845,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4238,6 +4870,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4263,6 +4899,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4296,6 +4936,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4329,6 +4973,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4362,6 +5010,10 @@
         {
           "kind": "test-execution",
           "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4411,6 +5063,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4452,6 +5108,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4477,6 +5137,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4498,6 +5162,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4519,6 +5187,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4544,6 +5216,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4565,6 +5241,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4586,6 +5266,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ]
     },
@@ -4598,6 +5282,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4647,6 +5335,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4663,6 +5355,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4684,6 +5380,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4705,6 +5405,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4726,6 +5430,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4771,6 +5479,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4791,6 +5503,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4820,6 +5536,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4845,6 +5565,10 @@
         {
           "kind": "test-execution",
           "to": "test:identifiers"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4874,6 +5598,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
         }
       ],
       "verification": {
@@ -4937,6 +5665,10 @@
     {
       "test": "cargo-admission-tests",
       "cost": "unmeasured"
+    },
+    {
+      "test": "maintenance-notice-tests",
+      "cost": "unmeasured"
     }
   ],
   "execution_plans": {
@@ -4953,8 +5685,6 @@
         "verify.process-ownership-exit",
         "verify.report-paths",
         "verify.report-paths-tests",
-        "verify.maintenance-notice",
-        "verify.maintenance-notice-tests",
         "verify.cargo-root-bindings"
       ],
       "timeout_seconds": 1800,
@@ -5018,6 +5748,15 @@
         "verify.cargo-admission",
         "verify.cargo-admission-tests",
         "validate.rust-contracts.cargo-admission"
+      ],
+      "timeout_seconds": 1800,
+      "output_limit_bytes": 1048576
+    },
+    "test:maintenance-notice-tests": {
+      "operations": [
+        "verify.maintenance-notice",
+        "verify.maintenance-notice-tests",
+        "validate.rust-contracts.maintenance-notice"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
