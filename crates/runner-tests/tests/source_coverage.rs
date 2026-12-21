@@ -11,14 +11,66 @@ use verus_builtin_macros::verus;
 use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
-#[path = "../../runner/src/canonical_request.rs"]
-mod canonical_request;
-#[cfg(verus_keep_ghost)]
-#[path = "../../runner/src/wire.rs"]
-mod wire_contract;
+use policy::{canonical_request, wire_contract};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn adoption_excludes_previous_and_historical_inputs() {
+    let prior = policy::adoption_gate(true, true, true, Some(true));
+    let unbound = policy::adoption_gate(false, true, false, Some(true));
+    let loose = policy::adoption_gate(false, true, true, None);
+    let valid = policy::adoption_gate(false, true, true, Some(true));
+    assert(prior.is_err() && unbound.is_err() && loose.is_err() && valid.is_ok());
+    let skip = || -> Result<bool, u8> requires false, { panic!() };
+    let old = policy::new_registry(true, true, true, true, skip);
+    assert(old == Ok::<bool,u8>(false));
+    let siblings = || -> (out: Result<bool,u8>) ensures out == Ok::<bool,u8>(true), { Ok(true) };
+    let conflict = policy::new_registry(true, false, true, true, siblings);
+    assert(conflict == Ok::<bool,u8>(false));
+}
+
+fn receipt_rejects_crossed_and_truncated_evidence() {
+    use policy::native_source::*;
+    let upper = object_size(true, 33554432);
+    let excess = object_size(true, 33554433);
+    let empty = object_size(true, 0);
+    assert(upper && !excess && !empty);
+    let truncated = execution_bounds(Some(1), 1, Some(16), 16, 17, 0, false, false);
+    let signaled = execution_bounds(Some(1), 1, Some(16), 16, 0, 0, true, false);
+    assert(!truncated && !signaled);
+    let no_calls = python_report(1, 0, true, true);
+    let many = python_report(2, 1, true, true);
+    let one = python_report(1, 1, true, true);
+    assert(!no_calls && !many && one);
+    let crossed = compilation(Language::Python, Some(7u8), false, false);
+    let missing = compilation(Language::Import, Some(7u8), true, false);
+    let valid = compilation(Language::Import, Some(7u8), true, true);
+    assert(crossed.is_err() && missing.is_err() && valid == Ok::<Option<u8>,&str>(Some(7)));
+    let skip = || -> bool requires false, { panic!() };
+    let changed = object_matches(3, 4, skip);
+    assert(!changed);
+}
+
+fn transport_preserves_failure_and_skips_unneeded_operations() {
+    use wire_contract::*;
+    let no_probe = || -> Result<u8,u8> requires false, { panic!() };
+    let local = version_probe(false, no_probe);
+    assert(local == Ok::<Option<u8>,u8>(None));
+    let validate = || -> (v: Result<(),u8>) ensures v == Err::<(),u8>(19), { Err(19) };
+    let skip_admission = |v: Result<(),u8>| -> Result<u8,u8> requires false, { panic!() };
+    let skip = || -> Result<u8,u8> requires false, { panic!() };
+    let sealed = || -> Result<u8,u8> requires false, { panic!() };
+    let rejected = evaluate(Delivery::Inherited, validate, skip_admission, skip, sealed);
+    assert(rejected == Err::<u8,u8>(19));
+    let bad = installation_receipt(true, false, true, true, true, true, true, true,
+        true, true, true, true);
+    assert(!bad);
+    let decoder = || -> Result<u8,u8> requires false, { panic!() };
+    let detail = |e: u8| -> u8 { e };
+    let prior = response_result(Some(5), decoder, detail);
+    assert(prior == Err::<u8,u8>(5));
+}
+
 fn incomplete_native_execution_cannot_pass() {
     let case_1 = policy::native_source::complete_execution(0, false, true, true, true);
     assert(case_1);
@@ -369,4 +421,49 @@ fn native_python_evidence_uses_the_committed_source_and_requires_a_real_call() {
     fs::write(&fixture,b"from unittest import TestCase\nclass Check(TestCase):\n    def test_no_call(self): pass\n").unwrap();
     commit();
     assert!(!execute().status.success());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn historical_registration_never_reads_siblings() {
+    assert_eq!(
+        policy::new_registry(true, true, true, true, || panic!()),
+        Ok::<_, u8>(false)
+    );
+    assert_eq!(
+        policy::new_registry(true, false, true, false, || panic!()),
+        Ok::<_, u8>(true)
+    );
+    assert_eq!(
+        policy::new_registry(true, false, true, true, || Err(17)),
+        Err(17)
+    );
+    assert!(!policy::new_registration(false, "blob", "120000"));
+    assert!(policy::new_registration(false, "blob", "100755"));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn adoption_requires_both_bindings_and_suppresses_only_initial_continuity() {
+    assert!(!policy::adoption_policy(
+        "chrono-ci-check/v3",
+        "a",
+        "a",
+        "c",
+        "other",
+        "c"
+    ));
+    assert!(policy::adoption_policy(
+        "chrono-ci-check/v3",
+        "a",
+        "a",
+        "c",
+        "c",
+        "c"
+    ));
+    assert!(policy::continuity_inputs(true, || panic!()).is_empty());
+    assert_eq!(
+        policy::continuity_inputs(false, || vec!["a.rs".into()]),
+        ["a.rs"]
+    );
 }

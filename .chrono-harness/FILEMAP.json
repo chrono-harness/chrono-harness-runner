@@ -4,13 +4,17 @@
   "files": [
     {
       "path": "crates/runner/src/native_source.rs",
-      "owner": "runner-core",
+      "owner": "coverage-endpoints",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -113,6 +117,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -173,6 +181,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -233,6 +245,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -293,6 +309,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -353,6 +373,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -418,6 +442,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -712,6 +740,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -828,6 +860,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -892,6 +928,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -956,6 +996,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -1020,6 +1064,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -1084,6 +1132,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -1148,6 +1200,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -1212,6 +1268,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -1276,6 +1336,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -1386,6 +1450,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -2072,6 +2140,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -2739,13 +2811,17 @@
     },
     {
       "path": "crates/runner-tests/tests/source_coverage.rs",
-      "owner": "runner",
+      "owner": "coverage-endpoints-tests",
       "surface": "test",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -3084,6 +3160,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -3122,18 +3202,26 @@
     },
     {
       "path": "crates/runner/src/canonical_request.rs",
-      "owner": "runner-core",
+      "owner": "coverage-endpoints",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/source_coverage.rs",
+            "operation": "verify.coverage-endpoints"
+          },
           {
             "path": "crates/runner-tests/tests/source_coverage.rs",
             "operation": "verify.coverage-endpoints-tests"
@@ -4446,13 +4534,17 @@
     },
     {
       "path": "crates/runner/src/source_coverage.rs",
-      "owner": "runner-core",
+      "owner": "coverage-endpoints",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -4471,13 +4563,17 @@
     },
     {
       "path": "crates/runner/src/source_endpoints.rs",
-      "owner": "runner-core",
+      "owner": "coverage-endpoints",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -4898,18 +4994,26 @@
     },
     {
       "path": "crates/runner/src/wire.rs",
-      "owner": "runner-core",
+      "owner": "coverage-endpoints",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/source_coverage.rs",
+            "operation": "verify.coverage-endpoints"
+          },
           {
             "path": "crates/runner-tests/tests/source_coverage.rs",
             "operation": "verify.coverage-endpoints-tests"
@@ -5003,6 +5107,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -5155,6 +5263,10 @@
         {
           "kind": "test-execution",
           "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
         }
       ],
       "verification": {
@@ -5412,6 +5524,10 @@
     {
       "test": "process-ownership-exit-tests",
       "cost": "unmeasured"
+    },
+    {
+      "test": "coverage-endpoints-tests",
+      "cost": "unmeasured"
     }
   ],
   "execution_plans": {
@@ -5526,6 +5642,15 @@
       "operations": [
         "verify.process-ownership-exit",
         "validate.rust-contracts.process-ownership-exit"
+      ],
+      "timeout_seconds": 1800,
+      "output_limit_bytes": 1048576
+    },
+    "test:coverage-endpoints-tests": {
+      "operations": [
+        "verify.coverage-endpoints",
+        "validate.rust-contracts.coverage-endpoints",
+        "verify.coverage-endpoints-tests"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
