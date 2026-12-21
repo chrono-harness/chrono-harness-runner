@@ -909,94 +909,124 @@ impl Inventory {
         }
         Ok(())
     }
+    // verus-boundary 197c882910e677aff6c99590ecaea196175691f2568da874470bb397c34f7049 Binds the current policy bytes to the same checked loader used for migration.
     fn load(&self, gate: &Gate) -> Result<Ledger, String> {
         self.load_bound(gate, &sha256(&self.policy_bytes))
     }
+    // verus-boundary a260ed8cbe7439b21909516ab99dff15d0e1b7573a99e73285ba7a827905e040 Supplies partition data, native set operations, policy and finite map iteration to checked_partition, check_inventory, index_output and check_consumers.
     fn load_bound(&self, gate: &Gate, policy_digest: &str) -> Result<Ledger, String> {
-        let l = self.partition_load(gate, policy_digest)?;
         use manifest::seal_policy::{
-            References, check_creation, check_header, check_references, check_rows,
-            cursor_identity, inventory_shape, manifest_path, require_window, valid_window,
+            References, check_consumers, check_creation, check_header, check_inventory,
+            check_references, check_rows, checked_member, checked_partition, cursor_identity,
+            index_output, inventory_shape, require_window, valid_window,
         };
-        let ids = check_rows(&l.outputs, BTreeSet::new(), |mut ids, o| {
-            crate::relative_path(&o.path)?;
-            crate::relative_path(&o.lease)?;
-            check_header(
-                ids.insert(o.id.clone()),
-                || {
-                    valid_window(
-                        o.lifetime.clone(),
-                        &o.phase,
-                        o.expires,
-                        require_window(
-                            self.policy.max_lifetime_seconds.is_some(),
-                            o.lifetime.is_none(),
-                            || policy_digest == sha256(&self.policy_bytes),
-                        ),
-                        o.batch_directory,
-                        o.tree,
+        checked_partition(self.partition_load(gate, policy_digest), |l| {
+            check_inventory(
+                &l.outputs,
+                BTreeSet::new(),
+                |ids, o| {
+                    index_output(
+                        ids,
+                        &o.path,
+                        &o.lease,
+                        crate::relative_path,
+                        |mut ids| {
+                            check_header(
+                                ids.insert(o.id.clone()),
+                                || {
+                                    valid_window(
+                                        o.lifetime.clone(),
+                                        &o.phase,
+                                        o.expires,
+                                        require_window(
+                                            self.policy.max_lifetime_seconds.is_some(),
+                                            o.lifetime.is_none(),
+                                            || policy_digest == sha256(&self.policy_bytes),
+                                        ),
+                                        o.batch_directory,
+                                        o.tree,
+                                    )
+                                },
+                                || {
+                                    inventory_shape(
+                                        &o.phase,
+                                        o.path.len(),
+                                        o.byte_limit,
+                                        self.policy.max_output_bytes,
+                                        o.stack.len(),
+                                        o.references.len(),
+                                        self.policy.max_related_outputs,
+                                        o.manifest.entries.len(),
+                                        self.policy.max_manifest_nodes,
+                                    )
+                                },
+                                || self.accepts(&o.producer, &o.path),
+                            )
+                            .map(|()| ids)
+                        },
+                        || {
+                            check_creation(
+                                &o.phase,
+                                o.creation.as_ref().map(|c| c.staged.as_str()),
+                                || format!("creation-{}", o.id),
+                            )
+                        },
+                        || {
+                            check_rows(&o.manifest.entries, BTreeSet::new(), |mut paths, entry| {
+                                checked_member(
+                                    o.path.as_bytes(),
+                                    o.tree,
+                                    &entry.path,
+                                    crate::relative_path,
+                                    || paths.insert(&entry.path),
+                                )
+                                .map(|()| paths)
+                            })
+                            .map(|_| ())
+                        },
+                        || {
+                            check_rows(&o.stack, (), |(), node| {
+                                cursor_identity(
+                                    &o.path,
+                                    o.tree,
+                                    &node.path,
+                                    &node.identity,
+                                    node.entry.as_ref(),
+                                )
+                            })
+                        },
                     )
                 },
-                || {
-                    inventory_shape(
-                        &o.phase,
-                        o.path.len(),
-                        o.byte_limit,
-                        self.policy.max_output_bytes,
-                        o.stack.len(),
-                        o.references.len(),
-                        self.policy.max_related_outputs,
-                        o.manifest.entries.len(),
-                        self.policy.max_manifest_nodes,
+                |ids, o| {
+                    check_references(
+                        References::Output {
+                            retained: gate.retained_dependencies().contains(&o.id),
+                            retiring: gate.retiring_report(&o.id),
+                        },
+                        &o.references,
+                        |id| ids.contains(id),
                     )
                 },
-                || self.accepts(&o.producer, &o.path),
-            )?;
-            check_creation(
-                &o.phase,
-                o.creation.as_ref().map(|c| c.staged.as_str()),
-                || format!("creation-{}", o.id),
-            )?;
-            check_rows(&o.manifest.entries, BTreeSet::new(), |mut paths, entry| {
-                crate::relative_path(&entry.path)?;
-                manifest_path(o.path.as_bytes(), o.tree, entry.path.as_bytes(), || {
-                    paths.insert(&entry.path)
-                })?;
-                Ok(paths)
-            })?;
-            check_rows(&o.stack, (), |(), node| {
-                cursor_identity(
-                    &o.path,
-                    o.tree,
-                    &node.path,
-                    &node.identity,
-                    node.entry.as_ref(),
-                )
-            })?;
-            Ok(ids)
-        })?;
-        // Resolve references only after collecting every ID, including later outputs.
-        let contains = |id: &String| ids.contains(id);
-        check_rows(&l.outputs, (), |(), o| {
-            check_references(
-                References::Output {
-                    retained: gate.retained_dependencies().contains(&o.id),
-                    retiring: gate.retiring_report(&o.id),
+                |ids| {
+                    check_consumers(
+                        l.roots.values(),
+                        |mut values| {
+                            let item = values.next();
+                            (values, item)
+                        },
+                        |refs| {
+                            check_references(
+                                References::Consumer {
+                                    limit: self.policy.max_related_outputs,
+                                },
+                                refs,
+                                |id| ids.contains(id),
+                            )
+                        },
+                    )
                 },
-                &o.references,
-                contains,
             )
-        })?;
-        l.roots.values().try_for_each(|refs| {
-            check_references(
-                References::Consumer {
-                    limit: self.policy.max_related_outputs,
-                },
-                refs,
-                contains,
-            )
-        })?;
-        Ok(l)
+        })
     }
     fn save(&self, l: &Ledger, gate: &Gate) -> Result<(), String> {
         self.stable(gate)?;

@@ -14,6 +14,65 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn failed_partition_never_starts_validation() {
+    let bad = checked_partition(Err::<u8,String>("partition".to_string()),
+        |_:&u8| -> Result<(),String> requires false, { panic!(); });
+    let valid = checked_partition(Ok(9u8),
+        |_:&u8| -> (r:Result<(),String>) ensures r is Ok, { Ok(()) });
+    assert(bad is Err && bad->Err_0@ == "partition"@);
+    assert(valid == Ok::<u8,String>(9));
+}
+
+#[cfg(verus_keep_ghost)]
+fn row_preserves_first_failed_stage() {
+    let ok = |_:&str| -> (r:Result<(),String>) ensures r is Ok, { Ok(()) };
+    let header = |s:u8| -> (r:Result<u8,String>) ensures r == Ok::<u8,String>(s), { Ok(s) };
+    let create = || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "creation"@,
+        { Err("creation".to_string()) };
+    let members = || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "members"@,
+        { Err("members".to_string()) };
+    let cursors = || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "cursor"@,
+        { Err("cursor".to_string()) };
+    let a = index_output(5u8,"out","lease",ok,header,create,members,cursors);
+    let b = index_output(5u8,"out","lease",ok,header,
+        || -> (r:Result<(),String>) ensures r is Ok, { Ok(()) },members,cursors);
+    assert(a is Err && a->Err_0@ == "creation"@);
+    assert(b is Err && b->Err_0@ == "members"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn consumer_error_survives_empty_inventory() {
+    let rows: [u8;0] = [];
+    let result = check_inventory(&rows,0u8,
+        |s:u8,_:&u8| Ok(s),|_:&u8,_:&u8| Ok(()),
+        |_:&u8| -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "root"@,
+            { Err("root".to_string()) });
+    assert(result is Err && result->Err_0@ == "root"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn first_unresolved_edge_precedes_roots() {
+    let data = [2u8];
+    let rows = data.as_slice();
+    let add = |_:u8,row:&u8| -> (r:Result<u8,String>) ensures r == Ok::<u8,String>(*row), { Ok(*row) };
+    let resolve = |ids:&u8,_:&u8| -> (r:Result<(),String>)
+        ensures r is Err && r->Err_0@ == if *ids == 2u8 { "edge"@ } else { "unindexed"@ },
+        { if *ids == 2 { Err("edge".to_string()) } else { Err("unindexed".to_string()) } };
+    assert forall|s:u8| #[trigger] dependencies_ok(rows,s,resolve,1) implies false by {
+        assert(resolved(&rows@[0],s,resolve));
+    }
+    assert forall|states:Seq<u8>| #[trigger] rows_checked(rows,0u8,add,states)
+        implies states.len() == 1 || states[1] == 2u8 by {
+        if states.len() > 1 {
+            assert(add.ensures((states[0],&rows@[0]),Ok::<u8,String>(states[1])));
+        }
+    }
+    let result = check_inventory(rows,0u8,add,resolve,
+        |_:&u8| -> Result<(),String> requires false, { panic!(); });
+    assert(result is Err && result->Err_0@ == "edge"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn duplicate_and_bad_window_stop_header_checks() {
     let forbidden = || -> bool requires false, { panic!(); };
     let duplicate = check_header(false,forbidden,forbidden,forbidden);

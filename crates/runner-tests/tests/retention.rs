@@ -864,6 +864,11 @@ fn inventory_rejects_duplicate_members_and_replaced_disposal_cursors() {
     let mut cursor = original.clone();
     cursor["stack"] =
         json!([{"path":format!("{path}-copy/item"), "identity":"other", "entry":entry}]);
+    duplicate["stack"] = cursor["stack"].clone();
+    reject(
+        &duplicate,
+        "invalid sealed descendant manifest; preserve originals",
+    );
     reject(&cursor, "disposal cursor outside exact output identity");
     cursor["stack"][0]["path"] = json!(member);
     reject(&cursor, "overflow cursor original identity differs");
