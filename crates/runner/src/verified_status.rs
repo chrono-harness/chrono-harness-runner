@@ -14,8 +14,11 @@ use vstd::std_specs::iter::IteratorSpec;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
-#[cfg(verus_keep_ghost)]
+#[cfg(all(verus_keep_ghost, feature = "linked-identifiers"))]
 pub extern crate chrono_identifiers as identifiers;
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+#[path = "../../proofs/identifiers/src/lib.rs"]
+pub mod identifiers;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
 
@@ -31,9 +34,9 @@ pub use ownership::{physical_lease_entry, release_local_directory, reopen_existi
 #[path = "observation.rs"]
 mod process_observation;
 #[cfg(not(verus_keep_ghost))]
-pub use crate::observation::retained_process_matches;
+pub use crate::observation::{require_process, retained_process_matches, search_path};
 #[cfg(verus_keep_ghost)]
-pub use process_observation::retained_process_matches;
+pub use process_observation::{require_process, retained_process_matches, search_path};
 
 #[cfg(verus_keep_ghost)]
 #[path = "facts.rs"]

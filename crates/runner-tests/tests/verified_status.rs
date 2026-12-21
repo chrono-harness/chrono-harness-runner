@@ -10,10 +10,14 @@ mod policy;
 #[path = "registration_reports.rs"]
 mod registration_reports;
 #[cfg(not(verus_keep_ghost))]
+use chrono_harness::full as streams;
+#[cfg(not(verus_keep_ghost))]
 use chrono_harness::verified_identifiers as scope_text;
 #[cfg(not(verus_keep_ghost))]
 use chrono_harness::verified_status as policy;
 use core::cmp::Ordering;
+#[cfg(verus_keep_ghost)]
+use policy::full as streams;
 #[cfg(verus_keep_ghost)]
 use policy::identifiers as scope_text;
 use policy::snapshot_export as export;
@@ -34,6 +38,63 @@ use vstd::string::StringSliceAdditionalSpecFns;
 use vstd::vpanic as panic;
 
 verus! {
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn declared_path_and_process_failures_are_distinct() {
+    let name: &[u8] = &[103,105,116];
+    let path: &[u8] = &[46,47,103,105,116];
+    match policy::search_path(name, None) {
+        Err(e) => expect_status_text(e.as_str(), "tool resolution requires declared PATH"),
+        Ok(_) => panic!(),
+    }
+    match policy::search_path(name, Some("")) {
+        Ok(s) => expect_status_text(s, ""), Err(_) => panic!(),
+    }
+    match policy::search_path(path, None) {
+        Ok(s) => expect_status_text(s, ""), Err(_) => panic!(),
+    }
+    match policy::search_path(path, Some("bin")) {
+        Ok(s) => expect_status_text(s, "bin"), Err(_) => panic!(),
+    }
+    expect_status_true(policy::require_process(Ok(true)).is_ok());
+    match policy::require_process(Ok(false)) {
+        Err(e) => expect_status_text(e.as_str(), "E_PROCESS_EVIDENCE: unsuccessful or inconsistent retained process"),
+        Ok(_) => panic!(),
+    }
+    match policy::require_process(Err("encoding".to_string())) {
+        Err(e) => expect_status_text(e.as_str(), "encoding"), Ok(_) => panic!(),
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn sharing_requires_the_complete_retained_observation() {
+    let encoding = Some("chrono-retained-process/v2");
+    match streams::stream_source(encoding, Some(1), Some("d"), Some("ab")) {
+        Some((d, n, p)) => {
+            expect_status_text(d, "d");
+            expect_status_true(n == 1);
+            expect_status_text(p, "ab");
+        },
+        None => panic!(),
+    }
+    expect_status_true(streams::stream_source(encoding, Some(0), Some("d"), Some("ab")).is_none());
+    expect_status_true(streams::stream_source(None, Some(1), Some("d"), Some("ab")).is_none());
+    expect_status_true(streams::stream_source(encoding, Some(1), Some("d"), None).is_none());
+    expect_status_true(streams::stream_source(encoding, Some(1), None, Some("ab")).is_none());
+    expect_status_true(streams::environment_source(false, true, Some("d")).is_none());
+    expect_status_true(streams::environment_source(true, false, Some("d")).is_none());
+    expect_status_true(streams::environment_source(true, true, Some("d")).is_some());
+    expect_status_true(streams::shared_environment(2, Some(true)) == Some(2usize));
+    expect_status_true(streams::shared_environment(2, None).is_none());
+    expect_status_true(streams::shared_environment(2, Some(false)).is_none());
+    expect_status_true(streams::shared_stream(7, 1, "ab", Some(1), Some("ab")) == Some(7usize));
+    expect_status_true(streams::shared_stream(7, 1, "ab", Some(2), Some("ab")).is_none());
+    proof { reveal_strlit("ab"); reveal_strlit("ac"); }
+    expect_status_true(streams::shared_stream(7, 1, "ab", Some(1), Some("ac")).is_none());
+    expect_status_true(streams::retained_response(Some("warn"), encoding).is_some());
+    expect_status_true(streams::retained_response(None, encoding).is_none());
+    expect_status_true(streams::retained_response(Some("warn"), None).is_none());
+}
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn judge_delivery_keeps_admitted_outputs_and_the_first_error() {

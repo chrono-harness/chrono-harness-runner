@@ -13,6 +13,56 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+/// A retained stream is reusable only if the request supplies the original
+/// nonempty length, digest and compressed bytes.
+pub fn stream_source<'a>(encoding: Option<&str>, length: Option<u64>, digest: Option<&'a str>,
+    packed: Option<&'a str>) -> (out: Option<(&'a str, u64, &'a str)>)
+    ensures out == match (encoding, length, digest, packed) {
+        (Some(e), Some(n), Some(d), Some(p)) if e@ == "chrono-retained-process/v2"@ && n > 0
+            => Some((d, n, p)),
+        _ => None,
+    },
+{
+    if let (Some(e), Some(n), Some(d), Some(p)) = (encoding, length, digest, packed) {
+        if e == "chrono-retained-process/v2" && n != 0 { return Some((d, n, p)); }
+    }
+    None
+}
+
+pub fn environment_source(share: bool, object: bool, digest: Option<&str>) -> (out: Option<&str>)
+    ensures out == if share && object { digest } else { None },
+{
+    if share && object { digest } else { None }
+}
+
+/// Looking up a digest is insufficient. Reuse the original index only for an
+/// exact value match, preserving a missing environment as distinct from null.
+pub fn shared_environment(index: usize, matches: Option<bool>) -> (out: Option<usize>)
+    ensures out == if matches == Some(true) { Some(index) } else { None },
+{
+    match matches { Some(true) => Some(index), _ => None }
+}
+
+pub fn shared_stream(index: usize, length: u64, packed: &str, observed: Option<u64>,
+    bytes: Option<&str>) -> (out: Option<usize>)
+    ensures out == if observed == Some(length) && (bytes matches Some(p) && p@ == packed@) {
+        Some(index)
+    } else { None },
+{
+    if let (Some(n), Some(p)) = (observed, bytes) {
+        if n == length && p == packed { return Some(index); }
+    }
+    None
+}
+
+pub fn retained_response<'a>(status: Option<&'a str>, encoding: Option<&str>) -> (out: Option<&'a str>)
+    ensures out == if encoding matches Some(e) && e@ == "chrono-retained-process/v2"@ {
+        status
+    } else { None },
+{
+    match encoding { Some(e) if e == "chrono-retained-process/v2" => status, _ => None }
+}
+
 pub fn collection_idle(age: Option<u64>) -> (ready: bool)
     ensures ready == (age matches Some(seconds) && seconds >= 21600),
 {
@@ -289,22 +339,22 @@ impl RequestGitSources {
             .flatten()
             .enumerate()
         {
-            if process["encoding"] == "chrono-retained-process/v2"
-                && let Some(length) = process["stdout_length"].as_u64().filter(|size| *size > 0)
-                && let (Some(digest), Some(packed)) = (
-                    process["stdout_sha256"].as_str(),
-                    process["stdout_zlib_hex"].as_str(),
-                )
-            {
+            if let Some((digest, length, packed)) = stream_source(
+                process["encoding"].as_str(),
+                process["stdout_length"].as_u64(),
+                process["stdout_sha256"].as_str(),
+                process["stdout_zlib_hex"].as_str(),
+            ) {
                 sources
                     .streams
                     .entry(digest.to_owned())
                     .or_insert_with(|| (index, length, packed.to_owned()));
             }
-            if share_environments
-                && process["environment"].is_object()
-                && let Some(digest) = process["environment_digest"].as_str()
-            {
+            if let Some(digest) = environment_source(
+                share_environments,
+                process["environment"].is_object(),
+                process["environment_digest"].as_str(),
+            ) {
                 sources
                     .environments
                     .entry(digest.to_owned())
@@ -314,19 +364,28 @@ impl RequestGitSources {
         sources
     }
     pub fn share(&self, process: &mut Value) {
-        if let Some((index, environment)) = process["environment_digest"]
+        if let Some(index) = process["environment_digest"]
             .as_str()
             .and_then(|digest| self.environments.get(digest))
-            && process.get("environment") == Some(environment)
+            .and_then(|(index, environment)| {
+                shared_environment(*index, process.get("environment").map(|v| v == environment))
+            })
         {
             process.as_object_mut().unwrap().remove("environment");
             process["environment_from_request"] = value!(index);
         }
-        if let Some((index, length, packed)) = process["stdout_sha256"]
+        if let Some(index) = process["stdout_sha256"]
             .as_str()
             .and_then(|digest| self.streams.get(digest))
-            && process["stdout_length"].as_u64() == Some(*length)
-            && process["stdout_zlib_hex"].as_str() == Some(packed)
+            .and_then(|(index, length, packed)| {
+                shared_stream(
+                    *index,
+                    *length,
+                    packed,
+                    process["stdout_length"].as_u64(),
+                    process["stdout_zlib_hex"].as_str(),
+                )
+            })
         {
             process.as_object_mut().unwrap().remove("stdout_zlib_hex");
             process["stdout_from_request"] = value!(index);
@@ -518,8 +577,11 @@ pub fn compact_scoped_report(report: &mut Value) -> Result<(), String> {
         report.as_object_mut().ok_or("report object")?.remove(*key);
     }
     for row in report["judges"].as_array_mut().ok_or("report judges")? {
-        if let Some(status) = row["response"]["status"].as_str().map(str::to_owned)
-            && row["process"]["encoding"] == "chrono-retained-process/v2"
+        if let Some(status) = retained_response(
+            row["response"]["status"].as_str(),
+            row["process"]["encoding"].as_str(),
+        )
+        .map(str::to_owned)
         {
             let bytes = original_stream(&row["process"], "stdout")?;
             if json(&bytes).ok().as_ref() == row.get("response") {

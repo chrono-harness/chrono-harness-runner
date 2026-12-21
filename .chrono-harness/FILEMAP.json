@@ -3872,6 +3872,10 @@
         "roots": [
           {
             "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
+          {
+            "path": "crates/runner/src/verified_status.rs",
             "operation": "runner.verify"
           },
           {
@@ -3999,6 +4003,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner-tests/tests/git_object_ids.rs",
             "operation": "verify.git-object-ids"
           },
@@ -4112,6 +4120,10 @@
         "roots": [
           {
             "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
+          {
+            "path": "crates/runner/src/verified_status.rs",
             "operation": "runner.verify"
           },
           {
@@ -4135,6 +4147,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/verified_status.rs",
             "operation": "runner.verify"
@@ -4331,6 +4347,10 @@
         "roots": [
           {
             "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
+          {
+            "path": "crates/runner/src/verified_status.rs",
             "operation": "runner.verify"
           },
           {
@@ -4443,6 +4463,10 @@
         "roots": [
           {
             "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
+          {
+            "path": "crates/runner/src/verified_status.rs",
             "operation": "runner.verify"
           },
           {
@@ -4466,6 +4490,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/verified_status.rs",
             "operation": "runner.verify"
@@ -5507,6 +5535,10 @@
         "roots": [
           {
             "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
+          {
+            "path": "crates/runner/src/verified_status.rs",
             "operation": "runner.verify"
           },
           {
@@ -5638,6 +5670,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/proofs/identifiers/src/lib.rs",
             "operation": "verify.identifiers"
           },
@@ -5691,6 +5727,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/verified_paths.rs",
             "operation": "verify.report-paths"
           },
@@ -5731,6 +5771,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/verified_status.rs",
             "operation": "runner.verify"
@@ -5798,6 +5842,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/verified_status.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/verified_status.rs",
             "operation": "runner.verify"
@@ -6432,6 +6480,7 @@
         "verify.check-workflow",
         "verify.git-object-ids",
         "verify.process-ownership-exit",
+        "verify.runner-status",
         "verify.report-paths",
         "verify.report-paths-tests",
         "verify.maintenance-notice",

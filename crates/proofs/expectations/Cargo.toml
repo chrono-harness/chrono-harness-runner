@@ -7,6 +7,11 @@ publish = false
 [package.metadata.verus]
 verify = true
 
+# Cargo links the original library. Direct Verus reads the same source by path.
+[features]
+default = ["linked-identifiers"]
+linked-identifiers = []
+
 [dependencies]
 chrono-identifiers.workspace = true
 chrono-verifier.workspace = true
