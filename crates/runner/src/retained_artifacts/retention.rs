@@ -929,54 +929,46 @@ impl Inventory {
                     o.batch_directory,
                     o.tree,
                 )
-                || o.path.len() > 4096
-                || o.byte_limit
-                    .is_some_and(|n| n == 0 || n > self.policy.max_output_bytes)
-                || o.stack.len() > 129
-                || o.references.len() > self.policy.max_related_outputs
-                || o.manifest.entries.len() > self.policy.max_manifest_nodes
-                || !self
-                    .policy
-                    .producers
-                    .get(&o.producer)
-                    .is_some_and(|scopes| scopes.iter().any(|p| o.path.starts_with(p)))
-                || !matches!(
-                    o.phase.as_str(),
-                    "reserving" | "creating" | "publishing" | "sealing" | "released" | "disposing"
+                || !manifest::seal_policy::inventory_shape(
+                    &o.phase,
+                    o.path.len(),
+                    o.byte_limit,
+                    self.policy.max_output_bytes,
+                    o.stack.len(),
+                    o.references.len(),
+                    self.policy.max_related_outputs,
+                    o.manifest.entries.len(),
+                    self.policy.max_manifest_nodes,
                 )
+                || !self.accepts(&o.producer, &o.path)
             {
                 return Err("invalid retained output inventory; preserve originals".into());
             }
             if let Some(creation) = &o.creation {
-                if creation.staged != format!("creation-{}", o.id)
-                    || !matches!(o.phase.as_str(), "reserving" | "creating")
-                {
-                    return Err("invalid output creation intent; preserve originals".into());
-                }
+                manifest::seal_policy::creation_intent(
+                    &o.phase,
+                    &creation.staged,
+                    &format!("creation-{}", o.id),
+                )?;
             }
-            let descendant_prefix = format!("{}/", o.path);
             let mut manifest_paths = BTreeSet::new();
             for entry in &o.manifest.entries {
                 crate::relative_path(&entry.path)?;
-                if entry.path.len() > 4096
-                    || !manifest_paths.insert(&entry.path)
-                    || (entry.path != o.path
-                        && (!o.tree || !entry.path.starts_with(&descendant_prefix)))
-                {
-                    return Err("invalid sealed descendant manifest; preserve originals".into());
-                }
+                manifest::seal_policy::manifest_path(
+                    o.path.as_bytes(),
+                    o.tree,
+                    entry.path.as_bytes(),
+                    || manifest_paths.insert(&entry.path),
+                )?;
             }
             for node in &o.stack {
-                if node.path != o.path && (!o.tree || !node.path.starts_with(&descendant_prefix)) {
-                    return Err("disposal cursor outside exact output identity".into());
-                }
-                if node
-                    .entry
-                    .as_ref()
-                    .is_some_and(|entry| entry.path != node.path || entry.identity != node.identity)
-                {
-                    return Err("overflow cursor original identity differs".into());
-                }
+                manifest::seal_policy::cursor_identity(
+                    &o.path,
+                    o.tree,
+                    &node.path,
+                    &node.identity,
+                    node.entry.as_ref(),
+                )?;
             }
         }
         for o in &l.outputs {
@@ -1499,12 +1491,7 @@ impl Inventory {
         {
             return Err("output identity/outcome metadata bound".into());
         }
-        if !self
-            .policy
-            .producers
-            .get(producer)
-            .is_some_and(|scopes| scopes.iter().any(|scope| path.starts_with(scope)))
-        {
+        if !self.accepts(producer, path) {
             return Err(format!(
                 "unregistered output producer/scope: {producer}: {path}"
             ));
@@ -1669,106 +1656,6 @@ impl Inventory {
             gate,
             l,
         ))
-    }
-    fn validate_original_reuse(&self, path: &str) -> Result<Option<String>, String> {
-        let gate = self.member_gate(&[], &[path.into()])?;
-        let l = self.load(&gate)?;
-        if let Some(o) = l.outputs.iter().find(|o| o.path == path) {
-            o.admit(now()?)?;
-            if o.phase == "disposing"
-                || identity(&no_symlink_parents(&self.root, path)?)? != o.identity
-            {
-                return Err("retained original unavailable, disposing or replaced".into());
-            }
-        }
-        self.stable(&gate)?;
-        Ok(l.outputs
-            .iter()
-            .find(|o| o.path == path)
-            .map(|o| o.id.clone()))
-    }
-    pub fn enrolled(&self, path: &str) -> Result<bool, String> {
-        let gate = self.member_gate(&[], &[path.into()])?;
-        let l = self.load(&gate)?;
-        self.stable(&gate)?;
-        Ok(l.outputs.iter().any(|o| o.path == path))
-    }
-    /// A domain may discharge an interim handoff only from the producer's
-    /// sealed original, with matching bytes and the original physical inode.
-    /// The caller keeps its read capability through the ensuing handoff.
-    pub fn published_original(
-        &self,
-        path: &str,
-        digest: &str,
-        length: u64,
-    ) -> Result<bool, String> {
-        let gate = self.member_gate(&[], &[path.into()])?;
-        let ledger = self.load(&gate)?;
-        let published = match ledger.outputs.iter().find(|o| o.path == path) {
-            Some(output) if !output.tree && output.phase == "released" => {
-                output.sha256.as_deref() == Some(digest)
-                    && output.length == Some(length)
-                    && identity(&no_symlink_parents(&self.root, path)?)? == output.identity
-            }
-            _ => false,
-        };
-        self.stable(&gate)?;
-        Ok(published)
-    }
-    /// Qualify one explicitly named member of a sealed producer tree. The caller
-    /// holds read_guard(tree) through any ensuing handoff; no directory scan or
-    /// historical result can substitute for this publication and physical file.
-    pub fn published_tree_member(
-        &self,
-        producer: &str,
-        tree: &str,
-        member: &str,
-        digest: &str,
-        length: u64,
-    ) -> Result<bool, String> {
-        crate::relative_path(tree)?;
-        crate::relative_path(member)?;
-        if !member.starts_with(&format!("{tree}/")) {
-            return Err("original member is outside its declared tree".into());
-        }
-        let gate = self.member_gate(&[], &[tree.into()])?;
-        let ledger = self.load(&gate)?;
-        let published = match ledger.outputs.iter().find(|o| o.path == tree) {
-            Some(output)
-                if output.tree
-                    && output.producer == producer
-                    && output.phase == "released"
-                    && output.manifest.sealed =>
-            {
-                output.admit(now()?)?;
-                if identity(&no_symlink_parents(&self.root, tree)?)? != output.identity {
-                    return Err("published tree identity changed; preserve originals".into());
-                }
-                match output.manifest.entries.iter().find(|e| e.path == member) {
-                    Some(entry) if !entry.directory && entry.bytes == length => {
-                        Manifest::validate(entry, &self.root)?;
-                        let actual =
-                            crate::file_identity(&no_symlink_parents(&self.root, member)?)?;
-                        Manifest::validate(entry, &self.root)?;
-                        actual == (digest.into(), length)
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
-        };
-        self.stable(&gate)?;
-        Ok(published)
-    }
-    pub fn accepts(&self, producer: &str, path: &str) -> bool {
-        self.policy
-            .producers
-            .get(producer)
-            .is_some_and(|scopes| scopes.iter().any(|scope| path.starts_with(scope)))
-    }
-    pub(crate) fn output_limit(&self, producer: &str, path: &str) -> Option<u64> {
-        self.accepts(producer, path)
-            .then_some(self.policy.max_output_bytes)
     }
     /// Continue the same explicitly staged directory under its original EX
     /// capability. Completed originals are immutable; recovery accounting alone

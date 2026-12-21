@@ -318,6 +318,353 @@ pub(crate) fn admit_ids<F>(ids: &[String], at: u64, lookup: F) -> (out: Result<(
     Ok(())
 }
 
+pub open spec fn prefix(name: Seq<u8>, base: Seq<u8>) -> bool {
+    base.len() <= name.len() && name.take(base.len() as int) == base
+}
+
+pub open spec fn descendant(name: Seq<u8>, base: Seq<u8>) -> bool {
+    prefix(name,base) && name.len() > base.len() && name[base.len() as int] == b'/'
+}
+
+fn begins(name: &[u8], base: &[u8]) -> (ok: bool)
+    ensures ok == prefix(name@, base@),
+{
+    if name.len() < base.len() { return false; }
+    assert(base@.take(base.len() as int) =~= base@);
+    super::same_prefix(name, base, base.len())
+}
+
+pub(crate) fn below(name: &[u8], base: &[u8]) -> (ok: bool)
+    ensures ok == descendant(name@, base@),
+{
+    name.len() > base.len() && name[base.len()] == b'/' && begins(name, base)
+}
+
+pub open spec fn matching_prefix(path: Seq<u8>, items: Seq<String>) -> bool {
+    exists|j:int| 0 <= j < items.len()
+        && prefix(path, vstd::utf8::encode_utf8(#[trigger] items[j]@))
+}
+
+pub open spec fn in_scope(path: Seq<u8>, scopes: Option<&Vec<String>>) -> bool {
+    match scopes {
+        None => false,
+        Some(items) => matching_prefix(path, items@),
+    }
+}
+
+pub(crate) fn producer_scope(path: &[u8], scopes: Option<&Vec<String>>) -> (ok: bool)
+    ensures ok == in_scope(path@, scopes),
+{
+    match scopes {
+        None => false,
+        Some(items) => any_prefix(path, items),
+    }
+}
+
+fn any_prefix(path: &[u8], items: &Vec<String>) -> (ok: bool)
+    ensures ok == matching_prefix(path@, items@),
+{
+    let mut i = 0;
+    while i < items.len()
+        invariant i <= items.len(),
+            forall|j:int| 0 <= j < i ==> !(#[trigger] prefix(path@, vstd::utf8::encode_utf8(items@[j]@))),
+        decreases items.len() - i,
+    {
+        if begins(path, items[i].as_str().as_bytes()) {
+            assert(prefix(path@, vstd::utf8::encode_utf8(items@[i as int]@)));
+            assert(exists|j:int| 0 <= j < items.len()
+                && prefix(path@, vstd::utf8::encode_utf8(#[trigger] items@[j]@)));
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub(crate) fn permitted_limit(path: &[u8], scopes: Option<&Vec<String>>, max: u64)
+    -> (limit: Option<u64>)
+    ensures limit == if in_scope(path@,scopes) { Some(max) } else { None },
+{
+    if producer_scope(path, scopes) { Some(max) } else { None }
+}
+
+pub(crate) fn inventory_shape(phase: &str, path_len: usize, limit: Option<u64>,
+    max_bytes: u64, stack: usize, refs: usize, max_refs: usize, nodes: usize, max_nodes: usize)
+    -> (valid: bool)
+    ensures valid == (path_len <= 4096 && (limit is None || 0 < limit->Some_0 <= max_bytes)
+        && stack <= 129 && refs <= max_refs && nodes <= max_nodes
+        && (phase@ == "reserving"@ || phase@ == "creating"@ || phase@ == "publishing"@
+            || phase@ == "sealing"@ || phase@ == "released"@ || phase@ == "disposing"@)),
+{
+    if path_len > 4096 || stack > 129 || refs > max_refs || nodes > max_nodes { return false; }
+    if let Some(n) = limit {
+        if n == 0 || n > max_bytes { return false; }
+    }
+    phase == "reserving" || phase == "creating" || phase == "publishing"
+        || phase == "sealing" || phase == "released" || phase == "disposing"
+}
+
+pub(crate) fn creation_intent(phase: &str, staged: &str, expected: &str)
+    -> (out: Result<(),String>)
+    ensures out.is_ok() == (staged@ == expected@ && (phase@ == "reserving"@ || phase@ == "creating"@)),
+        out is Err ==> out->Err_0@ == "invalid output creation intent; preserve originals"@,
+{
+    if staged != expected || (phase != "reserving" && phase != "creating") {
+        return Err("invalid output creation intent; preserve originals".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn manifest_path<F>(base: &[u8], tree: bool, path: &[u8], insert: F)
+    -> (out: Result<(),String>)
+    where F: FnOnce() -> bool,
+    requires path.len() <= 4096 ==> insert.requires(()),
+    ensures if path.len() > 4096 { out is Err } else {
+            exists|unique:bool| #[trigger] insert.ensures((),unique)
+                && (out.is_ok() == (unique && (path@ == base@ || (tree && descendant(path@,base@)))))
+        },
+        out is Err ==> out->Err_0@ == "invalid sealed descendant manifest; preserve originals"@,
+{
+    if path.len() <= 4096 {
+        let unique = insert();
+        assert(insert.ensures((),unique));
+        if unique && (super::same_bytes(path,base) || (tree && below(path,base))) { return Ok(()); }
+    }
+    Err("invalid sealed descendant manifest; preserve originals".to_string())
+}
+
+pub(crate) fn cursor_identity(base: &str, tree: bool, path: &str, identity: &str, entry: Option<&Entry>)
+    -> (out: Result<(),String>)
+    ensures if path@ != base@ && !(tree && descendant(vstd::utf8::encode_utf8(path@),vstd::utf8::encode_utf8(base@))) {
+        out is Err && out->Err_0@ == "disposal cursor outside exact output identity"@
+    } else if entry is Some && (entry->Some_0.path@ != path@ || entry->Some_0.identity@ != identity@) {
+        out is Err && out->Err_0@ == "overflow cursor original identity differs"@
+    } else { out is Ok },
+{
+    if path != base && !(tree && below(path.as_bytes(),base.as_bytes())) {
+        return Err("disposal cursor outside exact output identity".to_string());
+    }
+    if let Some(e) = entry {
+        if e.path.as_str() != path || e.identity.as_str() != identity {
+            return Err("overflow cursor original identity differs".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Return the first exact match without copying the inventory.
+#[verifier::prophetic]
+pub open spec fn selected<'a,T,F>(rows: &'a [T], path: Seq<char>, project: F,
+    result: Option<&'a T>, trace: Seq<&'a str>) -> bool
+    where F: Fn(&'a T) -> &'a str,
+{
+    &&& trace.len() <= rows.len()
+    &&& forall|i:int| 0 <= i < trace.len() ==> #[trigger] project.ensures((&rows@[i],),trace[i])
+    &&& match result {
+        None => trace.len() == rows.len() && forall|i:int| 0 <= i < trace.len()
+            ==> (#[trigger] trace[i])@ != path,
+        Some(row) => trace.len() > 0 && trace.last()@ == path
+            && *row == rows@[trace.len()-1]
+            && forall|i:int| 0 <= i < trace.len()-1 ==> (#[trigger] trace[i])@ != path,
+    }
+}
+
+pub(crate) fn locate<'a,T,F>(rows: &'a [T], path: &str, project: F) -> (result: Option<&'a T>)
+    where F: Fn(&'a T) -> &'a str,
+    requires forall|row:&'a T| project.requires((row,)),
+    ensures exists|trace:Seq<&'a str>| selected(rows,path@,project,result,trace),
+{
+    let ghost mut trace: Seq<&'a str> = Seq::empty();
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), trace.len() == i,
+            forall|row:&'a T| project.requires((row,)),
+            forall|j:int| 0 <= j < i ==> #[trigger] project.ensures((&rows@[j],),trace[j]),
+            forall|j:int| 0 <= j < i ==> (#[trigger] trace[j])@ != path@,
+        decreases rows.len() - i,
+    {
+        let name = project(&rows[i]);
+        proof { trace = trace.push(name); }
+        if name == path {
+            assert(selected(rows,path@,project,Some(&rows[i as int]),trace));
+            return Some(&rows[i]);
+        }
+        i += 1;
+    }
+    assert(selected(rows,path@,project,None,trace));
+    None
+}
+
+pub(crate) fn reuse<T,A,I>(row: Option<(&T,&str,&str)>, admit: A, identity: I)
+    -> (out: Result<(),String>)
+    where A: FnOnce(&T) -> Result<(),String>, I: FnOnce() -> Result<String,String>,
+    requires row is Some ==> admit.requires((row->Some_0.0,)),
+        row is Some && row->Some_0.1@ != "disposing"@ && admit.ensures((row->Some_0.0,),Ok(()))
+            ==> identity.requires(()),
+    ensures match row {
+        None => out is Ok,
+        Some((record,phase,expected)) => exists|r:Result<(),String>| #[trigger] admit.ensures((record,),r)
+            && match r {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(()) => if phase@ == "disposing"@ {
+                    out is Err && out->Err_0@ == "retained original unavailable, disposing or replaced"@
+                } else {
+                    exists|actual:Result<String,String>| #[trigger] identity.ensures((),actual)
+                        && match actual {
+                            Err(e) => out == Err::<(),String>(e),
+                            Ok(id) => out.is_ok() == (id@ == expected@)
+                                && (out is Err ==> out->Err_0@ == "retained original unavailable, disposing or replaced"@),
+                        }
+                },
+            },
+    },
+{
+    let Some((record,phase,expected)) = row else { return Ok(()); };
+    let r = admit(record);
+    assert(admit.ensures((record,),r));
+    r?;
+    if phase != "disposing" {
+        let seen = identity();
+        assert(identity.ensures((),seen));
+        if seen?.as_str() == expected { return Ok(()); }
+    }
+    Err("retained original unavailable, disposing or replaced".to_string())
+}
+
+pub struct PublishedFile<'a> {
+    pub tree: bool,
+    pub phase: &'a str,
+    pub digest: Option<&'a str>,
+    pub length: Option<u64>,
+    pub identity: &'a str,
+}
+
+pub open spec fn file_matches(file: PublishedFile, digest: &str, length: u64) -> bool {
+    !file.tree && file.phase@ == "released"@ && file.digest is Some
+        && file.digest->Some_0@ == digest@ && file.length == Some(length)
+}
+
+pub(crate) fn published_file<I>(row: Option<PublishedFile>, digest: &str, length: u64, identity: I)
+    -> (out: Result<bool,String>)
+    where I: FnOnce() -> Result<String,String>,
+    requires row is Some && file_matches(row->Some_0,digest,length) ==> identity.requires(()),
+    ensures if row is Some && file_matches(row->Some_0,digest,length) {
+        exists|seen:Result<String,String>| #[trigger] identity.ensures((),seen)
+            && match seen {
+                Err(e) => out == Err::<bool,String>(e),
+                Ok(id) => out == Ok::<bool,String>(id@ == row->Some_0.identity@),
+            }
+    } else { out == Ok::<bool,String>(false) },
+{
+    let Some(file) = row else { return Ok(false); };
+    let Some(recorded) = file.digest else { return Ok(false); };
+    if file.tree || file.phase != "released" || recorded != digest || file.length != Some(length) {
+        return Ok(false);
+    }
+    let seen = identity();
+    assert(identity.ensures((),seen));
+    Ok(seen?.as_str() == file.identity)
+}
+
+pub struct PublishedTree<'a,T> {
+    pub record: &'a T,
+    pub tree: bool,
+    pub producer: &'a str,
+    pub phase: &'a str,
+    pub sealed: bool,
+    pub identity: &'a str,
+}
+
+pub open spec fn published_by<T>(row: PublishedTree<T>, producer: &str) -> bool {
+    row.tree && row.producer@ == producer@ && row.phase@ == "released"@ && row.sealed
+}
+
+/// Only an admitted, still-identical publication can supply member evidence.
+pub(crate) fn published_tree<'a,T,A,I,F>(row: Option<PublishedTree<'a,T>>, producer: &str,
+    admit: A, identity: I, inspect: F) -> (out: Result<bool,String>)
+    where A: FnOnce(&'a T) -> Result<(),String>, I: FnOnce() -> Result<String,String>,
+        F: FnOnce(&'a T) -> Result<bool,String>,
+    requires row is Some && published_by(row->Some_0,producer) ==> (
+        admit.requires((row->Some_0.record,)) && identity.requires(())
+        && inspect.requires((row->Some_0.record,))),
+    ensures if row is Some && published_by(row->Some_0,producer) {
+        let tree = row->Some_0;
+        exists|access:Result<(),String>| #[trigger] admit.ensures((tree.record,),access)
+            && match access {
+                Err(e) => out == Err::<bool,String>(e),
+                Ok(()) => exists|seen:Result<String,String>| #[trigger] identity.ensures((),seen)
+                    && match seen {
+                        Err(e) => out == Err::<bool,String>(e),
+                        Ok(id) => if id@ != tree.identity@ {
+                            out is Err && out->Err_0@ == "published tree identity changed; preserve originals"@
+                        } else { inspect.ensures((tree.record,),out) },
+                    },
+            }
+    } else { out == Ok::<bool,String>(false) },
+{
+    let Some(tree) = row else { return Ok(false); };
+    if !tree.tree || tree.producer != producer || tree.phase != "released" || !tree.sealed {
+        return Ok(false);
+    }
+    let access = admit(tree.record);
+    assert(admit.ensures((tree.record,),access));
+    access?;
+    let seen = identity();
+    assert(identity.ensures((),seen));
+    if seen?.as_str() != tree.identity {
+        return Err("published tree identity changed; preserve originals".to_string());
+    }
+    inspect(tree.record)
+}
+
+/// Recheck the sealed inode after reading, even when the digest differs.
+pub(crate) fn published_member<B,R,A>(row: Option<&Entry>, digest: &str, length: u64,
+    before: B, read: R, after: A) -> (out: Result<bool,String>)
+    where B: FnOnce(&Entry) -> Result<(),String>, A: FnOnce(&Entry) -> Result<(),String>,
+        R: FnOnce() -> Result<(String,u64),String>,
+    requires row is Some && !row->Some_0.directory && row->Some_0.bytes == length ==> (
+        before.requires((row->Some_0,)) && read.requires(()) && after.requires((row->Some_0,))),
+    ensures if row is None || row->Some_0.directory || row->Some_0.bytes != length {
+        out == Ok::<bool,String>(false)
+    } else {
+        let entry = row->Some_0;
+        exists|first:Result<(),String>| #[trigger] before.ensures((entry,),first)
+            && match first {
+                Err(e) => out == Err::<bool,String>(e),
+                Ok(()) => exists|data:Result<(String,u64),String>| #[trigger] read.ensures((),data)
+                    && match data {
+                        Err(e) => out == Err::<bool,String>(e),
+                        Ok((hash,n)) => exists|last:Result<(),String>| #[trigger] after.ensures((entry,),last)
+                            && match last {
+                                Err(e) => out == Err::<bool,String>(e),
+                                Ok(()) => out == Ok::<bool,String>(hash@ == digest@ && n == length),
+                            },
+                    },
+            }
+    },
+{
+    let Some(entry) = row else { return Ok(false); };
+    if entry.directory || entry.bytes != length { return Ok(false); }
+    let first = before(entry);
+    assert(before.ensures((entry,),first));
+    first?;
+    let data = read();
+    assert(read.ensures((),data));
+    let (hash,n) = data?;
+    let last = after(entry);
+    assert(after.ensures((entry,),last));
+    last?;
+    Ok(hash.as_str() == digest && n == length)
+}
+
+pub(crate) fn member_path(tree: &[u8], member: &[u8]) -> (out: Result<(),String>)
+    ensures out.is_ok() == descendant(member@,tree@),
+        out is Err ==> out->Err_0@ == "original member is outside its declared tree"@,
+{
+    if !below(member,tree) { return Err("original member is outside its declared tree".to_string()); }
+    Ok(())
+}
+
 pub fn entry_bytes(directory: bool, file: bool, symlink: bool, len: u64) -> (size: Option<u64>)
     ensures
         size.is_some() == (directory || file || symlink),
@@ -758,6 +1105,113 @@ impl Output {
 
 #[cfg(not(verus_keep_ghost))]
 impl Inventory {
+    // verus-boundary 72ec52d66c27f5e1ee3b6ace3d2d4e8f7bb730d61302574d961f6499a68e556e Holds the member gate and supplies the stored identity, admission and OS observation to reuse.
+    pub(in super::super) fn validate_original_reuse(
+        &self,
+        path: &str,
+    ) -> Result<Option<String>, String> {
+        let gate = self.member_gate(&[], &[path.into()])?;
+        let ledger = self.load(&gate)?;
+        let row = locate(&ledger.outputs, path, |o| o.path.as_str());
+        reuse(
+            row.map(|o| (o, o.phase.as_str(), o.identity.as_str())),
+            |o| o.admit(now()?),
+            || identity(&no_symlink_parents(&self.root, path)?),
+        )?;
+        self.stable(&gate)?;
+        Ok(row.map(|o| o.id.clone()))
+    }
+
+    // verus-boundary 0c83707118a225af275832744ba2573eb725ee14c6a033d1eac9420042017275 Loads the addressed ledger and projects paths to the verified first-match search.
+    pub fn enrolled(&self, path: &str) -> Result<bool, String> {
+        let gate = self.member_gate(&[], &[path.into()])?;
+        let ledger = self.load(&gate)?;
+        self.stable(&gate)?;
+        Ok(locate(&ledger.outputs, path, |o| o.path.as_str()).is_some())
+    }
+
+    /// The caller keeps its read capability through the ensuing handoff.
+    // verus-boundary c2c5ad4cbef3e2fdec16d2a6b847c3c9923b38683d7909e2f4b6cfa86d05c3c5 Binds the addressed output and live inode read to published_file under the member gate.
+    pub fn published_original(
+        &self,
+        path: &str,
+        digest: &str,
+        length: u64,
+    ) -> Result<bool, String> {
+        let gate = self.member_gate(&[], &[path.into()])?;
+        let ledger = self.load(&gate)?;
+        let file = locate(&ledger.outputs, path, |o| o.path.as_str()).map(|o| PublishedFile {
+            tree: o.tree,
+            phase: &o.phase,
+            digest: o.sha256.as_deref(),
+            length: o.length,
+            identity: &o.identity,
+        });
+        let published = published_file(file, digest, length, || {
+            identity(&no_symlink_parents(&self.root, path)?)
+        })?;
+        self.stable(&gate)?;
+        Ok(published)
+    }
+
+    /// The caller holds read_guard(tree) through any ensuing handoff.
+    // verus-boundary 0ff23de66d72368cc2a49e49d64f50fe9beb6c8160f26204f4cd599269d86078 Binds the addressed ledger and native validation and file reads to published_tree and published_member.
+    pub fn published_tree_member(
+        &self,
+        producer: &str,
+        tree: &str,
+        member: &str,
+        digest: &str,
+        length: u64,
+    ) -> Result<bool, String> {
+        crate::relative_path(tree)?;
+        crate::relative_path(member)?;
+        member_path(tree.as_bytes(), member.as_bytes())?;
+        let gate = self.member_gate(&[], &[tree.into()])?;
+        let ledger = self.load(&gate)?;
+        let row = locate(&ledger.outputs, tree, |o| o.path.as_str()).map(|o| PublishedTree {
+            record: o,
+            tree: o.tree,
+            producer: &o.producer,
+            phase: &o.phase,
+            sealed: o.manifest.sealed,
+            identity: &o.identity,
+        });
+        let published = published_tree(
+            row,
+            producer,
+            |o| o.admit(now()?),
+            || identity(&no_symlink_parents(&self.root, tree)?),
+            |o| {
+                let entry = locate(&o.manifest.entries, member, |e| e.path.as_str());
+                published_member(
+                    entry,
+                    digest,
+                    length,
+                    |e| Manifest::validate(e, &self.root),
+                    || crate::file_identity(&no_symlink_parents(&self.root, member)?),
+                    |e| Manifest::validate(e, &self.root),
+                )
+            },
+        )?;
+        self.stable(&gate)?;
+        Ok(published)
+    }
+
+    // verus-boundary fb2b1b05050e181bec26c5ced446df4d806385552343704d1614f6ab51ff5009 Borrows the registered producer scopes for the verified byte prefix search.
+    pub fn accepts(&self, producer: &str, path: &str) -> bool {
+        producer_scope(path.as_bytes(), self.policy.producers.get(producer))
+    }
+
+    // verus-boundary f7b75157fa8f967c912fde95729c4c57261d7195e74df7e575ca7a24c88257ca Supplies the registered producer scopes and the configured maximum to permitted_limit.
+    pub(crate) fn output_limit(&self, producer: &str, path: &str) -> Option<u64> {
+        permitted_limit(
+            path.as_bytes(),
+            self.policy.producers.get(producer),
+            self.policy.max_output_bytes,
+        )
+    }
+
     // verus-boundary 0d2d7d43864dab40b049da435a3d3a2c1b7253748274b027342babba84aba631 Supplies one clock reading and exact ledger lookups. Renders the first rejection from admit_ids.
     pub(in super::super) fn admit(&self, ledger: &Ledger, ids: &[String]) -> Result<(), String> {
         admit_ids(ids, now()?, |id| {

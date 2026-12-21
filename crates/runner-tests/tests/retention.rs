@@ -836,6 +836,43 @@ fn consumer_recovery_requires_one_simultaneously_valid_reference_path() {
 }
 
 #[test]
+fn inventory_rejects_duplicate_members_and_replaced_disposal_cursors() {
+    let h = host(256, 16);
+    let path = ".chrono-harness/state/fixtures/checked-tree";
+    let member = format!("{path}/item");
+    let publication = inventory(h.path())
+        .plan_rooted("fixture", path, json!(null), "checked-inventory")
+        .unwrap();
+    publication.materialize().unwrap();
+    fs::write(h.path().join(&member), b"abc").unwrap();
+    publication.complete_sealed(json!({"exit": 0})).unwrap();
+    let inv = inventory(h.path());
+    let original = ledger(h.path())["outputs"][0].clone();
+    let entry = original["manifest"]["entries"][1].clone();
+    assert_eq!(entry["path"], member);
+    let reject = |output: &Value, reason: &str| {
+        retention_state::replace_output(h.path(), output);
+        assert_eq!(inv.enrolled(path).unwrap_err(), reason);
+        assert_eq!(fs::read(h.path().join(&member)).unwrap(), b"abc");
+    };
+    let mut duplicate = original.clone();
+    duplicate["manifest"]["entries"][1] = original["manifest"]["entries"][0].clone();
+    reject(
+        &duplicate,
+        "invalid sealed descendant manifest; preserve originals",
+    );
+    let mut cursor = original.clone();
+    cursor["stack"] =
+        json!([{"path":format!("{path}-copy/item"), "identity":"other", "entry":entry}]);
+    reject(&cursor, "disposal cursor outside exact output identity");
+    cursor["stack"][0]["path"] = json!(member);
+    reject(&cursor, "overflow cursor original identity differs");
+    retention_state::replace_output(h.path(), &original);
+    assert!(inv.enrolled(path).unwrap());
+    assert!(!inv.enrolled(&member).unwrap());
+}
+
+#[test]
 fn consumer_refuses_invalid_creation_evidence_without_touching_the_original() {
     let h = deadline_host();
     let path = ".chrono-harness/state/fixtures/creation-evidence";
