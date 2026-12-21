@@ -1875,30 +1875,32 @@ impl Inventory {
     pub fn prune_reference_paths(&self, consumer: &str, paths: &[String]) -> Result<(), String> {
         self.partition_reference_paths(consumer, paths, true)
     }
+    // verus-boundary cccbc30177d61c64f8a0bc5b083b6286405592c191ffdc8bca0e86171f04cd4f Binds the path gate, active_index and map insertion to extend_root and add_member.
     fn extend_reference_path(&self, consumer: &str, path: &str) -> Result<(), String> {
         let gate =
             self.addressed_gate(&[], &[path.into()], &[consumer.into()], None, false, true)?;
-        let mut l = self.load(&gate)?;
-        let Some(o) = l
-            .outputs
-            .iter()
-            .find(|o| o.path == path && o.phase != "disposing")
-        else {
-            return Ok(());
-        };
-        let id = o.id.clone();
-        self.admit(&l, std::slice::from_ref(&id))?;
-        if !l.roots.contains_key(consumer) && l.roots.len() >= self.policy.max_related_outputs {
-            return Err("retention consumer capacity".into());
-        }
-        let ids = l.roots.entry(consumer.into()).or_default();
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
-        self.save(&l, &gate)
+        use manifest::seal_policy::{active_index, add_member, extend_root};
+        let ledger = self.load(&gate)?;
+        let id = active_index(&ledger.outputs, path, |o| (&o.path, &o.phase))
+            .map(|i| ledger.outputs[i].id.clone());
+        let present = ledger.roots.contains_key(consumer);
+        let roots = ledger.roots.len();
+        extend_root(
+            ledger,
+            id,
+            present,
+            roots,
+            self.policy.max_related_outputs,
+            |l, id| self.admit(l, std::slice::from_ref(id)),
+            |mut l, id| {
+                add_member(l.roots.entry(consumer.into()).or_default(), id);
+                self.save(&l, &gate)
+            },
+        )
     }
     // The live parent publication owns this transition. Exclude only the two
     // endpoint declarations; unchanged outward edges remain durably protected.
+    // verus-boundary 4a64e7a5969e65c334a44f555ce43771fd8a021960e0dbf1bd08b827e73e0dfa Holds both endpoint gates and supplies standard sorting to append_edge after active_index selects each live endpoint.
     fn extend_dependency(&self, source: &str, target: &str) -> Result<(), String> {
         let gate = self.addressed_gate_scope(
             &[source.into(), target.into()],
@@ -1911,25 +1913,20 @@ impl Inventory {
         )?;
         let mut ledger = self.load(&gate)?;
         self.admit(&ledger, &[source.into(), target.into()])?;
-        if !ledger
-            .outputs
-            .iter()
-            .any(|o| o.id == target && o.phase != "disposing")
-        {
-            return Err("child original unavailable/disposing".into());
-        }
-        let output = ledger
-            .outputs
-            .iter_mut()
-            .find(|o| o.id == source && o.phase != "disposing")
+        use manifest::seal_policy::{active_index, append_edge};
+        active_index(&ledger.outputs, target, |o| (&o.id, &o.phase))
+            .ok_or("child original unavailable/disposing")?;
+        let parent = active_index(&ledger.outputs, source, |o| (&o.id, &o.phase))
             .ok_or("parent publication unavailable/disposing")?;
-        if !output.references.iter().any(|id| id == target) {
-            if output.references.len() >= self.policy.max_related_outputs {
-                return Err("caller handoff dependency capacity".into());
-            }
-            output.references.push(target.into());
-            output.references.sort();
-        }
+        append_edge(
+            &mut ledger.outputs[parent].references,
+            target,
+            self.policy.max_related_outputs,
+            |mut ids| {
+                ids.sort();
+                ids
+            },
+        )?;
         self.save(&ledger, &gate)
     }
     /// Bind a retained report to the exact originals its producer already declares.
@@ -2015,6 +2012,7 @@ impl Inventory {
         }
         owner.stable()
     }
+    // verus-boundary 87899f91a4b09e8446ab09d16006daa2d77dfa06bfd2960d7b8ea05ff80cff37 Supplies exact set equality and the registered limit to replace_edges before writing the ordered set.
     fn replace_dependency_members(
         &self,
         ledger: &mut Ledger,
@@ -2022,25 +2020,22 @@ impl Inventory {
         expected: &BTreeSet<String>,
         next: &BTreeSet<String>,
     ) -> Result<(), String> {
-        let output = ledger
-            .outputs
-            .iter_mut()
-            .find(|o| o.id == source && o.phase != "disposing")
+        use manifest::seal_policy::{active_index, replace_edges};
+        let position = active_index(&ledger.outputs, source, |o| (&o.id, &o.phase))
             .ok_or("report unavailable/disposing")?;
-        if output.references.iter().cloned().collect::<BTreeSet<_>>() != *expected {
-            return Err("report dependencies changed concurrently; originals preserved".into());
-        }
-        if next.len() > self.policy.max_related_outputs {
-            return Err("report dependency capacity; originals preserved".into());
-        }
+        let output = &mut ledger.outputs[position];
+        replace_edges(
+            output.references.iter().cloned().collect::<BTreeSet<_>>() == *expected,
+            next.len(),
+            self.policy.max_related_outputs,
+        )?;
         output.references = next.iter().cloned().collect();
         Ok(())
     }
     /// Consumer roles are explicit roots. Replacing/releasing a role releases its prior closure.
+    // verus-boundary 375c1e67d36e630eead06303e6e86d920d9375d45cc4d07259c0969b730be8c7 Connects consumer_name and reference_locked to native gate, persistence and maintenance notification.
     pub fn reference(&self, consumer: &str, ids: &[String]) -> Result<(), String> {
-        if consumer.is_empty() || consumer.len() > 256 {
-            return Err("invalid retention consumer role".into());
-        }
+        manifest::seal_policy::consumer_name(consumer.len())?;
         let gate = self.addressed_gate(ids, &[], &[consumer.into()], None, false, true)?;
         let mut l = self.load(&gate)?;
         self.reference_locked(&mut l, consumer, ids)?;
@@ -2049,115 +2044,114 @@ impl Inventory {
         crate::maintenance_signal::announce_adopted(&self.root, "retention-reference");
         Ok(())
     }
+    // verus-boundary 313b1b19ec6a0272626dd79428819defe28718c898e525b8cd0782cc52eb6bb2 Binds ledger and root map operations to root_capacity, require_targets, additions, admission and change_root.
     fn reference_locked(
         &self,
         l: &mut Ledger,
         consumer: &str,
         ids: &[String],
     ) -> Result<(), String> {
-        if ids.len() > self.policy.max_related_outputs
-            || (ids.is_empty() == false
-                && !l.roots.contains_key(consumer)
-                && l.roots.len() >= self.policy.max_related_outputs)
-        {
-            return Err("retention reference capacity".into());
-        }
-        for id in ids {
-            if !l
-                .outputs
-                .iter()
-                .any(|o| o.id == *id && o.phase != "disposing")
-            {
-                return Err(format!("original output unavailable/disposing: {id}"));
-            }
-        }
-        let added: Vec<_> = ids
-            .iter()
-            .filter(|id| !l.roots.get(consumer).is_some_and(|old| old.contains(id)))
-            .cloned()
-            .collect();
+        use manifest::seal_policy::{
+            active_index, additions, change_root, require_targets, root_capacity,
+        };
+        let previous = l.roots.get(consumer);
+        root_capacity(
+            ids.len(),
+            previous.is_some(),
+            l.roots.len(),
+            self.policy.max_related_outputs,
+        )?;
+        require_targets(
+            ids,
+            |id| active_index(&l.outputs, id, |o| (&o.id, &o.phase)).is_some(),
+            |id| format!("original output unavailable/disposing: {id}"),
+        )?;
+        let added = additions(ids, previous.map(Vec::as_slice).unwrap_or_default());
         self.admit(l, &added)?;
-        if ids.is_empty() {
-            l.roots.remove(consumer);
-        } else {
-            l.roots.insert(consumer.into(), ids.into());
-        }
+        change_root(
+            &mut l.roots,
+            ids,
+            |roots| {
+                roots.remove(consumer);
+            },
+            |roots| {
+                roots.insert(consumer.into(), ids.into());
+            },
+        );
         Ok(())
     }
+    // verus-boundary 24445e809a35961c835978b12b4cb1cc1e91589dc29766047f24d512a9bd7a58 Supplies sorted distinct IDs and native fields to consumer_capacity, check_rows and original_bounds.
     fn consumer_ids(&self, originals: &[OriginalIdentity]) -> Result<Vec<String>, String> {
         let ids: BTreeSet<_> = originals.iter().map(|o| o.id.clone()).collect();
-        if originals.is_empty()
-            || originals.len() > self.policy.max_related_outputs
-            || ids.len() != originals.len()
-        {
-            return Err("consumer originals empty, duplicated or over capacity".into());
-        }
-        for original in originals {
+        use manifest::seal_policy::{check_rows, consumer_capacity, original_bounds};
+        consumer_capacity(originals.len(), ids.len(), self.policy.max_related_outputs)?;
+        check_rows(originals, (), |(), original| {
             crate::relative_path(&original.path)?;
-            if original.path.len() > 4096
-                || original.id.is_empty()
-                || original.id.len() > 256
-                || original.identity.len() > 256
-            {
-                return Err("invalid bounded consumer original identity".into());
-            }
-        }
+            original_bounds(
+                original.path.len(),
+                original.id.len(),
+                original.identity.len(),
+            )
+        })?;
         Ok(ids.into_iter().collect())
     }
+    // verus-boundary f82277f996ccd906f884f0d13c005441c56ebaa532fc202f74ba02793797bfa9 Supplies native locking, time and filesystem observations to check_rows, consumer_binding and original_lease.
     fn original_leases(
         &self,
         l: &Ledger,
         originals: &[OriginalIdentity],
         exclusive: bool,
     ) -> Result<Vec<Lease>, String> {
-        let mut leases = Vec::new();
-        for original in originals {
-            let o = l
-                .outputs
-                .iter()
-                .find(|o| o.id == original.id)
+        use manifest::seal_policy::{check_rows, consumer_binding, locate, original_lease};
+        check_rows(originals, Vec::new(), |mut leases, original| {
+            let o = locate(&l.outputs, &original.id, |o| o.id.as_str())
                 .ok_or("required consumer original is unavailable")?;
-            if o.path != original.path
-                || o.identity != original.identity
-                || !matches!(o.phase.as_str(), "publishing" | "sealing" | "released")
-            {
-                return Err("required consumer original binding/phase changed".into());
-            }
-            if !exclusive {
-                o.admit(now()?)?;
-            }
-            let lease = Lease::acquire(
-                &self.directory.join(&o.lease),
-                Some(&o.lease_id),
-                false,
+            consumer_binding(
+                &o.path,
+                &o.identity,
+                &o.phase,
+                &original.path,
+                &original.identity,
+            )?;
+            let lease = original_lease(
                 exclusive,
-                None,
-            )?
-            .ok_or("required consumer original has live producer/readers")?;
-            if identity(&no_symlink_parents(&self.root, &o.path)?)? != original.identity {
-                return Err("required consumer original identity changed".into());
-            }
+                &original.identity,
+                || o.admit(now()?),
+                || {
+                    Lease::acquire(
+                        &self.directory.join(&o.lease),
+                        Some(&o.lease_id),
+                        false,
+                        exclusive,
+                        None,
+                    )
+                },
+                || identity(&no_symlink_parents(&self.root, &o.path)?),
+            )?;
             leases.push(lease);
-        }
-        Ok(leases)
+            Ok(leases)
+        })
     }
     /// The actual producer names its new diagnostic consumer, bound to this exact output.
+    // verus-boundary 0cb32b08b5be0ad82f030f7fbc67fd30c7ccb7f8a438cb871db9e62bdb8d1622 Projects the addressed output for locate and protect_known and drops the path gate before reacquisition.
     pub fn protect_path_consumer(&self, consumer: &str, path: &str) -> Result<(), String> {
         let gate = self.addressed_gate(&[], &[path.into()], &[], None, false, true)?;
         let ledger = self.load(&gate)?;
-        let Some(output) = ledger.outputs.iter().find(|o| o.path == path) else {
-            return Ok(());
-        };
-        let originals = vec![OriginalIdentity {
-            id: output.id.clone(),
-            path: output.path.clone(),
-            identity: output.identity.clone(),
-        }];
-        drop(gate);
-        self.protect_consumer(consumer, &originals)
+        use manifest::seal_policy::{locate, protect_known};
+        let row = locate(&ledger.outputs, path, |o| o.path.as_str());
+        protect_known(row, |output| {
+            let originals = [OriginalIdentity {
+                id: output.id.clone(),
+                path: output.path.clone(),
+                identity: output.identity.clone(),
+            }];
+            drop(gate);
+            self.protect_consumer(consumer, &originals)
+        })
     }
     /// Durable roots survive interrupted repair work; ordinary entry never guesses release.
     /// Existing roots can only be repeated, never silently replaced by a smaller declaration.
+    // verus-boundary d2a08bf5ce90f7dc9b1fe5ad0778cd816a3049953dec01cea5439ce0768c8941 Binds the stored root to existing_root and holds original leases through durable reference replacement.
     pub fn protect_consumer(
         &self,
         consumer: &str,
@@ -2167,9 +2161,7 @@ impl Inventory {
         let ids = self.consumer_ids(originals)?;
         let gate = self.addressed_gate(&ids, &[], &[role.clone()], None, false, true)?;
         let mut l = self.load(&gate)?;
-        if l.roots.get(&role).is_some_and(|previous| previous != &ids) {
-            return Err("consumer root differs; release its original declaration first".into());
-        }
+        manifest::seal_policy::existing_root(l.roots.get(&role), &ids)?;
         let _leases = self.original_leases(&l, originals, false)?;
         self.reference_locked(&mut l, &role, &ids)?;
         self.save(&l, &gate)
@@ -2666,6 +2658,7 @@ impl Inventory {
         Ok(members)
     }
     /// Edges are not roots. Released historical cycles can be reclaimed.
+    // verus-boundary 0b258a85f31e1869ed0a45a11893faeaef02ed016805a4e49a7b9fdfaa800e41 Supplies ledger rows to require_targets, additions and admit_edges, then persists the active source.
     pub fn dependencies(&self, id: &str, references: &[String]) -> Result<(), String> {
         let gate = self.addressed_gate(
             &[references, &[id.into()]].concat(),
@@ -2676,34 +2669,22 @@ impl Inventory {
             true,
         )?;
         let mut l = self.load(&gate)?;
-        if references.len() > self.policy.max_related_outputs
-            || references.iter().any(|id| {
-                !l.outputs
-                    .iter()
-                    .any(|o| o.id == *id && o.phase != "disposing")
-            })
-        {
-            return Err("unavailable output dependency".into());
-        }
-        let existing = l
-            .outputs
-            .iter()
-            .find(|o| o.id == id)
+        use manifest::seal_policy::{
+            active_index, additions, admit_edges, dependency_capacity, locate, require_targets,
+        };
+        dependency_capacity(references.len(), self.policy.max_related_outputs)?;
+        require_targets(
+            references,
+            |target| active_index(&l.outputs, target, |o| (&o.id, &o.phase)).is_some(),
+            |_| "unavailable output dependency".to_string(),
+        )?;
+        let existing =
+            locate(&l.outputs, id, |o| o.id.as_str()).ok_or("output unavailable/disposing")?;
+        let added = additions(references, &existing.references);
+        admit_edges(added, id, |ids| self.admit(&l, ids))?;
+        let pos = active_index(&l.outputs, id, |o| (&o.id, &o.phase))
             .ok_or("output unavailable/disposing")?;
-        let added: Vec<_> = references
-            .iter()
-            .filter(|target| !existing.references.contains(target))
-            .cloned()
-            .collect();
-        if !added.is_empty() {
-            self.admit(&l, &[added, vec![id.into()]].concat())?;
-        }
-        let o = l
-            .outputs
-            .iter_mut()
-            .find(|o| o.id == id && o.phase != "disposing")
-            .ok_or("output unavailable/disposing")?;
-        o.references = references.into();
+        l.outputs[pos].references = references.into();
         self.save(&l, &gate)
     }
     pub fn terminal_limits(&self, producer: &str) -> Option<&TerminalLimits> {

@@ -586,6 +586,13 @@ fn existing_consumer_can_transfer_expired_originals_without_new_report_dependenc
         output["expires"] = json!(2);
         retention_state::replace_output(h.path(), &output);
     }
+    // Existing edges survive expiry, but the same originals cannot acquire a new root.
+    inv.dependencies(&ids[1], &ids[..1]).unwrap();
+    inv.reference("original-owner", &ids[1..]).unwrap();
+    let protected = ledger(h.path());
+    assert!(inv.reference("different-owner", &ids[..1]).is_err());
+    assert!(inv.dependencies(&ids[0], &ids[1..]).is_err());
+    assert_eq!(ledger(h.path()), protected);
     let report_path = ".chrono-harness/state/fixtures/new-report";
     let report = retained_artifacts::retention::create_adopted(
         h.path(),

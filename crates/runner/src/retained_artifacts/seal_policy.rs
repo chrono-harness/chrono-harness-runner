@@ -880,6 +880,335 @@ pub(crate) fn locate<'a,T,F>(rows: &'a [T], path: &str, project: F) -> (result: 
     None
 }
 
+/// Path and ID lookups skip disposing records, even when the key matches.
+#[verifier::prophetic]
+pub open spec fn active_match<'a,T,F>(row:&'a T, key:&str, fields:F, hit:bool) -> bool
+    where F: Fn(&'a T) -> (&'a str,&'a str),
+{
+    exists|pair:(&'a str,&'a str)| #[trigger] fields.ensures((row,),pair)
+        && (hit == (pair.0@ == key@ && pair.1@ != "disposing"@))
+}
+
+pub(crate) fn active_index<'a,T,F>(rows:&'a [T], key:&str, fields:F) -> (pos:Option<usize>)
+    where F: Fn(&'a T) -> (&'a str,&'a str),
+    requires forall|row:&'a T| fields.requires((row,)),
+    ensures match pos {
+        Some(i) => i < rows.len() && active_match(&rows@[i as int],key,fields,true)
+            && forall|j:int| 0 <= j < i ==> #[trigger] active_match(&rows@[j],key,fields,false),
+        None => forall|j:int| 0 <= j < rows.len() ==> #[trigger] active_match(&rows@[j],key,fields,false),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), forall|row:&'a T| fields.requires((row,)),
+            forall|j:int| 0 <= j < i ==> #[trigger] active_match(&rows@[j],key,fields,false),
+        decreases rows.len() - i,
+    {
+        let pair = fields(&rows[i]);
+        assert(fields.ensures((&rows@[i as int],),pair));
+        if pair.0 == key && pair.1 != "disposing" {
+            assert(active_match(&rows@[i as int],key,fields,true));
+            return Some(i);
+        }
+        assert(active_match(&rows@[i as int],key,fields,false));
+        i += 1;
+    }
+    None
+}
+
+pub open spec fn includes(ids:Seq<String>, id:Seq<char>) -> bool {
+    exists|i:int| 0 <= i < ids.len() && (#[trigger] ids[i])@ == id
+}
+
+pub(crate) fn has_id(ids:&[String], id:&str) -> (present:bool)
+    ensures present == includes(ids@,id@),
+{
+    let mut i = 0;
+    while i < ids.len()
+        invariant i <= ids.len(), forall|j:int| 0 <= j < i ==> (#[trigger] ids@[j])@ != id@,
+        decreases ids.len() - i,
+    {
+        if ids[i].as_str() == id {
+            assert(includes(ids@,id@));
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Preserve order and duplicates. Admission only applies to newly added IDs.
+pub(crate) fn additions(ids:&[String], previous:&[String]) -> (added:Vec<String>)
+    ensures added@ == ids@.filter_map(|id:String| if includes(previous@,id@) { None } else { Some(id) }),
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ids.len()
+        invariant i <= ids.len(),
+            out@ == ids@.take(i as int).filter_map(|id:String| if includes(previous@,id@) { None } else { Some(id) }),
+        decreases ids.len() - i,
+    {
+        proof { ids@.lemma_filter_map_take_succ(|id:String| if includes(previous@,id@) { None } else { Some(id) },i as int); }
+        if !has_id(previous,ids[i].as_str()) { out.push(ids[i].clone()); }
+        i += 1;
+    }
+    assert(ids@.take(ids.len() as int) =~= ids@);
+    out
+}
+
+pub(crate) fn consumer_name(len:usize) -> (out:Result<(),String>)
+    ensures out.is_ok() == (0 < len <= 256),
+        out is Err ==> out->Err_0@ == "invalid retention consumer role"@,
+{
+    if len == 0 || len > 256 { return Err("invalid retention consumer role".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn consumer_capacity(size:usize, distinct:usize, max:usize) -> (out:Result<(),String>)
+    ensures out.is_ok() == (0 < size <= max && distinct == size),
+        out is Err ==> out->Err_0@ == "consumer originals empty, duplicated or over capacity"@,
+{
+    if size == 0 || size > max || distinct != size {
+        return Err("consumer originals empty, duplicated or over capacity".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn original_bounds(path:usize, id:usize, identity:usize) -> (out:Result<(),String>)
+    ensures out.is_ok() == (path <= 4096 && 0 < id <= 256 && identity <= 256),
+        out is Err ==> out->Err_0@ == "invalid bounded consumer original identity"@,
+{
+    if path > 4096 || id == 0 || id > 256 || identity > 256 {
+        return Err("invalid bounded consumer original identity".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn root_capacity(count:usize, present:bool, roots:usize, max:usize) -> (out:Result<(),String>)
+    ensures out.is_ok() == (count <= max && (count == 0 || present || roots < max)),
+        out is Err ==> out->Err_0@ == "retention reference capacity"@,
+{
+    if count > max || (count > 0 && !present && roots >= max) {
+        return Err("retention reference capacity".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn require_targets<F,E>(ids:&[String], available:F, missing:E) -> (out:Result<(),String>)
+    where F:Fn(&String) -> bool, E:FnOnce(&String) -> String,
+    requires forall|id:&String| available.requires((id,)),
+        forall|id:&String| missing.requires((id,)),
+    ensures if out is Ok {
+        forall|i:int| 0 <= i < ids.len() ==> available.ensures((&(#[trigger] ids@[i]),),true)
+    } else {
+        exists|i:int| 0 <= i < ids.len() && available.ensures((&(#[trigger] ids@[i]),),false)
+            && missing.ensures((&ids@[i],),out->Err_0)
+            && (forall|j:int| 0 <= j < i ==> available.ensures((&(#[trigger] ids@[j]),),true))
+    },
+{
+    let mut i = 0;
+    while i < ids.len()
+        invariant i <= ids.len(), forall|id:&String| available.requires((id,)),
+            forall|id:&String| missing.requires((id,)),
+            forall|j:int| 0 <= j < i ==> available.ensures((&(#[trigger] ids@[j]),),true),
+        decreases ids.len() - i,
+    {
+        let found = available(&ids[i]);
+        assert(available.ensures((&ids@[i as int],),found));
+        if !found { return Err(missing(&ids[i])); }
+        i += 1;
+    }
+    Ok(())
+}
+
+pub(crate) fn change_root<S,R,I>(state:S, ids:&[String], remove:R, install:I)
+    where R:FnOnce(S), I:FnOnce(S),
+    requires ids.len() == 0 ==> remove.requires((state,)),
+        ids.len() > 0 ==> install.requires((state,)),
+    ensures if ids.len() == 0 { remove.ensures((state,),()) } else { install.ensures((state,),()) },
+{
+    if ids.is_empty() { remove(state); } else { install(state); }
+}
+
+pub(crate) fn replace_edges(same:bool, count:usize, max:usize) -> (out:Result<(),String>)
+    ensures if !same {
+        out is Err && out->Err_0@ == "report dependencies changed concurrently; originals preserved"@
+    } else if count > max {
+        out is Err && out->Err_0@ == "report dependency capacity; originals preserved"@
+    } else { out is Ok },
+{
+    if !same {
+        return Err("report dependencies changed concurrently; originals preserved".to_string());
+    }
+    if count > max { return Err("report dependency capacity; originals preserved".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn append_edge<F>(ids:&mut Vec<String>, target:&str, max:usize, sort:F) -> (out:Result<(),String>)
+    where F:FnOnce(Vec<String>) -> Vec<String>,
+    requires forall|list:Vec<String>| sort.requires((list,)),
+    ensures if includes(old(ids)@,target@) { out is Ok && final(ids)@ == old(ids)@ }
+        else if old(ids).len() >= max {
+            out is Err && out->Err_0@ == "caller handoff dependency capacity"@ && final(ids)@ == old(ids)@
+        } else { out is Ok && exists|list:Vec<String>| #[trigger] sort.ensures((list,),*final(ids))
+            && list.len() == old(ids).len()+1 && list@.take(old(ids).len() as int) == old(ids)@
+            && list@.last()@ == target@ },
+{
+    if has_id(ids,target) { return Ok(()); }
+    if ids.len() >= max { return Err("caller handoff dependency capacity".to_string()); }
+    ids.push(target.to_string());
+    let mut list = Vec::new();
+    core::mem::swap(&mut list,ids);
+    assert(list@.take(old(ids).len() as int) =~= old(ids)@);
+    let sorted = sort(list);
+    assert(sort.ensures((list,),sorted));
+    *ids = sorted;
+    Ok(())
+}
+
+pub(crate) fn dependency_capacity(size:usize, max:usize) -> (out:Result<(),String>)
+    ensures out.is_ok() == (size <= max),
+        out is Err ==> out->Err_0@ == "unavailable output dependency"@,
+{
+    if size > max { return Err("unavailable output dependency".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn admit_edges<F>(added:Vec<String>, source:&str, admit:F) -> (out:Result<(),String>)
+    where F:FnOnce(&[String]) -> Result<(),String>,
+    requires added.len() > 0 ==> (forall|list:&[String]| admit.requires((list,))),
+    ensures if added.len() == 0 { out is Ok } else {
+        exists|list:&[String]| #[trigger] admit.ensures((list,),out)
+            && list.len() == added.len()+1 && list@.take(added.len() as int) == added@
+            && list@.last()@ == source@
+    },
+{
+    if added.is_empty() { return Ok(()); }
+    let mut list = added;
+    list.push(source.to_string());
+    assert(list@.take(added.len() as int) =~= added@);
+    let all = list.as_slice();
+    let result = admit(all);
+    assert(admit.ensures((all,),result));
+    result
+}
+
+pub(crate) fn consumer_binding(path:&str, identity:&str, phase:&str, expected_path:&str, expected_id:&str)
+    -> (out:Result<(),String>)
+    ensures out.is_ok() == (path@ == expected_path@ && identity@ == expected_id@
+        && (phase@ == "publishing"@ || phase@ == "sealing"@ || phase@ == "released"@)),
+        out is Err ==> out->Err_0@ == "required consumer original binding/phase changed"@,
+{
+    if path != expected_path || identity != expected_id
+        || !(phase == "publishing" || phase == "sealing" || phase == "released") {
+        return Err("required consumer original binding/phase changed".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn original_lease<L,A,Q,O>(exclusive:bool, expected:&str, admit:A, acquire:Q, observe:O)
+    -> (out:Result<L,String>)
+    where A:FnOnce() -> Result<(),String>, Q:FnOnce() -> Result<Option<L>,String>,
+        O:FnOnce() -> Result<String,String>,
+    requires !exclusive ==> admit.requires(()),
+        (exclusive || (exists|r:Result<(),String>| #[trigger] admit.ensures((),r) && r is Ok))
+            ==> acquire.requires(()),
+        (exclusive || (exists|r:Result<(),String>| #[trigger] admit.ensures((),r) && r is Ok))
+            && (exists|l:L| #[trigger] acquire.ensures((),Ok::<Option<L>,String>(Some(l))))
+            ==> observe.requires(()),
+    ensures (!exclusive && out is Err && admit.ensures((),Err::<(),String>(out->Err_0)))
+        || ((exclusive || (exists|r:Result<(),String>| #[trigger] admit.ensures((),r) && r is Ok))
+            && exists|locked:Result<Option<L>,String>| #[trigger] acquire.ensures((),locked)
+                && match locked {
+                    Err(e) => out == Err::<L,String>(e),
+                    Ok(None) => out is Err && out->Err_0@ == "required consumer original has live producer/readers"@,
+                    Ok(Some(lease)) => exists|seen:Result<String,String>| #[trigger] observe.ensures((),seen)
+                        && match seen {
+                            Err(e) => out == Err::<L,String>(e),
+                            Ok(id) => if id@ == expected@ { out == Ok::<L,String>(lease) }
+                                else { out is Err && out->Err_0@ == "required consumer original identity changed"@ },
+                        },
+                }),
+{
+    if !exclusive {
+        let pass = admit();
+        assert(admit.ensures((),pass));
+        pass?;
+    }
+    let locked = acquire();
+    assert(acquire.ensures((),locked));
+    let Some(lease) = locked? else {
+        return Err("required consumer original has live producer/readers".to_string());
+    };
+    let seen = observe();
+    assert(observe.ensures((),seen));
+    if seen?.as_str() != expected {
+        return Err("required consumer original identity changed".to_string());
+    }
+    Ok(lease)
+}
+
+pub(crate) fn protect_known<T,F>(row:Option<T>, protect:F) -> (out:Result<(),String>)
+    where F:FnOnce(T) -> Result<(),String>,
+    requires row is Some ==> protect.requires((row->Some_0,)),
+    ensures match row { None => out is Ok, Some(o) => protect.ensures((o,),out) },
+{
+    match row { None => Ok(()), Some(o) => protect(o) }
+}
+
+pub(crate) fn existing_root(previous:Option<&Vec<String>>, ids:&[String]) -> (out:Result<(),String>)
+    ensures out.is_ok() == (previous is None || (previous->Some_0.len() == ids.len()
+        && forall|j:int| 0 <= j < ids.len() ==> previous->Some_0@[j]@ == (#[trigger] ids@[j])@)),
+        out is Err ==> out->Err_0@ == "consumer root differs; release its original declaration first"@,
+{
+    let Some(prior) = previous else { return Ok(()); };
+    if prior.len() == ids.len() {
+        let mut i = 0;
+        while i < ids.len()
+            invariant previous == Some(prior), prior.len() == ids.len(), i <= ids.len(),
+                forall|j:int| 0 <= j < i ==> prior@[j]@ == (#[trigger] ids@[j])@,
+            decreases ids.len() - i,
+        {
+            if prior[i].as_str() != ids[i].as_str() {
+                return Err("consumer root differs; release its original declaration first".to_string());
+            }
+            i += 1;
+        }
+        return Ok(());
+    }
+    Err("consumer root differs; release its original declaration first".to_string())
+}
+
+pub(crate) fn add_member(ids:&mut Vec<String>, id:String)
+    ensures final(ids)@ == if includes(old(ids)@,id@) { old(ids)@ } else { old(ids)@.push(id) },
+{
+    if !has_id(ids,id.as_str()) { ids.push(id); }
+}
+
+pub(crate) fn extend_root<S,A,C>(state:S, id:Option<String>, present:bool, roots:usize, max:usize,
+    admit:A, commit:C) -> (out:Result<(),String>)
+    where A:FnOnce(&S,&String) -> Result<(),String>, C:FnOnce(S,String) -> Result<(),String>,
+    requires id is Some ==> admit.requires((&state,&id->Some_0)),
+        id is Some && (present || roots < max) ==> commit.requires((state,id->Some_0)),
+    ensures match id {
+        None => out is Ok,
+        Some(key) => exists|r:Result<(),String>| #[trigger] admit.ensures((&state,&key),r)
+            && match r {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(()) => if !present && roots >= max {
+                    out is Err && out->Err_0@ == "retention consumer capacity"@
+                } else { commit.ensures((state,key),out) },
+            },
+    },
+{
+    let Some(key) = id else { return Ok(()); };
+    let r = admit(&state,&key);
+    assert(admit.ensures((&state,&key),r));
+    r?;
+    if !present && roots >= max { return Err("retention consumer capacity".to_string()); }
+    commit(state,key)
+}
+
 pub(crate) fn reuse<T,A,I>(row: Option<(&T,&str,&str)>, admit: A, identity: I)
     -> (out: Result<(),String>)
     where A: FnOnce(&T) -> Result<(),String>, I: FnOnce() -> Result<String,String>,
