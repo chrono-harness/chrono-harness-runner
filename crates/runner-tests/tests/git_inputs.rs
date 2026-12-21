@@ -545,7 +545,10 @@ fn standalone_registry_snapshot_preserves_declared_unit_profile() {
     let rejected = chrono_harness::facts::registry_snapshot_with_batches(entry, |paths| {
         reads += 1;
         assert_eq!(paths, &[entry.to_owned()]);
-        Ok(vec![(entry.to_owned(), serde_json::to_vec(&config).unwrap())])
+        Ok(vec![(
+            entry.to_owned(),
+            serde_json::to_vec(&config).unwrap(),
+        )])
     });
     assert!(rejected.err().unwrap().contains("invalid relative path"));
     assert_eq!(reads, 1);
