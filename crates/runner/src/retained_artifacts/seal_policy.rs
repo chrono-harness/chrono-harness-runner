@@ -462,27 +462,27 @@ pub(crate) fn checked_partition<L,F>(loaded: Result<L,String>, check: F) -> (out
 /// The adapter supplies a finite BTreeMap values iterator. Track its exact
 /// transitions without copying or sorting the consumer lists.
 #[verifier::prophetic]
-pub open spec fn consumer_step<'a,I,N,C>(before: I, after: I, next: N, check: C) -> bool
-    where N: Fn(I) -> (I,Option<&'a Vec<String>>), C: Fn(&'a Vec<String>) -> Result<(),String>,
+pub open spec fn consumer_step<'a,I,N,C,E>(before: I, after: I, next: N, check: C) -> bool
+    where N: Fn(I) -> (I,Option<&'a Vec<String>>), C: Fn(&'a Vec<String>) -> Result<(),E>,
 {
-    exists|ids:&'a Vec<String>, r:Result<(),String>|
+    exists|ids:&'a Vec<String>, r:Result<(),E>|
         #[trigger] next.ensures((before,),(after,Some(ids)))
         && #[trigger] check.ensures((ids,),r) && r is Ok
 }
 
 #[verifier::prophetic]
-pub open spec fn consumer_prefix<'a,I,N,C>(states: Seq<I>, first: I, next: N, check: C) -> bool
-    where N: Fn(I) -> (I,Option<&'a Vec<String>>), C: Fn(&'a Vec<String>) -> Result<(),String>,
+pub open spec fn consumer_prefix<'a,I,N,C,E>(states: Seq<I>, first: I, next: N, check: C) -> bool
+    where N: Fn(I) -> (I,Option<&'a Vec<String>>), C: Fn(&'a Vec<String>) -> Result<(),E>,
 {
     states.len() > 0 && states[0] == first
         && forall|j:int| 0 <= j < states.len()-1 ==>
             #[trigger] consumer_step(states[j],states[j+1],next,check)
 }
 
-pub(crate) fn check_consumers<'a,I,N,C>(first: I, next: N, check: C,
+pub(crate) fn check_consumers<'a,I,N,C,E>(first: I, next: N, check: C,
     #[cfg(verus_keep_ghost)] Ghost(rank): Ghost<spec_fn(I) -> nat>,
-) -> (out: Result<(),String>)
-    where N: Fn(I) -> (I,Option<&'a Vec<String>>), C: Fn(&'a Vec<String>) -> Result<(),String>,
+) -> (out: Result<(),E>)
+    where N: Fn(I) -> (I,Option<&'a Vec<String>>), C: Fn(&'a Vec<String>) -> Result<(),E>,
     requires forall|i:I| next.requires((i,)),
         forall|ids:&'a Vec<String>| check.requires((ids,)),
         forall|i:I, step:(I,Option<&'a Vec<String>>)| #[trigger] next.ensures((i,),step)
@@ -1207,6 +1207,271 @@ pub(crate) fn extend_root<S,A,C>(state:S, id:Option<String>, present:bool, roots
     r?;
     if !present && roots >= max { return Err("retention consumer capacity".to_string()); }
     commit(state,key)
+}
+
+/// Install every new path first. A failed prefix cannot start pruning.
+/// Only a successful removal pass may reach the final capability check.
+pub(crate) fn reconcile<S,A,O,R,V>(paths:&[String], start:S, install:A, obsolete:O, retire:R, stable:V)
+    -> (out:Result<(),String>)
+    where A:Fn(S,&String) -> Result<S,String>, O:FnOnce(&S) -> Vec<String>,
+          R:Fn(S,&String) -> Result<S,String>, V:FnOnce() -> Result<(),String>,
+    requires forall|s:S,p:&String| install.requires((s,p)),
+        forall|s:&S| indexed(paths,start,install,Ok::<S,String>(*s)) ==> #[trigger] obsolete.requires((s,)),
+        forall|s:S,p:&String| retire.requires((s,p)),
+        stable.requires(()),
+    ensures (out is Err && indexed(paths,start,install,Err::<S,String>(out->Err_0)))
+        || exists|ready:S, remove:Vec<String>, selected:&[String], final_state:Result<S,String>|
+            #[trigger] indexed(paths,start,install,Ok::<S,String>(ready))
+            && #[trigger] obsolete.ensures((&ready,),remove)
+            && selected@ == remove@ && #[trigger] indexed(selected,ready,retire,final_state)
+            && match final_state {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(_) => stable.ensures((),out),
+            },
+{
+    let ready = check_rows(paths,start,install)?;
+    let remove = obsolete(&ready);
+    assert(obsolete.ensures((&ready,),remove));
+    let selected = remove.as_slice();
+    let result = check_rows(selected,ready,retire);
+    assert(indexed(selected,ready,retire,result));
+    result?;
+    stable()
+}
+
+pub(crate) fn report_source<T>(row:Option<(T,&str)>) -> (out:Result<Option<T>,String>)
+    ensures match row {
+        None => out == Ok::<Option<T>,String>(None),
+        Some((item,phase)) => if phase@ == "disposing"@ {
+            out is Err && out->Err_0@ == "report disposal has started"@
+        } else { out == Ok::<Option<T>,String>(Some(item)) },
+    },
+{
+    match row {
+        None => Ok(None),
+        Some((item,phase)) => {
+            if phase == "disposing" { return Err("report disposal has started".to_string()); }
+            Ok(Some(item))
+        },
+    }
+}
+
+pub(crate) fn select_original<S,F>(state:S, original:&[u8], path:&[u8], tree:bool, phase:&str, insert:F)
+    -> (out:Result<S,String>)
+    where F:FnOnce(S) -> S,
+    requires (original@ == path@ || (tree && descendant(original@,path@))) && phase@ != "disposing"@
+        ==> insert.requires((state,)),
+    ensures if original@ != path@ && !(tree && descendant(original@,path@)) {
+        out == Ok::<S,String>(state)
+    } else if phase@ == "disposing"@ {
+        out is Err && out->Err_0@ == "report original disposal has started"@
+    } else { out is Ok && insert.ensures((state,),out->Ok_0) },
+{
+    if !super::same_bytes(original,path) && !(tree && below(original,path)) { return Ok(state); }
+    if phase == "disposing" { return Err("report original disposal has started".to_string()); }
+    Ok(insert(state))
+}
+
+pub(crate) fn handoff_request(schema:&str, purpose:&str) -> (out:Result<(),String>)
+    ensures out.is_ok() == (schema@ == "chrono-retention-consumer/v1"@ && purpose@.len() > 0),
+        out is Err ==> out->Err_0@ == "invalid caller original handoff"@,
+{
+    if schema != "chrono-retention-consumer/v1" || purpose.is_empty() {
+        return Err("invalid caller original handoff".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn exact_handoff(previous:Option<&Vec<String>>, ids:&[String]) -> (out:Result<(),String>)
+    ensures out.is_ok() == (previous is Some && previous->Some_0.len() == ids.len()
+        && forall|j:int| 0 <= j < ids.len() ==> previous->Some_0@[j]@ == (#[trigger] ids@[j])@),
+        out is Err ==> out->Err_0@ == "caller original handoff root differs"@,
+{
+    if previous.is_none() || existing_root(previous,ids).is_err() {
+        return Err("caller original handoff root differs".to_string());
+    }
+    Ok(())
+}
+
+pub struct Binding<'a> {
+    pub id:&'a str,
+    pub identity:&'a str,
+    pub lease:&'a str,
+    pub lease_id:&'a str,
+}
+
+pub open spec fn same_binding(a:Binding,b:Binding) -> bool {
+    a.id@ == b.id@ && a.identity@ == b.identity@ && a.lease@ == b.lease@ && a.lease_id@ == b.lease_id@
+}
+
+pub(crate) fn published_destination<F>(target:Binding, active:Binding, observe:F) -> (out:Result<bool,String>)
+    where F:FnOnce() -> Result<String,String>,
+    requires same_binding(target,active) ==> observe.requires(()),
+    ensures if same_binding(target,active) {
+        exists|seen:Result<String,String>| #[trigger] observe.ensures((),seen)
+            && match seen {
+                Err(e) => out == Err::<bool,String>(e),
+                Ok(id) => if id@ == target.identity@ { out == Ok::<bool,String>(true) }
+                    else { out is Err && out->Err_0@ == "caller handoff publication binding changed"@ },
+            }
+    } else { out is Err && out->Err_0@ == "caller handoff publication binding changed"@ },
+{
+    if target.id == active.id && target.identity == active.identity
+        && target.lease == active.lease && target.lease_id == active.lease_id {
+        let current = observe();
+        assert(observe.ensures((),current));
+        if current?.as_str() == target.identity { return Ok(true); }
+    }
+    Err("caller handoff publication binding changed".to_string())
+}
+
+pub(crate) fn protected_destination<T,P,R>(live:Option<T>, publication:P, rooted:R)
+    -> (out:Result<bool,String>)
+    where P:FnOnce(T) -> Result<bool,String>, R:FnOnce() -> bool,
+    requires live is Some ==> publication.requires((live->Some_0,)),
+        live is None ==> rooted.requires(()),
+    ensures match live {
+        Some(p) => publication.ensures((p,),out),
+        None => out is Ok && rooted.ensures((),out->Ok_0),
+    },
+{
+    match live { Some(p) => publication(p), None => Ok(rooted()) }
+}
+
+/// A matching consumer stops the ordered walk. Exhaustion means unprotected.
+pub(crate) fn continue_search(ids:&[String], target:&str) -> (step:Result<(),()>)
+    ensures step.is_err() == includes(ids@,target@),
+{
+    if has_id(ids,target) { Err(()) } else { Ok(()) }
+}
+
+pub(crate) fn require_destination(originals:&[String], target:&str, protected:bool)
+    -> (out:Result<(),String>)
+    ensures out.is_ok() == (protected && !includes(originals@,target@)),
+        out is Err ==> out->Err_0@ == "caller handoff requires a distinct protected destination"@,
+{
+    if has_id(originals,target) || !protected {
+        return Err("caller handoff requires a distinct protected destination".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn finish_handoff<'a,T,L,S,R>(count:usize, capacity:usize, leases:&'a [T], save:S, remember:R)
+    -> (out:Result<(),String>)
+    where S:FnOnce() -> Result<L,String>, R:Fn(L,&'a T) -> Result<L,String>,
+    requires count <= capacity ==> save.requires(()),
+        forall|l:L,row:&'a T| remember.requires((l,row)),
+    ensures if count > capacity {
+        out is Err && out->Err_0@ == "caller handoff dependency capacity"@
+    } else {
+        (out is Err && save.ensures((),Err::<L,String>(out->Err_0)))
+        || exists|saved:L, done:Result<L,String>| #[trigger] save.ensures((),Ok::<L,String>(saved))
+            && #[trigger] indexed(leases,saved,remember,done)
+            && match done { Ok(_) => out is Ok, Err(e) => out == Err::<(),String>(e) }
+    },
+{
+    if count > capacity { return Err("caller handoff dependency capacity".to_string()); }
+    let result = save();
+    assert(save.ensures((),result));
+    let saved = result?;
+    let done = check_rows(leases,saved,remember);
+    assert(indexed(leases,saved,remember,done));
+    done?;
+    Ok(())
+}
+
+pub(crate) fn release_evidence<F>(declaration:bool, receipt:F) -> (out:Result<(),String>)
+    where F: FnOnce() -> bool,
+    requires declaration ==> receipt.requires(()),
+    ensures !declaration ==> out is Err,
+        declaration ==> receipt.ensures((),out.is_ok()),
+        out is Err ==> out->Err_0@ == "consumer release evidence digest invalid"@,
+{
+    if !declaration || !receipt() { return Err("consumer release evidence digest invalid".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn release_root(previous:Option<&Vec<String>>, ids:&[String]) -> (out:Result<bool,String>)
+    ensures out.is_ok() == (previous is None || (previous->Some_0.len() == ids.len()
+        && forall|j:int| 0 <= j < ids.len() ==> previous->Some_0@[j]@ == (#[trigger] ids@[j])@)),
+        out is Ok ==> out->Ok_0 == previous.is_some(),
+        out is Err ==> out->Err_0@ == "consumer release root differs from exact declaration"@,
+{
+    if previous.is_none() { return Ok(false); }
+    if existing_root(previous,ids).is_err() {
+        return Err("consumer release root differs from exact declaration".to_string());
+    }
+    Ok(true)
+}
+
+pub(crate) fn release_or_replay<S,T,F,R>(fresh:bool, state:S, release:F, replay:R)
+    -> (out:Result<T,String>)
+    where F:FnOnce(S) -> Result<T,String>, R:FnOnce(S) -> Result<T,String>,
+    requires fresh ==> release.requires((state,)), !fresh ==> replay.requires((state,)),
+    ensures if fresh { release.ensures((state,),out) } else { replay.ensures((state,),out) },
+{
+    if fresh { release(state) } else { replay(state) }
+}
+
+pub(crate) fn summary_excess(n:usize, max:usize) -> (drop_count:usize)
+    ensures drop_count <= n, drop_count == if n > max { n - max } else { 0int },
+{
+    if n > max { n - max } else { 0 }
+}
+
+pub struct Receipt<'a> {
+    pub schema: Option<&'a str>,
+    pub consumer: Option<&'a str>,
+    pub declaration: Option<&'a str>,
+    pub receipt: Option<&'a str>,
+}
+
+pub open spec fn exact_receipt(fields:Receipt, consumer:&str, declaration:&str, receipt:&str) -> bool {
+    fields.schema is Some && fields.schema->Some_0@ == "chrono-retention-consumer-release/v1"@
+    && fields.consumer is Some && fields.consumer->Some_0@ == consumer@
+    && fields.declaration is Some && fields.declaration->Some_0@ == declaration@
+    && fields.receipt is Some && fields.receipt->Some_0@ == receipt@
+}
+
+#[verifier::prophetic]
+pub open spec fn summary_match<'a,T,F>(row:&'a T, project:F, consumer:&str, declaration:&str, receipt:&str, found:bool) -> bool
+    where F: Fn(&'a T) -> Receipt<'a>,
+{
+    exists|fields:Receipt<'a>| #[trigger] project.ensures((row,),fields)
+        && exact_receipt(fields,consumer,declaration,receipt) == found
+}
+
+pub(crate) fn first_receipt<'a,T,F>(rows:&'a [T], project:F, consumer:&str, declaration:&str, receipt:&str)
+    -> (out:Result<&'a T,String>)
+    where F: Fn(&'a T) -> Receipt<'a>,
+    requires forall|row:&'a T| project.requires((row,)),
+    ensures match out {
+        Ok(row) => exists|i:int| 0 <= i < rows.len() && row == &rows@[i]
+            && #[trigger] summary_match(&rows@[i],project,consumer,declaration,receipt,true)
+            && forall|j:int| 0 <= j < i ==> #[trigger] summary_match(&rows@[j],project,consumer,declaration,receipt,false),
+        Err(e) => e@ == "consumer protection/release receipt unavailable"@
+            && forall|j:int| 0 <= j < rows.len() ==> #[trigger] summary_match(&rows@[j],project,consumer,declaration,receipt,false),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), forall|row:&'a T| project.requires((row,)),
+            forall|j:int| 0 <= j < i ==> #[trigger] summary_match(&rows@[j],project,consumer,declaration,receipt,false),
+        decreases rows.len() - i,
+    {
+        let fields = project(&rows[i]);
+        assert(project.ensures((&rows@[i as int],),fields));
+        if let (Some(s),Some(c),Some(d),Some(r)) =
+            (fields.schema,fields.consumer,fields.declaration,fields.receipt) {
+            if s == "chrono-retention-consumer-release/v1" && c == consumer && d == declaration && r == receipt {
+                assert(summary_match(&rows@[i as int],project,consumer,declaration,receipt,true));
+                return Ok(&rows[i]);
+            }
+        }
+        assert(summary_match(&rows@[i as int],project,consumer,declaration,receipt,false));
+        i += 1;
+    }
+    Err("consumer protection/release receipt unavailable".to_string())
 }
 
 pub(crate) fn reuse<T,A,I>(row: Option<(&T,&str,&str)>, admit: A, identity: I)

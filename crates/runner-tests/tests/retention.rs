@@ -3050,6 +3050,19 @@ fn live_publication_accepts_exact_caller_without_leaving_a_durable_root() {
     )
     .unwrap()
     .unwrap();
+    let before = ledger(h.path());
+    for (schema, purpose) in [
+        ("unknown", "transfer"),
+        ("chrono-retention-consumer/v1", " \t "),
+    ] {
+        let mut invalid = consumer.clone();
+        invalid.schema = schema.into();
+        invalid.purpose = purpose.into();
+        assert_eq!(
+            parent.accept_consumer(&invalid).unwrap_err(),
+            "invalid caller original handoff"
+        );
+    }
     // A path alone must not acquire the live producer's authority.
     assert!(
         inventory(h.path())
@@ -3059,6 +3072,9 @@ fn live_publication_accepts_exact_caller_without_leaving_a_durable_root() {
     let mut changed = consumer.clone();
     changed.originals[0].identity = "different-original".into();
     assert!(parent.accept_consumer(&changed).is_err());
+    let rejected = ledger(h.path());
+    assert_eq!(rejected["roots"], before["roots"]);
+    assert_eq!(rejected["outputs"], before["outputs"]);
     maintenance(h.path());
     assert_eq!(fs::read(h.path().join(source)).unwrap(), b"actual original");
     parent.accept_consumer(&consumer).unwrap();
@@ -5521,6 +5537,13 @@ fn failed_dependency_replacement_keeps_old_and_already_accepted_originals() {
         .dependencies_paths(&paths[3], &paths[..1])
         .unwrap();
     let before = ledger(h.path());
+    // All paths must be validated before the first new edge is saved.
+    assert!(
+        inventory(h.path())
+            .dependencies_paths(&paths[3], &[paths[1].clone(), "../escape".into()])
+            .is_err()
+    );
+    assert_eq!(ledger(h.path())["outputs"], before["outputs"]);
     let unavailable = before["outputs"]
         .as_array()
         .unwrap()
@@ -5535,7 +5558,7 @@ fn failed_dependency_replacement_keeps_old_and_already_accepted_originals() {
     let error = inventory(h.path())
         .dependencies_paths(&paths[3], &paths[1..3])
         .unwrap_err();
-    assert!(error.contains("disposal has started"), "{error}");
+    assert_eq!(error, "report original disposal has started");
     fs::write(&record_path, original).unwrap();
     let partial = ledger(h.path());
     let references = &partial["outputs"]
@@ -5544,6 +5567,7 @@ fn failed_dependency_replacement_keeps_old_and_already_accepted_originals() {
         .iter()
         .find(|o| o["path"] == paths[3])
         .unwrap()["references"];
+    assert_eq!(references.as_array().unwrap().len(), 2);
     for path in &paths[..2] {
         let output = partial["outputs"]
             .as_array()
@@ -10348,7 +10372,27 @@ fn declared_consumer_cli_protects_existing_original_and_requires_real_release() 
     drop(reader);
     let result = consumer_call(h.path(), release.clone());
     assert_eq!(result.exit_code, 0, "{}", result.stderr);
+    let saved = ledger(h.path());
+    // The same released state, serialized differently, is a different receipt.
+    let receipt_path = h.path().join("repair-result.json");
+    let original = fs::read(&receipt_path).unwrap();
+    let mut changed = original.clone();
+    changed.push(b'\n');
+    fs::write(&receipt_path, &changed).unwrap();
+    let mut mismatch = release.clone();
+    mismatch["receipt"]["sha256"] = json!(chrono_harness::sha256(&changed));
+    let rejected = consumer_call(h.path(), mismatch);
+    assert_eq!(rejected.exit_code, 2);
+    assert!(
+        rejected
+            .stderr
+            .contains("consumer protection/release receipt unavailable"),
+        "{}",
+        rejected.stderr
+    );
+    fs::write(&receipt_path, original).unwrap();
     assert_eq!(consumer_call(h.path(), release.clone()).exit_code, 0);
+    assert_eq!(ledger(h.path())["summaries"], saved["summaries"]);
     let round = maintenance(h.path());
     let rounds = maintain_fixture_rounds_to(h.path(), 0);
     assert_eq!(
