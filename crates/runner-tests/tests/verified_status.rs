@@ -5096,6 +5096,20 @@ fn index_lookup_distinguishes_full_paths_and_owns_a_stable_snapshot() {
     expect_status_true(lookup.len() == 1);
 }
 
+fn expect_duplicate_unchanged<'a>(stages: &mut policy::GitIndexStages<'a>,
+    original: &'a str, copy: &'a str, stage: &'a str)
+    requires btree_map_inv(old(stages)),
+        old(stages)@.contains_key(policy::GitIndexStage { path: original, stage }),
+        copy.spec_bytes() == original.spec_bytes(),
+    ensures btree_map_inv(final(stages)), final(stages)@ == old(stages)@,
+{
+    assert(exists|key: policy::GitIndexStage| (#[trigger] stages@.contains_key(key))
+        && key.path.spec_bytes() == copy.spec_bytes()
+        && key.stage.spec_bytes() == stage.spec_bytes());
+    let out = policy::record_git_index_stage(stages, copy, stage);
+    expect_index_stage_duplicate(out);
+}
+
 // 独立列出五个预期键、数量、完整重复错误及失败后的原集合。
 fn index_stage_insertion_keeps_all_paths_and_stages(a: &str, b: &str)
     requires a@ != b@,
@@ -5133,31 +5147,12 @@ fn index_stage_insertion_keeps_all_paths_and_stages(a: &str, b: &str)
     expect_index_stage_slot(&stages, b, "0");
 
     let ghost before = stages@;
-    let copied_path = copied_a.as_str();
-    proof {
-        assert(copied_path.spec_bytes() == a.spec_bytes());
-        assert(stages@.contains_key(policy::GitIndexStage { path: a, stage: "0" }));
-        assert(exists|key: policy::GitIndexStage| (#[trigger] stages@.contains_key(key))
-            && key.path.spec_bytes() == copied_path.spec_bytes()
-            && key.stage.spec_bytes() == "0".spec_bytes());
-    }
-    let out = policy::record_git_index_stage(&mut stages, copied_path, "0");
-    expect_index_stage_duplicate(out);
+    expect_duplicate_unchanged(&mut stages, a, copied_a.as_str(), "0");
     assert(stages@ == before);
     expect_status_true(stages.len() == 5);
-    let copied_path = copied_b.as_str();
-    proof {
-        assert(copied_path.spec_bytes() == b.spec_bytes());
-        assert(stages@.contains_key(policy::GitIndexStage { path: b, stage: "0" }));
-        assert(exists|key: policy::GitIndexStage| (#[trigger] stages@.contains_key(key))
-            && key.path.spec_bytes() == copied_path.spec_bytes()
-            && key.stage.spec_bytes() == "0".spec_bytes());
-    }
-    let out = policy::record_git_index_stage(&mut stages, copied_path, "0");
-    expect_index_stage_duplicate(out);
+    expect_duplicate_unchanged(&mut stages, b, copied_b.as_str(), "0");
     assert(stages@ == before);
-    let out = policy::record_git_index_stage(&mut stages, a, "3");
-    expect_index_stage_duplicate(out);
+    expect_duplicate_unchanged(&mut stages, a, a, "3");
     assert(stages@ == before);
     expect_index_stage_slot(&stages, a, "0");
     expect_index_stage_slot(&stages, a, "1");
