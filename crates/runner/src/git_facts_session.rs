@@ -9,10 +9,142 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
-pub(super) const FRAME_LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) enum Access { Commit, Blob, Ancestors, Count, Shallow, Branch, Observation, Configured }
+
+pub(crate) fn session_allowed(candidate: bool, op: Access) -> (ok: bool)
+    ensures ok == (candidate || op is Commit || op is Blob || op is Ancestors
+        || op is Count || op is Shallow || op is Branch || op is Observation),
+{
+    candidate || !matches!(op, Access::Configured)
+}
+
+pub(crate) fn resolve_previous<E,F>(base: bool, resolve: F) -> (out: Result<(),E>)
+    where F: FnOnce() -> Result<(),E>,
+    requires base ==> resolve.requires(()),
+    ensures if base { resolve.ensures((), out) } else { out == Ok::<(),E>(()) },
+{
+    if base { resolve() } else { Ok(()) }
+}
+
+pub(crate) fn fetch_args<'a>(commit: &'a str, shallow: bool) -> (out: Vec<&'a str>)
+    ensures out.len() == (if shallow { 6int } else { 4int }),
+        out@[0]@ == "fetch"@, out@[1]@ == "--no-tags"@,
+        shallow ==> out@[2]@ == "--depth=2"@ && out@[3]@ == "--filter=blob:none"@,
+        out@[out.len()-2]@ == "origin"@, out@.last() == commit,
+{
+    let mut args = Vec::new();
+    args.push("fetch");
+    args.push("--no-tags");
+    if shallow {
+        args.push("--depth=2");
+        args.push("--filter=blob:none");
+    }
+    args.push("origin");
+    args.push(commit);
+    args
+}
+
+pub(crate) fn changed_inventory<B,T,E,D,A>(base: Option<B>, diff: D, all: A) -> (out: Result<T,E>)
+    where D: FnOnce(B) -> Result<T,E>, A: FnOnce() -> T,
+    requires base is Some ==> diff.requires((base->Some_0,)), base is None ==> all.requires(()),
+    ensures match base {
+        Some(oid) => diff.ensures((oid,), out),
+        None => out is Ok && all.ensures((), out->Ok_0),
+    },
+{
+    match base { Some(oid) => diff(oid), None => Ok(all()) }
+}
+
+pub(crate) fn count_digits(bytes: &[u8]) -> (ok: bool)
+    ensures ok == (bytes.len() > 0 && forall|i: int| 0 <= i < bytes.len() ==>
+        48 <= #[trigger] bytes@[i] <= 57),
+{
+    let mut i = 0;
+    while i < bytes.len()
+        invariant i <= bytes.len(),
+            forall|j: int| 0 <= j < i ==> 48 <= #[trigger] bytes@[j] <= 57,
+        decreases bytes.len() - i,
+    {
+        if bytes[i] < 48 || bytes[i] > 57 { return false; }
+        i += 1;
+    }
+    !bytes.is_empty()
+}
+
+pub(crate) fn endpoint_commit<'a>(base: Option<&'a str>, candidate: &'a str, previous: bool)
+    -> (out: Result<&'a str, &'static str>)
+    ensures if !previous { out == Ok::<&str,&str>(candidate) } else {
+        match base {
+            Some(commit) => out == Ok::<&str,&str>(commit),
+            None => out == Err::<&str,&str>("E_PROTOCOL: no base endpoint"),
+        }
+    },
+{
+    if !previous { return Ok(candidate); }
+    match base { Some(oid) => Ok(oid), None => Err("E_PROTOCOL: no base endpoint") }
+}
+
+/// Verify fixed identity before opening the working configuration, then read the registry.
+pub(crate) fn snapshot_read<T,E,H,C,R>(checked: bool, head: H, config: C, read: R)
+    -> (out: Result<T,E>)
+    where H: FnOnce() -> Result<(),E>, C: FnOnce() -> Result<(),E>, R: FnOnce() -> Result<T,E>,
+    requires checked ==> head.requires(()),
+        checked && head.ensures((), Ok(())) ==> config.requires(()),
+        !checked || (head.ensures((), Ok(())) && config.ensures((), Ok(()))) ==> read.requires(()),
+    ensures if !checked { read.ensures((), out) } else {
+        (out is Err && head.ensures((), Err(out->Err_0))) ||
+        (head.ensures((), Ok(())) && ((out is Err && config.ensures((), Err(out->Err_0))) ||
+            (config.ensures((), Ok(())) && read.ensures((), out))))
+    },
+{
+    if checked { head()?; config()?; }
+    read()
+}
+
+pub(crate) fn use_observed<T,E,O,F>(observe: bool, observed: O, plain: F) -> (out: Result<T,E>)
+    where O: FnOnce() -> Result<T,E>, F: FnOnce() -> Result<T,E>,
+    requires observe ==> observed.requires(()), !observe ==> plain.requires(()),
+    ensures if observe { observed.ensures((), out) } else { plain.ensures((), out) },
+{
+    if observe { observed() } else { plain() }
+}
+
+pub(crate) fn output_sources<B,M>(binding: Option<B>, modes: Option<M>)
+    -> (out: Result<(B,M), &'static str>)
+    ensures match binding {
+        None => out == Err::<(B,M),&str>("E_PROTOCOL: no registered CI output binding"),
+        Some(b) => match modes {
+            None => out == Err::<(B,M),&str>("E_PROTOCOL: output binding requires candidate tree-entries"),
+            Some(m) => out == Ok::<(B,M),&str>((b,m)),
+        },
+    },
+{
+    let Some(b) = binding else { return Err("E_PROTOCOL: no registered CI output binding"); };
+    let Some(m) = modes else { return Err("E_PROTOCOL: output binding requires candidate tree-entries"); };
+    Ok((b,m))
+}
+
+pub(crate) fn retain_modes(retain: bool, candidate: bool) -> (out: Result<bool,&'static str>)
+    ensures if retain && !candidate {
+        out == Err::<bool,&str>("E_PROTOCOL: output binding requires the candidate endpoint")
+    } else { out == Ok::<bool,&str>(retain) },
+{
+    if retain && !candidate { Err("E_PROTOCOL: output binding requires the candidate endpoint") }
+    else { Ok(retain) }
+}
+
+pub(crate) fn unit_reader<F>(configured: bool, bound: F) -> (allow: bool)
+    where F: FnOnce() -> bool,
+    requires configured ==> bound.requires(()),
+    ensures if configured { bound.ensures((), allow) } else { !allow },
+{
+    configured && bound()
+}
+
+pub(crate) const FRAME_LIMIT: usize = 64 * 1024 * 1024;
 
 /// Strip the terminating LF only after admitting the complete bounded line.
-pub(super) fn complete_frame(mut bytes: Vec<u8>, limit: usize)
+pub(crate) fn complete_frame(mut bytes: Vec<u8>, limit: usize)
     -> (out: Result<Option<Vec<u8>>, &'static str>)
     ensures match out {
         Ok(None) => bytes@.len() == 0,
@@ -29,7 +161,7 @@ pub(super) fn complete_frame(mut bytes: Vec<u8>, limit: usize)
     }
 }
 
-pub(super) fn require_checkout_head(observed: &str, endpoint: &str) -> (out: Result<(), &'static str>)
+pub(crate) fn require_checkout_head(observed: &str, endpoint: &str) -> (out: Result<(), &'static str>)
     ensures out == if observed@ == endpoint@ { Ok::<(), &str>(()) }
         else { Err::<(), &str>("E_SNAPSHOT_IDENTITY: capture requires the explicit checked-out commit") },
 {
@@ -37,7 +169,7 @@ pub(super) fn require_checkout_head(observed: &str, endpoint: &str) -> (out: Res
     else { Err("E_SNAPSHOT_IDENTITY: capture requires the explicit checked-out commit") }
 }
 
-pub(super) fn require_checkout_config(current: &[u8], committed: &[u8]) -> (out: Result<(), &'static str>)
+pub(crate) fn require_checkout_config(current: &[u8], committed: &[u8]) -> (out: Result<(), &'static str>)
     ensures out == if current@ == committed@ { Ok::<(), &str>(()) }
         else { Err::<(), &str>("E_SNAPSHOT_IDENTITY: config differs from the fixed commit") },
 {
@@ -66,6 +198,7 @@ use std::{
 /// Count commits reachable from include and absent from exclude using a single
 /// invocation of the session's Git reader. The reader owns the process receipt.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 32c3592c9e1b85c8801385c374c0bd5ad04393b7d47480de3948c79ed860a0f0 Parse the Git reader's bounded decimal result with count_digits and native u64 conversion.
 pub fn reachable_difference_count(
     include: &str,
     exclude: &str,
@@ -76,7 +209,7 @@ pub fn reachable_difference_count(
     let output = facts::utf8(git(&["rev-list", "--count", include, "--not", exclude])?)?;
     output
         .strip_suffix('\n')
-        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|s| count_digits(s.as_bytes()))
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or_else(|| "invalid Git revision count".into())
 }
@@ -245,6 +378,7 @@ struct Session {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Session {
+    // verus-boundary e57161e4817ec3e74ba2b17c9a0e875897a19ae3c3e734a998839fa12a630db0 Decode the session mode and construct bound readers via use_observed with native lease and snapshot handles.
     fn open(cwd: &Path, open: Open) -> Result<(Self, Value), String> {
         let mut header = json!({});
         let mut collection = None;
@@ -264,13 +398,15 @@ impl Session {
             } => {
                 facts::full_oid(&base)?;
                 facts::full_oid(&candidate)?;
-                let reader = if observe_failure {
-                    facts::Reader::for_config_observed(cwd, &config).map_err(|e| {
-                        json!({"message":e.message,"git_facts":e.observation}).to_string()
-                    })?
-                } else {
-                    facts::Reader::for_config(cwd, &config)?
-                };
+                let reader = use_observed(
+                    observe_failure,
+                    || {
+                        facts::Reader::for_config_observed(cwd, &config).map_err(|e| {
+                            json!({"message":e.message,"git_facts":e.observation}).to_string()
+                        })
+                    },
+                    || facts::Reader::for_config(cwd, &config),
+                )?;
                 (cwd.to_owned(), config, Some(base), candidate, reader)
             }
             Open::Scoped {
@@ -371,40 +507,49 @@ impl Session {
             header,
         ))
     }
+    // verus-boundary c8010b5db15c7fa7581024033e78982507ed7e911326af073bd81cc58ad67ed2 Borrow the selected revision via endpoint_commit.
     fn commit(&self, endpoint: Endpoint) -> Result<&str, String> {
-        match endpoint {
-            Endpoint::Base => self
-                .base
-                .as_deref()
-                .ok_or_else(|| "E_PROTOCOL: no base endpoint".into()),
-            Endpoint::Candidate => Ok(&self.candidate),
-        }
+        endpoint_commit(
+            self.base.as_deref(),
+            &self.candidate,
+            matches!(endpoint, Endpoint::Base),
+        )
+        .map_err(Into::into)
     }
+    // verus-boundary ac3c67fa5a562a36a8914cb5d92e1c2369f996ff1ca0d74828c3277bef20e54f Supply live checkout and configuration observations to snapshot_read.
     fn snapshot(&self, endpoint: Endpoint, checked_out: bool) -> Result<Value, String> {
         let commit = self.commit(endpoint)?;
-        if checked_out {
-            self.reader.verify_config(&self.root, commit)?;
-            self.reader.verify_oid(&self.root, commit)?;
-            let head = facts::utf8(self.reader.git(&self.root, &["rev-parse", "HEAD"])?)?;
-            require_checkout_head(head.trim(), commit)?;
-            let path = crate::no_symlink_parents(&self.root, &self.config)?;
-            let bytes = self.reader.blob(&self.root, commit, &self.config)?;
-            let current = fs::read(path).map_err(|error| error.to_string())?;
-            require_checkout_config(&current, &bytes)?;
-        }
-        self.registry_at(commit, &self.config)
+        snapshot_read(
+            checked_out,
+            || {
+                self.reader.verify_config(&self.root, commit)?;
+                self.reader.verify_oid(&self.root, commit)?;
+                let head = facts::utf8(self.reader.git(&self.root, &["rev-parse", "HEAD"])?)?;
+                require_checkout_head(head.trim(), commit).map_err(String::from)
+            },
+            || {
+                let path = crate::no_symlink_parents(&self.root, &self.config)?;
+                let bytes = self.reader.blob(&self.root, commit, &self.config)?;
+                let current = fs::read(path).map_err(|error| error.to_string())?;
+                require_checkout_config(&current, &bytes).map_err(String::from)
+            },
+            || self.registry_at(commit, &self.config),
+        )
     }
+    // verus-boundary 1b8b46157832a512d341856339f319f0e6cc68d1730646330af1d6e30d76947b Read a fixed registry snapshot using the native Git reader.
     fn registry_at(&self, commit: &str, config: &str) -> Result<Value, String> {
         crate::relative_path(config)?;
         let snap = self.reader.registry_snapshot(&self.root, commit, config)?;
         Self::snapshot_response(snap)
     }
+    // verus-boundary 48380fcafb1e9e507fd4edb9eaa2cc824103605c791ada681030fc55d2c620be Attach the effective path and selection to serialized snapshot documents.
     fn snapshot_response(snap: facts::RegistrySnapshot) -> Result<Value, String> {
         let mut response = Self::snapshot_documents(snap.bytes, snap.values)?;
         response["effective_path"] = json!(snap.effective_path);
         response["selection"] = json!(snap.selection);
         Ok(response)
     }
+    // verus-boundary d82448ed53b37a7864f65909d472b1f4503c69f214f52e927bd5d503511fe7eb Convert the original registry byte map to UTF-8 JSON.
     fn snapshot_documents(
         bytes: BTreeMap<String, Vec<u8>>,
         values: BTreeMap<String, Value>,
@@ -416,19 +561,19 @@ impl Session {
             .map_err(|error| error.to_string())?;
         Ok(json!({"values": values, "originals": originals}))
     }
+    // verus-boundary 45f1776af7dc824c178f8499ebb1f7a095181a02ffa8c04c2894421657cead53 Dispatch decoded operations to Git and JSON with session_allowed, output_sources, retain_modes, unit_reader and changed_inventory.
     fn execute(&mut self, op: Operation) -> Result<Value, String> {
-        if self.candidate.is_empty()
-            && !matches!(
-                op,
-                Operation::VerifyCommit { .. }
-                    | Operation::BlobBytes { .. }
-                    | Operation::Ancestors { .. }
-                    | Operation::ReachableDifferenceCount { .. }
-                    | Operation::ShallowBoundaries
-                    | Operation::CheckBranchName { .. }
-                    | Operation::Observation
-            )
-        {
+        let access = match &op {
+            Operation::VerifyCommit { .. } => Access::Commit,
+            Operation::BlobBytes { .. } => Access::Blob,
+            Operation::Ancestors { .. } => Access::Ancestors,
+            Operation::ReachableDifferenceCount { .. } => Access::Count,
+            Operation::ShallowBoundaries => Access::Shallow,
+            Operation::CheckBranchName { .. } => Access::Branch,
+            Operation::Observation => Access::Observation,
+            _ => Access::Configured,
+        };
+        if !session_allowed(!self.candidate.is_empty(), access) {
             return Err("E_PROTOCOL: no configured history endpoints".into());
         }
         match op {
@@ -441,14 +586,8 @@ impl Session {
                 operation,
                 original,
             } => {
-                let binding = self
-                    .output_binding
-                    .as_ref()
-                    .ok_or("E_PROTOCOL: no registered CI output binding")?;
-                let modes = self
-                    .candidate_modes
-                    .as_ref()
-                    .ok_or("E_PROTOCOL: output binding requires candidate tree-entries")?;
+                let (binding, modes) =
+                    output_sources(self.output_binding.as_ref(), self.candidate_modes.as_ref())?;
                 binding.check(
                     &state,
                     &operation,
@@ -466,9 +605,8 @@ impl Session {
                 endpoint,
                 retain_output_modes,
             } => {
-                if retain_output_modes && !matches!(endpoint, Endpoint::Candidate) {
-                    return Err("E_PROTOCOL: output binding requires the candidate endpoint".into());
-                }
+                let retain_output_modes =
+                    retain_modes(retain_output_modes, matches!(endpoint, Endpoint::Candidate))?;
                 let tree = self.reader.tree(&self.root, self.commit(endpoint)?)?;
                 if retain_output_modes {
                     self.candidate_modes = Some(
@@ -513,7 +651,7 @@ impl Session {
                 source_selection,
                 source_binding,
             } => {
-                if self.config.is_empty() || !self.reader.is_bound() {
+                if !unit_reader(!self.config.is_empty(), || self.reader.is_bound()) {
                     return Err("unit registry requires a bound Git facts reader".into());
                 }
                 let bytes = self
@@ -525,14 +663,15 @@ impl Session {
                     &source_selection,
                     &source_binding,
                 )?;
-                if matches!(endpoint, Endpoint::Base) {
+                resolve_previous(matches!(endpoint, Endpoint::Base), || {
                     crate::facts_configs::resolve_target(
                         &self.config,
                         bytes,
                         Some(target),
                         |path| self.reader.blob(&self.root, &self.candidate, path),
-                    )?;
-                }
+                    )
+                    .map(|_| ())
+                })?;
                 let snap = self.reader.registry_snapshot_for(
                     &self.root,
                     self.commit(endpoint)?,
@@ -651,11 +790,7 @@ impl Session {
             }
             Operation::FetchCommit { commit, shallow } => {
                 facts::full_oid(&commit)?;
-                let mut args = vec!["fetch", "--no-tags"];
-                if shallow {
-                    args.extend(["--depth=2", "--filter=blob:none"]);
-                }
-                args.extend(["origin", &commit]);
+                let args = fetch_args(&commit, shallow);
                 Ok(json!(facts::utf8(self.reader.git(&self.root, &args)?)?))
             }
             Operation::ResolveCommit { commit } => {
@@ -676,14 +811,16 @@ impl Session {
             )?)),
             Operation::ChangedPaths { base, candidate } => {
                 let after = self.reader.tree(&self.root, &candidate)?;
-                let paths: Vec<_> = if let Some(base) = base {
-                    facts::delta(&self.reader.tree(&self.root, &base)?, &after)
-                        .into_iter()
-                        .map(|d| d.path)
-                        .collect()
-                } else {
-                    after.keys().map(|p| p.text.clone()).collect()
-                };
+                let paths: Vec<_> = changed_inventory(
+                    base,
+                    |base| -> Result<_, String> {
+                        Ok(facts::delta(&self.reader.tree(&self.root, &base)?, &after)
+                            .into_iter()
+                            .map(|d| d.path)
+                            .collect())
+                    },
+                    || after.keys().map(|p| p.text.clone()).collect(),
+                )?;
                 Ok(json!(paths))
             }
             Operation::Parents { commit } => Ok(json!(self.reader.parents(&self.root, &commit)?)),
@@ -707,6 +844,7 @@ impl Session {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 44db898e3ec8b80f6e2459283f4f72f12d5e4b7ed8b86e8ba80ac154974a132a Read a bounded line from BufRead for complete_frame.
 fn frame(reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
     let mut data = Vec::new();
     reader
@@ -716,6 +854,7 @@ fn frame(reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
     complete_frame(data, FRAME_LIMIT).map_err(Into::into)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1d2294e5f96de59dd61381a6fb224cf1527fb1c3d0f458253eced64b8eb5a18a Write and flush a serialized Git session reply.
 fn reply(output: &mut impl Write, result: Result<Value, String>) -> Result<(), String> {
     serde_json::to_writer(&mut *output, &result).map_err(|e| e.to_string())?;
     output
@@ -724,6 +863,7 @@ fn reply(output: &mut impl Write, result: Result<Value, String>) -> Result<(), S
         .map_err(|e| e.to_string())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4e1a2fbafae57650cc2571cacd1ce37b318dc390fd67d2ef09d2a3912ed02457 Read and write framed messages and release the retained collection lease at EOF.
 pub fn serve(cwd: &Path, mut input: impl BufRead, mut out: impl Write) -> Result<(), String> {
     let first = frame(&mut input)?.ok_or("E_PROTOCOL: missing Git facts session header")?;
     let (mut session, header) =

@@ -22,7 +22,9 @@
     "process-ownership-exit",
     "process-ownership-exit-tests",
     "coverage-endpoints",
-    "coverage-endpoints-tests"
+    "coverage-endpoints-tests",
+    "git-inventory",
+    "git-inventory-tests"
   ],
   "projects": [
     {
@@ -217,28 +219,6 @@
             "crates/runner-tests/tests/check_workflow.rs",
             "-o",
             "{operation_state}/verify.check-workflow.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
-        "verify_git_object_ids": {
-          "operation": "verify.git-object-ids",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.git-object-ids.rlib,dep-info={operation_state}/verify.git-object-ids.rlib.d",
-            "crates/runner-tests/tests/git_object_ids.rs",
-            "-o",
-            "{operation_state}/verify.git-object-ids.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
@@ -751,6 +731,75 @@
             "rust-contracts",
             ".chrono-harness/rust-contracts.json",
             "coverage-endpoints"
+          ]
+        }
+      }
+    },
+    {
+      "id": "git-inventory",
+      "kind": "production",
+      "path": "crates/runner/src/checkout.rs",
+      "test_project": "git-inventory-tests",
+      "actions": {
+        "verify": {
+          "operation": "verify.git-inventory",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.git-inventory.rlib,dep-info={operation_state}/verify.git-inventory.rlib.d",
+            "crates/runner/src/checkout.rs",
+            "-o",
+            "{operation_state}/verify.git-inventory.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "git-inventory-tests",
+      "kind": "test",
+      "path": "crates/runner-tests/tests/git_object_ids.rs",
+      "tests_for": "git-inventory",
+      "actions": {
+        "execute": {
+          "operation": "verify.git-object-ids",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.git-object-ids.rlib,dep-info={operation_state}/verify.git-object-ids.rlib.d",
+            "crates/runner-tests/tests/git_object_ids.rs",
+            "-o",
+            "{operation_state}/verify.git-object-ids.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "contracts": {
+          "operation": "validate.rust-contracts.git-inventory",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "git-inventory"
           ]
         }
       }
