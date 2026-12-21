@@ -287,24 +287,35 @@ struct Stage {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Session<'_> {
+    // verus-boundary 51672c7a7edd9402bc2a8a8b6180054d6898c0611a0197194c55455abe149e68 Expose the open file and path metadata and the unlink syscall to discard_stage.
     fn drop(&mut self) {
         use std::os::unix::fs::MetadataExt;
         for (path, stage) in &self.stages {
-            if stage.publication.is_none()
-                && stage
-                    .file
-                    .metadata()
-                    .ok()
-                    .zip(fs::symlink_metadata(path).ok())
-                    .is_some_and(|(old, new)| old.dev() == new.dev() && old.ino() == new.ino())
-            {
-                let _ = fs::remove_file(path);
-            }
+            protocol::discard_stage(
+                (),
+                stage.publication.is_some(),
+                |()| {
+                    let id = |m: fs::Metadata| (m.dev(), m.ino());
+                    (
+                        (),
+                        stage
+                            .file
+                            .metadata()
+                            .ok()
+                            .map(id)
+                            .zip(fs::symlink_metadata(path).ok().map(id)),
+                    )
+                },
+                |()| {
+                    let _ = fs::remove_file(path);
+                },
+            );
         }
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl Session<'_> {
+    // verus-boundary 2b1d1e4378e734ba9628b0bd84e0652285cb53484f5de8b05f7b13c74a0cbf12 Adapt tagged JSON requests and live inventory, directory, lease and file handles to the session protocol and retention owners.
     fn apply(
         &mut self,
         op: Operation,
@@ -328,27 +339,26 @@ impl Session<'_> {
                     .ok_or("adopted original inventory unavailable")?;
                 let mut emit =
                     |record: &Value| write_frame(output, &json!({"observation": record}));
-                let mut summary = inventory
-                    .maintain_slots_reporting(&expire_local_check_slots, Some(&mut emit))?;
-                if expire_collection_baselines {
+                let slots =
+                    inventory.maintain_slots_reporting(&expire_local_check_slots, Some(&mut emit));
+                protocol::maintenance(slots, expire_collection_baselines, |mut summary| {
                     summary["collection_baselines"] = crate::full::CollectionSnapshot::maintain(
                         root,
                         std::time::SystemTime::now(),
                         &mut emit,
                     )?;
-                }
-                Ok(summary)
+                    Ok(summary)
+                })
             }
             Operation::ValidateLaunch { original } => {
                 let path = no_symlink_parents(root, &original.path)?;
                 let raw = fs::read(&path).map_err(|e| e.to_string())?;
-                if crate::sha256(&raw) != original.sha256 {
-                    return Err("process original digest changed".into());
-                }
-                crate::validate_launch_evidence(
-                    &path.with_file_name("launch.json"),
-                    &decode(&raw)?,
-                )?;
+                protocol::verify_launch(&crate::sha256(&raw), &original.sha256, || {
+                    crate::validate_launch_evidence(
+                        &path.with_file_name("launch.json"),
+                        &decode(&raw)?,
+                    )
+                })?;
                 Ok(Value::Null)
             }
             Operation::CreateDirectoryMember { path, name } => {
@@ -400,15 +410,16 @@ impl Session<'_> {
                 intent,
                 rooted,
             } => {
-                if self.directories.contains_key(&path) {
-                    return Err("original directory already open".into());
-                }
-                let directory =
-                    Directory::begin(root, &producer, path.clone(), reference, intent, rooted)?;
-                let response = if rooted {
-                    json!({"adopted":true,"id":directory.identity()?})
-                } else {
-                    json!({"adopted":self.inventory.is_some()})
+                let (directory, reply) = protocol::begin_directory(
+                    self.directories.contains_key(&path),
+                    rooted,
+                    self.inventory.is_some(),
+                    || Directory::begin(root, &producer, path.clone(), reference, intent, rooted),
+                    |directory| directory.identity().map(str::to_owned),
+                )?;
+                let response = match reply {
+                    protocol::DirectoryReply::Rooted(id) => json!({"adopted":true,"id":id}),
+                    protocol::DirectoryReply::Local(adopted) => json!({"adopted":adopted}),
                 };
                 self.directories.insert(path, directory);
                 Ok(response)
@@ -543,9 +554,9 @@ impl Session<'_> {
                 outcome
             )?)),
             Operation::Dependencies { path, originals } => {
-                if let Some(i) = &self.inventory {
-                    i.dependencies_paths(&path, &originals)?;
-                }
+                protocol::optional_effect(self.inventory.as_ref(), |i| {
+                    i.dependencies_paths(&path, &originals)
+                })?;
                 Ok(Value::Null)
             }
             Operation::NewStage {
@@ -567,7 +578,7 @@ impl Session<'_> {
                     &path,
                     false,
                     outcome,
-                    Some(length.max(1)),
+                    Some(protocol::stage_limit(length)),
                 )?;
                 let managed = publication.is_some();
                 let file = fs::OpenOptions::new()
@@ -589,9 +600,9 @@ impl Session<'_> {
                     .stages
                     .remove(Path::new(&path))
                     .ok_or("unknown staged publication")?;
-                if let Some(publication) = stage.publication {
-                    publication.complete_sealed(outcome)?;
-                }
+                protocol::optional_effect(stage.publication, |publication| {
+                    publication.complete_sealed(outcome)
+                })?;
                 Ok(Value::Null)
             }
             Operation::ProtectConsumer {
@@ -605,23 +616,22 @@ impl Session<'_> {
                     .as_ref()
                     .ok_or("caller handoff requires adopted retention")?;
                 let status = i.producer_status(&producer, Some(&path))?;
-                let [record] = status["records"]
+                let records = status["records"]
                     .as_array()
-                    .ok_or("producer status records")?
-                    .as_slice()
-                else {
-                    return Err("existing unknown output requires its original custodian".into());
-                };
-                let original = OriginalIdentity {
-                    id: record["id"].as_str().ok_or("output id")?.into(),
-                    path: path.clone(),
-                    identity: record["identity"].as_str().ok_or("output identity")?.into(),
-                };
-                let (digest, length) = file_identity(&no_symlink_parents(root, &path)?)?;
-                if !i.published_original(&path, &digest, length)? {
-                    return Err("output original is not sealed".into());
-                }
-                i.protect_consumer(&consumer, std::slice::from_ref(&original))?;
+                    .ok_or("producer status records")?;
+                let original = protocol::handoff(
+                    records,
+                    |record| {
+                        let original = OriginalIdentity {
+                            id: record["id"].as_str().ok_or("output id")?.into(),
+                            path: path.clone(),
+                            identity: record["identity"].as_str().ok_or("output identity")?.into(),
+                        };
+                        let (digest, length) = file_identity(&no_symlink_parents(root, &path)?)?;
+                        Ok((original, i.published_original(&path, &digest, length)?))
+                    },
+                    |original| i.protect_consumer(&consumer, std::slice::from_ref(original)),
+                )?;
                 serde_json::to_value(Consumer {
                     schema: "chrono-retention-consumer/v1".into(),
                     consumer,
@@ -675,19 +685,16 @@ impl Session<'_> {
                     .map_err(|err| err.to_string())
             }
             Operation::BoundedFileSha256 { path, limit } => {
-                if limit > 64 * 1024 * 1024 {
-                    return Err("collection file limit exceeds 64 MiB".into());
-                }
-                Ok(json!(crate::sha256(&crate::units::read_bounded(
-                    root, &path, limit
-                )?)))
+                let bytes = protocol::collection_read(limit, false, |n| {
+                    crate::units::read_bounded(root, &path, n)
+                })?;
+                Ok(json!(crate::sha256(&bytes)))
             }
             Operation::ReadBoundedText { path, limit } => {
                 // Use the same upper bound as other JSON collection originals, including on inline reads.
-                if limit > 64 * 1024 * 1024 {
-                    return Err("collection text limit exceeds 64 MiB".into());
-                }
-                let bytes = crate::units::read_bounded(root, &path, limit)?;
+                let bytes = protocol::collection_read(limit, true, |n| {
+                    crate::units::read_bounded(root, &path, n)
+                })?;
                 String::from_utf8(bytes)
                     .map(Value::String)
                     .map_err(|err| err.to_string())
@@ -747,11 +754,11 @@ impl Session<'_> {
                 transport,
                 artifacts,
             } => {
-                let bytes = if let Some(a) = artifacts {
-                    retained_artifacts::bytes(root, &a, &original.path, transport.as_ref())?
-                } else {
-                    crate::prepared::read_original(root, &original, transport.as_ref())?
-                };
+                let bytes = protocol::read_original(
+                    artifacts,
+                    |a| retained_artifacts::bytes(root, &a, &original.path, transport.as_ref()),
+                    || crate::prepared::read_original(root, &original, transport.as_ref()),
+                )?;
                 Ok(Value::String(
                     String::from_utf8(bytes).map_err(|e| e.to_string())?,
                 ))
@@ -775,40 +782,37 @@ impl Session<'_> {
                     .stages
                     .get_mut(target)
                     .ok_or("copy destination is not an active staged publication")?;
-                if stage.length != length {
-                    return Err("copy length differs from the staged allocation".into());
-                }
-                let destination = &mut stage.file;
-                let mut bounded = Bounded {
-                    file: destination,
-                    remaining: length,
-                };
-                let (digest, copied) = retained_artifacts::copy_to(
-                    root,
-                    &artifacts,
-                    &path,
-                    transport.as_ref(),
-                    &mut bounded,
-                )?;
-                protocol::complete_copy(length, copied, bounded.remaining, || {
-                    destination.sync_all().map_err(|e| e.to_string())
-                })?;
-                Ok(json!({"sha256":digest,"length":copied}))
+                protocol::stage_copy(stage.length, length, || {
+                    let destination = &mut stage.file;
+                    let mut bounded = Bounded {
+                        file: destination,
+                        remaining: length,
+                    };
+                    let (digest, copied) = retained_artifacts::copy_to(
+                        root,
+                        &artifacts,
+                        &path,
+                        transport.as_ref(),
+                        &mut bounded,
+                    )?;
+                    protocol::complete_copy(length, copied, bounded.remaining, || {
+                        destination.sync_all().map_err(|e| e.to_string())
+                    })?;
+                    Ok(json!({"sha256":digest,"length":copied}))
+                })
             }
         }
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 86e3fa7b88ce159bc39acef3a50eabb08ce82005bbf6a0372d1e8edb1e8cfa12 Canonicalize native checkout paths and bind the request validator to validate_checkout.
 fn validate_request(root: &Path, request: &crate::prepared::InputRequest) -> Result<(), String> {
-    if request
+    let requested = request
         .host_root
         .canonicalize()
-        .map_err(|e| e.to_string())?
-        != root.canonicalize().map_err(|e| e.to_string())?
-    {
-        return Err("preparation request does not address the session checkout".into());
-    }
-    request.validate()
+        .map_err(|e| e.to_string())?;
+    let local = root.canonicalize().map_err(|e| e.to_string())?;
+    protocol::validate_checkout(requested == local, || request.validate())
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -818,6 +822,7 @@ struct Bounded<'a> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Write for Bounded<'_> {
+    // verus-boundary 753bbd7be2c1f9144cf55b1c8df83948fdb30c89fcdb6ea8140eb16c961dabdd Supply the open file writer and the OS error constructor to bounded_write.
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         protocol::bounded_write(
             &mut self.remaining,
@@ -826,12 +831,14 @@ impl Write for Bounded<'_> {
             || std::io::Error::other("source exceeds declared length"),
         )
     }
+    // verus-boundary d9915bbfdce909b9a641c3a74441451cd1c6f29ecf767d1007f380643e5c9c95 Flush the open staging file through std::io::Write.
     fn flush(&mut self) -> std::io::Result<()> {
         self.file.flush()
     }
 }
 #[cfg(not(verus_keep_ghost))]
 /// The collector supplies each original under its own cumulative budget and declared paths.
+// verus-boundary 9e1f2dc219b5670145987a2b6bbe4c257e2fc6807b086fcc4caa0781559a99b6 Read bounded header and body bytes from the collector using original_length and collect_original.
 fn requested_original(
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -844,11 +851,9 @@ fn requested_original(
         .take(MAX_FRAME + 1)
         .read_line(&mut header)
         .map_err(|error| error.to_string())?;
-    if !matches!(frame_state(header.as_bytes()), Frame::Ready) {
-        return Err("invalid original reader header".into());
-    }
-    let length = serde_json::from_str::<Result<u64, String>>(&header)
-        .map_err(|error| error.to_string())??;
+    let length = protocol::original_length(header.as_bytes(), || {
+        serde_json::from_str::<Result<u64, String>>(&header).map_err(|error| error.to_string())?
+    })?;
     collect_original(length, limit, |count| {
         write_frame(output, &json!({"send_original":true}))?;
         let mut bytes = Vec::new();
@@ -861,6 +866,7 @@ fn requested_original(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3c527b64cfbcd7a2df4efae1234b047ad73b954a9623b1794aaba261c7a18da2 Encode a JSON frame to the external writer and flush its newline.
 fn write_frame(output: &mut impl Write, frame: &impl serde::Serialize) -> Result<(), String> {
     serde_json::to_writer(&mut *output, frame).map_err(|e| e.to_string())?;
     output
@@ -870,6 +876,7 @@ fn write_frame(output: &mut impl Write, frame: &impl serde::Serialize) -> Result
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 75bf609a5a7f83ed6d7eca908df38423a916b2c9890c58d5c6b7c0b8dff35afb Open native session resources and feed the bounded input stream to operation_frame until EOF.
 pub fn serve(root: &Path, mut input: impl BufRead, mut output: impl Write) -> Result<(), String> {
     let mut session = Session {
         implicit_reads: Some(retention::read_scope(root)?),
@@ -887,31 +894,28 @@ pub fn serve(root: &Path, mut input: impl BufRead, mut output: impl Write) -> Re
             .take(MAX_FRAME + 1)
             .read_until(b'\n', &mut line)
             .map_err(|e| e.to_string())?;
-        match frame_state(&line) {
-            Frame::End => return Ok(()),
-            Frame::Invalid => return Err("invalid retained operation frame".into()),
-            Frame::Ready => {}
-        }
-        let result = decode(&line).and_then(|op| session.apply(op, &mut input, &mut output));
+        let Some(result) = protocol::operation_frame(
+            &line,
+            || decode(&line),
+            |op| session.apply(op, &mut input, &mut output),
+        )?
+        else {
+            return Ok(());
+        };
         write_frame(&mut output, &result)?;
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 171a3ed6a33fe38e987b3b4fa7e7fb30dcae94d6c9617fc65e6700b1252f2d77 Connect the process working directory and locked stdio handles to the session and session_exit.
 pub(crate) fn command() -> crate::CliOutput {
     let result = std::env::current_dir()
         .map_err(|e| e.to_string())
         .and_then(|root| serve(&root, std::io::stdin().lock(), std::io::stdout().lock()));
-    match result {
-        Ok(()) => crate::CliOutput {
-            exit_code: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-        },
-        Err(error) => crate::CliOutput {
-            exit_code: 2,
-            stdout: String::new(),
-            stderr: format!("{error}\n"),
-        },
+    let (exit_code, stderr) = protocol::session_exit(result);
+    crate::CliOutput {
+        exit_code,
+        stdout: String::new(),
+        stderr,
     }
 }
