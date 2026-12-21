@@ -722,16 +722,7 @@
       "path": "crates/runner-tests/tests/source_coverage.rs",
       "tests_for": "coverage-endpoints",
       "actions": {
-        "contracts": {
-          "operation": "validate.rust-contracts.coverage-endpoints",
-          "tool": "chrono-judge-registration",
-          "argv": [
-            "rust-contracts",
-            ".chrono-harness/rust-contracts.json",
-            "coverage-endpoints"
-          ]
-        },
-        "verify": {
+        "execute": {
           "operation": "verify.coverage-endpoints-tests",
           "tool": "verus",
           "argv": [
@@ -752,6 +743,15 @@
             "version": "0.2026.12.06.d8ac11a",
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
+        },
+        "contracts": {
+          "operation": "validate.rust-contracts.coverage-endpoints",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "coverage-endpoints"
+          ]
         }
       }
     }
