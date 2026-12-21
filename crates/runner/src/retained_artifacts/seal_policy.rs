@@ -1211,11 +1211,11 @@ pub(crate) fn extend_root<S,A,C>(state:S, id:Option<String>, present:bool, roots
 
 /// Install every new path first. A failed prefix cannot start pruning.
 /// Only a successful removal pass may reach the final capability check.
-pub(crate) fn reconcile<S,A,O,R,V>(paths:&[String], start:S, install:A, obsolete:O, retire:R, stable:V)
+pub(crate) fn reconcile<P,S,A,O,R,V>(paths:&[P], start:S, install:A, obsolete:O, retire:R, stable:V)
     -> (out:Result<(),String>)
-    where A:Fn(S,&String) -> Result<S,String>, O:FnOnce(&S) -> Vec<String>,
+    where A:Fn(S,&P) -> Result<S,String>, O:FnOnce(&S) -> Vec<String>,
           R:Fn(S,&String) -> Result<S,String>, V:FnOnce() -> Result<(),String>,
-    requires forall|s:S,p:&String| install.requires((s,p)),
+    requires forall|s:S,p:&P| install.requires((s,p)),
         forall|s:&S| indexed(paths,start,install,Ok::<S,String>(*s)) ==> #[trigger] obsolete.requires((s,)),
         forall|s:S,p:&String| retire.requires((s,p)),
         stable.requires(()),
@@ -1472,6 +1472,306 @@ pub(crate) fn first_receipt<'a,T,F>(rows:&'a [T], project:F, consumer:&str, decl
         i += 1;
     }
     Err("consumer protection/release receipt unavailable".to_string())
+}
+
+#[verifier::prophetic]
+pub open spec fn path_hit<'a,T,F>(item:&'a T, path:&[u8], project:F, hit:bool) -> bool
+    where F:Fn(&'a T) -> (&'a [u8],bool),
+{
+    exists|pair:(&'a [u8],bool)| #[trigger] project.ensures((item,),pair)
+        && hit == (path@ == pair.0@ || (pair.1 && descendant(path@,pair.0@)))
+}
+
+/// Both reads must choose the first exact address or enclosing tree.
+pub(crate) fn reference_output<'a,T,F>(rows:&'a [T], path:&[u8], project:F) -> (out:Option<&'a T>)
+    where F:Fn(&'a T) -> (&'a [u8],bool),
+    requires forall|row:&'a T| project.requires((row,)),
+    ensures match out {
+        Some(row) => exists|i:int| 0 <= i < rows.len() && row == &rows@[i]
+            && #[trigger] path_hit(&rows@[i],path,project,true)
+            && forall|j:int| 0 <= j < i ==> #[trigger] path_hit(&rows@[j],path,project,false),
+        None => forall|j:int| 0 <= j < rows.len() ==> #[trigger] path_hit(&rows@[j],path,project,false),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), forall|row:&'a T| project.requires((row,)),
+            forall|j:int| 0 <= j < i ==> #[trigger] path_hit(&rows@[j],path,project,false),
+        decreases rows.len() - i,
+    {
+        let pair = project(&rows[i]);
+        assert(project.ensures((&rows@[i as int],),pair));
+        if super::same_bytes(path,pair.0) || (pair.1 && below(path,pair.0)) {
+            assert(path_hit(&rows@[i as int],path,project,true));
+            return Some(&rows[i]);
+        }
+        assert(path_hit(&rows@[i as int],path,project,false));
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn role_request(len:usize) -> (out:Result<(),String>)
+    ensures out.is_ok() == (0 < len <= 256),
+        out is Err ==> out->Err_0@ == "retention consumer capacity/identity"@,
+{
+    if consumer_name(len).is_err() { return Err("retention consumer capacity/identity".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn membership_known(ids:&[String], id:&str, attached:bool) -> (known:bool)
+    ensures known == (includes(ids@,id@) || attached),
+{
+    attached || has_id(ids,id)
+}
+
+/// Shrink never installs a new ID, even when the address now resolves.
+pub(crate) fn requested_member<T,F>(row:Option<(T,&str,bool)>, prune:bool, admit:F)
+    -> (out:Result<Option<T>,String>)
+    where F:FnOnce(&T) -> Result<(),String>,
+    requires row is Some && row->Some_0.1@ != "disposing"@ && !row->Some_0.2 && !prune
+        ==> admit.requires((&row->Some_0.0,)),
+    ensures match row {
+        None => out == Ok::<Option<T>,String>(None),
+        Some((item,phase,known)) => if phase@ == "disposing"@ {
+            out is Err && out->Err_0@ == "referenced original disposal has started"@
+        } else if known { out == Ok::<Option<T>,String>(Some(item)) }
+        else if prune { out == Ok::<Option<T>,String>(None) }
+        else { (out is Err && admit.ensures((&item,),Err(out->Err_0)))
+            || (out == Ok::<Option<T>,String>(Some(item)) && admit.ensures((&item,),Ok(()))) },
+    },
+{
+    let Some((item,phase,known)) = row else { return Ok(None); };
+    if phase == "disposing" { return Err("referenced original disposal has started".to_string()); }
+    if !known {
+        if prune { return Ok(None); }
+        let result = admit(&item);
+        assert(admit.ensures((&item,),result));
+        result?;
+    }
+    Ok(Some(item))
+}
+
+pub(crate) fn check_address<F>(expected:Option<&str>, actual:Option<&str>, save:F)
+    -> (out:Result<(),String>)
+    where F:FnOnce(&str) -> Result<(),String>,
+    requires forall|id:&str| save.requires((id,)),
+    ensures match (expected,actual) {
+        (None,None) => out is Ok,
+        (Some(a),Some(b)) if a@ == b@ => save.ensures((a,),out),
+        _ => out is Err && out->Err_0@ == "referenced original address changed; originals preserved"@,
+    },
+{
+    match (expected,actual) {
+        (None,None) => Ok(()),
+        (Some(a),Some(b)) if a == b => save(a),
+        _ => Err("referenced original address changed; originals preserved".to_string()),
+    }
+}
+
+pub(crate) fn membership_update<F>(needed:bool, update:F) -> (out:Result<(),String>)
+    where F:FnOnce() -> Result<(),String>,
+    requires needed ==> update.requires(()),
+    ensures if needed { update.ensures((),out) } else { out is Ok },
+{
+    if needed { update() } else { Ok(()) }
+}
+
+pub(crate) fn membership_plan<S,F,V>(size:usize, limit:usize, observation:Option<bool>,
+    state:S, apply:F, stable:V) -> (out:Result<(),String>)
+    where F:FnOnce(S) -> Result<(),String>, V:FnOnce() -> Result<(),String>,
+    requires size <= limit && observation is None ==> apply.requires((state,)),
+        size <= limit && observation == Some(true) ==> stable.requires(()),
+    ensures if size > limit {
+        out is Err && out->Err_0@ == "related retention graph capacity; originals preserved"@
+    } else { match observation {
+        Some(true) => stable.ensures((),out),
+        Some(false) => out is Err && out->Err_0@ == "observation membership requires its domain transition"@,
+        None => apply.ensures((state,),out),
+    } },
+{
+    if size > limit { return Err("related retention graph capacity; originals preserved".to_string()); }
+    match observation {
+        Some(true) => stable(),
+        Some(false) => Err("observation membership requires its domain transition".to_string()),
+        None => apply(state),
+    }
+}
+
+pub(crate) fn membership_edit<S,F,R>(state:S, keep:Option<&str>, install:F, remove:R)
+    -> (out:Result<S,String>)
+    where F:FnOnce(S,&str) -> Result<S,String>, R:FnOnce(S) -> S,
+    requires keep is Some ==> install.requires((state,keep->Some_0)),
+        keep is None ==> remove.requires((state,)),
+    ensures match keep {
+        Some(id) => install.ensures((state,id),out),
+        None => out is Ok && remove.ensures((state,),out->Ok_0),
+    },
+{
+    match keep {
+        Some(id) => install(state,id),
+        None => Ok(remove(state)),
+    }
+}
+
+pub(crate) fn remember_request<S,F>(state:S, prune:bool, insert:F) -> (out:S)
+    where F:FnOnce(S) -> S,
+    requires !prune ==> insert.requires((state,)),
+    ensures if prune { out == state } else { insert.ensures((state,),out) },
+{
+    if prune { state } else { insert(state) }
+}
+
+pub(crate) fn release_request<F>(valid:bool, absolute:bool, canonical:F) -> (out:Result<(),String>)
+    where F:FnOnce() -> Result<bool,String>,
+    requires valid && absolute ==> canonical.requires(()),
+    ensures out is Ok ==> valid && absolute && canonical.ensures((),Ok(true)),
+        out is Err ==> (valid && absolute && canonical.ensures((),Err(out->Err_0)))
+            || (out->Err_0@ == "preserved release requires exact roots, external original and explicit current consumer release"@
+                && (!valid || !absolute || canonical.ensures((),Ok(false)))),
+{
+    if valid && absolute {
+        let result = canonical();
+        assert(canonical.ensures((),result));
+        if result? { return Ok(()); }
+    }
+    Err("preserved release requires exact roots, external original and explicit current consumer release".to_string())
+}
+
+pub(crate) fn physical_original(file:bool, symlink:bool, size:u64, length:u64) -> (out:Result<(),String>)
+    ensures out.is_ok() == (file && !symlink && size == length),
+        out is Err ==> out->Err_0@ == "preserved release requires a physical file with the declared length"@,
+{
+    if !file || symlink || size != length {
+        return Err("preserved release requires a physical file with the declared length".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn preserved_bytes<R,I,M>(expected:&str, opened:&str, digest:&str, length:u64,
+    read:R, identity:I, unchanged:M) -> (out:Result<(),String>)
+    where R:FnOnce() -> Result<(String,u64),String>, I:FnOnce() -> Result<String,String>,
+        M:FnOnce() -> Result<bool,String>,
+    requires expected@ == opened@ ==> read.requires(()),
+        identity.requires(()), unchanged.requires(()),
+    ensures if expected@ != opened@ {
+        out is Err && out->Err_0@ == "preserved original bytes or identity changed"@
+    } else {
+        exists|bytes:Result<(String,u64),String>| #[trigger] read.ensures((),bytes)
+        && match bytes {
+            Err(e) => out == Err::<(),String>(e),
+            Ok((hash,n)) => if hash@ != digest@ || n != length {
+                out is Err && out->Err_0@ == "preserved original bytes or identity changed"@
+            } else {
+                exists|id:Result<String,String>| #[trigger] identity.ensures((),id) && match id {
+                    Err(e) => out == Err::<(),String>(e),
+                    Ok(seen) => if seen@ != expected@ {
+                        out is Err && out->Err_0@ == "preserved original bytes or identity changed"@
+                    } else {
+                        exists|stamp:Result<bool,String>| #[trigger] unchanged.ensures((),stamp) && match stamp {
+                            Err(e) => out == Err::<(),String>(e),
+                            Ok(true) => out is Ok,
+                            Ok(false) => out is Err && out->Err_0@ == "preserved original bytes or identity changed"@,
+                        }
+                    },
+                }
+            },
+        }
+    },
+{
+    if expected == opened {
+        let result = read();
+        assert(read.ensures((),result));
+        let (hash,n) = result?;
+        if hash.as_str() == digest && n == length {
+            let id = identity();
+            assert(identity.ensures((),id));
+            if id?.as_str() == expected {
+                let stamp = unchanged();
+                assert(unchanged.ensures((),stamp));
+                if stamp? { return Ok(()); }
+            }
+        }
+    }
+    Err("preserved original bytes or identity changed".to_string())
+}
+
+pub(crate) fn archive_location(roles:&[String], role:&str, path:&str, original:&str, report:&str,
+    under_host:bool, parent_of_host:bool) -> (out:Result<(),String>)
+    ensures out.is_ok() == (roles.len() == 1 && roles@[0]@ == role@ && (path@ == original@ || path@ == report@)
+        && !under_host && !parent_of_host),
+        out is Err ==> out->Err_0@ == "archived report requires its exact slot, role and independent mirror"@,
+{
+    if roles.len() != 1 || roles[0].as_str() != role || (path != original && path != report)
+        || under_host || parent_of_host {
+        return Err("archived report requires its exact slot, role and independent mirror".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn archive_migration<F>(archived:bool, lifetime:bool, bounded:bool, phase:&str,
+    expiry:u64, clock:F) -> (out:Result<bool,String>)
+    where F:FnOnce() -> Result<u64,String>,
+    requires archived && !lifetime && !bounded && phase@ == "released"@ ==> clock.requires(()),
+    ensures if archived && !lifetime && !bounded && phase@ == "released"@ {
+        exists|time:Result<u64,String>| #[trigger] clock.ensures((),time)
+            && match time { Err(e) => out == Err::<bool,String>(e), Ok(t) => out == Ok::<bool,String>(expiry <= t) }
+    } else { out == Ok::<bool,String>(false) },
+{
+    if archived && !lifetime && !bounded && phase == "released" {
+        let observed = clock();
+        assert(clock.ensures((),observed));
+        return Ok(expiry <= observed?);
+    }
+    Ok(false)
+}
+
+pub(crate) fn archived_generation(producer:&str, roots:&[String], id:&str, deadline:Option<u64>,
+    now:u64, path:&str, declared:&str, identity:&str, expected:&str, binding:bool) -> (out:Result<(),String>)
+    ensures out.is_ok() == (producer@ == "check-original"@ && roots.len() == 1 && roots@[0]@ == id@
+        && deadline is Some && deadline->Some_0 <= now && path@ == declared@ && identity@ == expected@ && binding),
+        out is Err ==> out->Err_0@ == "archived slot requires one exact expired report generation"@,
+{
+    if producer == "check-original" && roots.len() == 1 && roots[0].as_str() == id
+        && matches!(deadline,Some(t) if t <= now) && path == declared && identity == expected && binding {
+        return Ok(());
+    }
+    Err("archived slot requires one exact expired report generation".to_string())
+}
+
+pub(crate) fn current_pointer<I,D>(file:bool, expected:&str, digest:&str, length:u64, identity:I, read:D)
+    -> (out:Result<(),String>)
+    where I:FnOnce() -> Result<String,String>, D:FnOnce() -> Result<(String,u64),String>,
+    requires file ==> identity.requires(()), file ==> read.requires(()),
+    ensures if !file {
+        out is Err && out->Err_0@ == "current check pointer changed; preserve the published generation"@
+    } else {
+        exists|seen:Result<String,String>| #[trigger] identity.ensures((),seen)
+            && match seen {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(id) => if id@ != expected@ {
+                    out is Err && out->Err_0@ == "current check pointer changed; preserve the published generation"@
+                } else {
+                    exists|data:Result<(String,u64),String>| #[trigger] read.ensures((),data) && match data {
+                        Err(e) => out == Err::<(),String>(e),
+                        Ok((hash,n)) => if hash@ == digest@ && n == length { out is Ok }
+                            else { out is Err && out->Err_0@ == "current check pointer changed; preserve the published generation"@ },
+                    }
+                },
+            }
+    },
+{
+    if file {
+        let seen = identity();
+        assert(identity.ensures((),seen));
+        if seen?.as_str() == expected {
+            let data = read();
+            assert(read.ensures((),data));
+            let (hash,n) = data?;
+            if hash.as_str() == digest && n == length { return Ok(()); }
+        }
+    }
+    Err("current check pointer changed; preserve the published generation".to_string())
 }
 
 pub(crate) fn reuse<T,A,I>(row: Option<(&T,&str,&str)>, admit: A, identity: I)

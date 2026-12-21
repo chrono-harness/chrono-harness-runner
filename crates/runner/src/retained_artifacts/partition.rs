@@ -598,18 +598,20 @@ impl Inventory {
     /// Keep the consumer excluded, visiting only one member at a time. Install
     /// every requested member before releasing obsolete ones; failures retain
     /// conservative protection. No file descriptor set scales with membership.
+    // verus-boundary e768ab7f39773b15f6e4190fcbae2f503e5191d0774fe8105905e170e66e9007 Supplies the role lease, BTree projections and per-address IO to requested_member, membership_plan, check_address and ordered reconcile.
     pub(super) fn partition_reference_paths(
         &self,
         consumer: &str,
         paths: &[String],
         prune_only: bool,
     ) -> Result<(), String> {
-        if consumer.is_empty() || consumer.len() > 256 {
-            return Err("retention consumer capacity/identity".into());
-        }
-        for path in paths {
-            crate::relative_path(path)?;
-        }
+        use manifest::seal_policy::{
+            check_address, check_rows, existing_root, membership_known, membership_plan,
+            membership_update, reconcile, reference_output, remember_request, requested_member,
+            role_request,
+        };
+        role_request(consumer.len())?;
+        check_rows(paths, (), |(), path| crate::relative_path(path))?;
         let directory = self.role_directory(consumer)?;
         fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         let lease = DirectoryLease::acquire_local(&directory, true, Some(Duration::from_secs(5)))?
@@ -617,7 +619,7 @@ impl Inventory {
         self.stable(&lease)?;
         let current = self.read_role(consumer)?;
         let fresh = current.is_none();
-        let mut role = current.unwrap_or(Role {
+        let role = current.unwrap_or(Role {
             observation: None,
             schema: "chrono-retained-role/v2".into(),
             directory_identity: identity(&directory)?,
@@ -628,105 +630,124 @@ impl Inventory {
             metadata_expires: self.metadata_creation_expiry()?,
             summaries: vec![],
         });
-        // Empty and failed admissions still leave a typed, finitely retained
-        // declaration rather than an unknown directory in the consumer namespace.
-        if fresh {
-            self.write_metadata(&directory.join("record.json"), &role)?;
-        }
-        let mut requested = BTreeMap::new();
-        let mut next = BTreeSet::new();
-        // Resolve and validate the complete explicit input before changing any
-        // membership. Under the held role, path/object gates must never wait:
-        // ordinary publishers acquire paths before the same consumer role.
-        for path in paths {
-            let gate =
-                self.addressed_gate_scope(&[], &[path.clone()], &[], None, false, false, true)?;
-            let ledger = self.load(&gate)?;
-            let output = ledger.outputs.iter().find(|output| {
-                output.path == *path
-                    || (output.tree && path.starts_with(&format!("{}/", output.path)))
-            });
-            if output.is_some_and(|output| output.phase == "disposing") {
-                return Err("referenced original disposal has started".into());
-            }
-            if !prune_only {
-                if let Some(output) = output.filter(|output| {
-                    !role.ids.contains(&output.id) && !role.attached.contains(&output.id)
-                }) {
-                    output.admit(now()?)?;
-                }
-            }
-            let id = output.map(|output| output.id.clone());
-            next.extend(id.iter().cloned());
-            requested.insert(path.clone(), id);
-        }
-        if prune_only {
-            // The domain has already committed its smaller declaration. Only
-            // release obsolete protection; installing a new member still goes
-            // through the ordinary conservative admission below.
-            next.retain(|id| role.ids.contains(id) || role.attached.contains(id));
-            requested.clear();
-        }
+        // Even failed admissions leave a typed, finitely retained declaration.
+        membership_update(fresh, || {
+            self.write_metadata(&directory.join("record.json"), &role)
+        })?;
+        // Publishers lock paths before the role, so neither pass may wait here.
+        let resolve = |path: &String| {
+            self.addressed_gate_scope(
+                &[],
+                std::slice::from_ref(path),
+                &[],
+                None,
+                false,
+                false,
+                true,
+            )
+        };
+        let known =
+            |role: &Role, id: &str| membership_known(&role.ids, id, role.attached.contains(id));
+        let (requested, next) = check_rows(
+            paths,
+            (BTreeMap::new(), BTreeSet::new()),
+            |(requested, mut next), path| {
+                let gate = resolve(path)?;
+                let ledger = self.load(&gate)?;
+                let output = reference_output(&ledger.outputs, path.as_bytes(), |o| {
+                    (o.path.as_bytes(), o.tree)
+                });
+                let selected = requested_member(
+                    output.map(|o| (o, o.phase.as_str(), known(&role, &o.id))),
+                    prune_only,
+                    |o| o.admit(now()?),
+                )?;
+                let id = selected.map(|o| o.id.clone());
+                next.extend(id.iter().cloned());
+                let requested = remember_request(requested, prune_only, |mut requests| {
+                    requests.insert(path.clone(), id);
+                    requests
+                });
+                Ok((requested, next))
+            },
+        )?;
         let related: BTreeSet<_> = role
             .ids
             .iter()
             .chain(role.attached.iter())
             .chain(next.iter())
             .collect();
-        if related.len() > self.policy.max_related_outputs {
-            return Err("related retention graph capacity; originals preserved".into());
-        }
-        if role.observation.is_some() {
-            if role.ids.iter().cloned().collect::<BTreeSet<_>>() != next {
-                return Err("observation membership requires its domain transition".into());
-            }
-            return self.stable(&lease);
-        }
-        for (path, expected) in requested {
-            let gate =
-                self.addressed_gate_scope(&[], &[path.clone()], &[], None, false, false, true)?;
-            let ledger = self.load(&gate)?;
-            if let Some(id) = expected
-                .as_ref()
-                .filter(|id| !role.ids.contains(id) && !role.attached.contains(*id))
-            {
-                self.admit(&ledger, std::slice::from_ref(id))?;
-            }
-            let actual = ledger
-                .outputs
-                .iter()
-                .find(|output| {
-                    output.path == path
-                        || (output.tree && path.starts_with(&format!("{}/", output.path)))
-                })
-                .map(|output| output.id.clone());
-            if actual != expected {
-                return Err("referenced original address changed; originals preserved".into());
-            }
-            if let Some(id) = expected {
-                self.save_membership_component(gate, &lease, &mut role, Some(&id))?;
-            }
-        }
-        let obsolete: BTreeSet<_> = role
-            .ids
-            .iter()
-            .chain(role.attached.iter())
-            .filter(|id| !next.contains(*id))
-            .cloned()
-            .collect();
-        for id in obsolete {
-            let gate = self.addressed_gate_scope(&[id], &[], &[], None, false, false, true)?;
-            self.save_membership_component(gate, &lease, &mut role, None)?;
-        }
-        let ordered: Vec<_> = next.into_iter().collect();
-        self.stable(&lease)?;
-        if role.ids != ordered {
-            role.ids = ordered;
-            self.write_metadata(&directory.join("record.json"), &role)?;
-        }
-        self.stable(&lease)
+        let size = related.len();
+        let same = role
+            .observation
+            .is_some()
+            .then(|| role.ids.iter().cloned().collect::<BTreeSet<_>>() == next);
+        membership_plan(
+            size,
+            self.policy.max_related_outputs,
+            same,
+            role,
+            |mut role| {
+                let ordered_paths: Vec<_> = requested.into_iter().collect();
+                reconcile(
+                    &ordered_paths,
+                    &mut role,
+                    |role, (path, expected)| {
+                        let gate = resolve(path)?;
+                        let ledger = self.load(&gate)?;
+                        let expected = expected.as_ref();
+                        manifest::seal_policy::protect_known(expected, |id| {
+                            membership_update(!known(role, id), || {
+                                self.admit(&ledger, std::slice::from_ref(id))
+                            })
+                        })?;
+                        let actual = reference_output(&ledger.outputs, path.as_bytes(), |o| {
+                            (o.path.as_bytes(), o.tree)
+                        });
+                        check_address(
+                            expected.map(String::as_str),
+                            actual.map(|o| o.id.as_str()),
+                            |id| self.save_membership_component(gate, &lease, role, Some(id)),
+                        )?;
+                        Ok(role)
+                    },
+                    |role| {
+                        role.ids
+                            .iter()
+                            .chain(role.attached.iter())
+                            .filter(|id| !next.contains(*id))
+                            .cloned()
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect()
+                    },
+                    |role, id| {
+                        let gate = self.addressed_gate_scope(
+                            std::slice::from_ref(id),
+                            &[],
+                            &[],
+                            None,
+                            false,
+                            false,
+                            true,
+                        )?;
+                        self.save_membership_component(gate, &lease, role, None)?;
+                        Ok(role)
+                    },
+                    || self.stable(&lease),
+                )?;
+                let ordered: Vec<_> = next.into_iter().collect();
+                membership_update(existing_root(Some(&role.ids), &ordered).is_err(), || {
+                    role.ids = ordered;
+                    self.write_metadata(&directory.join("record.json"), &role)
+                })?;
+                self.stable(&lease)
+            },
+            || self.stable(&lease),
+        )
     }
 
+    // verus-boundary 1494a2abcec017c7758f0ee1ef1dd0191544d97a7c9832843cbf2b0d703bd424 Projects the excluded component through membership_edit and persists the resulting ledger while holding the role lease.
     fn save_membership_component(
         &self,
         mut gate: Gate,
@@ -742,12 +763,18 @@ impl Inventory {
         gate.roles
             .borrow_mut()
             .insert(role.role.clone(), role.clone());
-        let mut ledger = self.load(&gate)?;
-        if let Some(id) = keep {
-            self.reference_locked(&mut ledger, &role.role, &[id.into()])?;
-        } else {
-            ledger.roots.remove(&role.role);
-        }
+        let ledger = manifest::seal_policy::membership_edit(
+            self.load(&gate)?,
+            keep,
+            |mut ledger, id| {
+                self.reference_locked(&mut ledger, &role.role, &[id.into()])?;
+                Ok(ledger)
+            },
+            |mut ledger| {
+                ledger.roots.remove(&role.role);
+                ledger
+            },
+        )?;
         self.save(&ledger, &gate)?;
         *role = gate
             .roles
