@@ -5456,6 +5456,38 @@ fn read_scope_and_pending_publication_preserve_interrupted_originals() {
 }
 
 #[test]
+fn read_scope_reuses_a_full_slot_and_preserves_the_first_reader() {
+    if !isolated_capability_test("read_scope_reuses_a_full_slot_and_preserves_the_first_reader") {
+        return;
+    }
+    use retained_artifacts::retention::{read_guard, read_scope};
+    let h = host(256, 16);
+    let policy_file = h.path().join(POLICY_PATH);
+    let mut policy: Value = serde_json::from_slice(&fs::read(&policy_file).unwrap()).unwrap();
+    policy["max_related_outputs"] = json!(1);
+    fs::write(policy_file, serde_json::to_vec(&policy).unwrap()).unwrap();
+    let first = tree(h.path(), "read-first");
+    let second = tree(h.path(), "read-second");
+    for path in [&first, &second] {
+        inventory(h.path())
+            .begin("fixture", path, json!({}))
+            .unwrap()
+            .complete(json!({}))
+            .unwrap();
+    }
+    let scope = read_scope(h.path()).unwrap();
+    assert!(read_guard(h.path(), &first).unwrap().is_some());
+    assert!(read_guard(h.path(), &first).unwrap().is_some());
+    assert_eq!(
+        read_guard(h.path(), &second).err().as_deref(),
+        Some("caller input capability capacity; preserve originals")
+    );
+    assert!(read_guard(h.path(), &first).unwrap().is_some());
+    drop(scope);
+    assert!(read_guard(h.path(), &second).unwrap().is_some());
+}
+
+#[test]
 fn caller_read_scope_protects_only_consumed_originals_and_forwards_their_capabilities() {
     if !isolated_capability_test(
         "caller_read_scope_protects_only_consumed_originals_and_forwards_their_capabilities",

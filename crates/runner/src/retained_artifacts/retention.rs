@@ -67,6 +67,9 @@ pub(crate) mod partition;
 #[cfg(not(verus_keep_ghost))]
 use partition::Gate;
 #[cfg(not(verus_keep_ghost))]
+#[path = "read_access.rs"]
+mod read_access;
+#[cfg(not(verus_keep_ghost))]
 pub use partition::ObservationToken;
 
 #[cfg(not(verus_keep_ghost))]
@@ -345,12 +348,13 @@ struct ReadInputs {
 pub struct ReadScope(Rc<ReadInputs>);
 #[cfg(not(verus_keep_ghost))]
 impl Drop for ReadScope {
+    // verus-boundary d88290aa6d1813fe0c105909bcf8d1e3907a5c67585bbe744a00b1294dc56697 Supply thread-local weak pointer identity and liveness to active_scope.
     fn drop(&mut self) {
         let this = Rc::downgrade(&self.0);
         READ_SCOPES.with(|scopes| {
-            scopes
-                .borrow_mut()
-                .retain(|scope| !scope.ptr_eq(&this) && scope.strong_count() != 0)
+            scopes.borrow_mut().retain(|scope| {
+                read_access::active_scope(scope.ptr_eq(&this), scope.strong_count())
+            })
         });
     }
 }
@@ -372,18 +376,17 @@ pub fn publication_read_scope(output: &Publication) -> Result<ReadScope, String>
     publication_scope(output, true)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ef2508e9776d69e3d9c7b2b138319c13711f6efef298cc318307eb2362aa6698 Create the native caller scope and bind the parent lease through confirmed.
 fn publication_scope(output: &Publication, retain_inputs: bool) -> Result<ReadScope, String> {
-    let scope = caller_scope(
-        &output.inventory.root,
-        retain_inputs,
-        Some(output.id.clone()),
-    )?;
-    // One live parent capability protects all accepted child dependencies,
-    // including after the caller drops its original Publication value.
-    output
-        .inventory
-        .remember_input_for(&scope.0, &output.lease)?;
-    Ok(scope)
+    // The parent's capability must survive the Publication value.
+    read_access::confirmed(
+        caller_scope(
+            &output.inventory.root,
+            retain_inputs,
+            Some(output.id.clone()),
+        ),
+        |scope| output.inventory.remember_input_for(&scope.0, &output.lease),
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 fn caller_scope(
@@ -749,40 +752,40 @@ impl Inventory {
     fn remember_output(&self, lease: &Lease, id: &str) -> Result<(), String> {
         self.remember_capability(lease, id, true)
     }
+    // verus-boundary 1f0da3626d3a3fe05e915d60b8164f23dde36e22e6be0a5b227ad35445cee777 Project live thread-local callers through check_rows, protect_known and forward_scope.
     fn remember_capability(&self, lease: &Lease, id: &str, produced: bool) -> Result<(), String> {
+        use manifest::seal_policy::{check_rows, protect_known};
         READ_SCOPES.with(|scopes| {
-            for inputs in scopes
-                .borrow()
-                .iter()
-                .filter_map(Weak::upgrade)
-                .filter(|inputs| inputs.root == self.root)
-                .filter(|inputs| inputs.retain_inputs || produced)
-            {
-                if let Some(parent) = &inputs.publication {
-                    if parent != id {
-                        self.extend_dependency(parent, id)?;
-                    }
-                } else {
-                    self.remember_input_for(&inputs, lease)?;
-                }
-            }
-            Ok(())
+            check_rows(scopes.borrow().as_slice(), (), |(), weak| {
+                protect_known(weak.upgrade(), |inputs| {
+                    read_access::forward_scope(
+                        inputs.root == self.root,
+                        inputs.retain_inputs,
+                        produced,
+                        inputs.publication.as_deref(),
+                        id,
+                        |parent| self.extend_dependency(parent, id),
+                        || self.remember_input_for(&inputs, lease),
+                    )
+                })
+            })
         })
     }
+    // verus-boundary bd44f3614b96808872b8481b30c22edd1eca8a8fcb8ab4fea98ce9be91124bb9 Supply the native descriptor duplication and map insertion to reserve_capability.
     fn remember_input_for(&self, inputs: &ReadInputs, lease: &Lease) -> Result<(), String> {
         #[cfg(unix)]
         {
             use std::os::fd::AsFd;
             let mut capabilities = inputs.capabilities.borrow_mut();
-            if !capabilities.contains_key(lease.id()) {
-                if capabilities.len() >= self.policy.max_related_outputs {
-                    return Err("caller input capability capacity; preserve originals".into());
-                }
-                capabilities.insert(
-                    lease.id().into(),
-                    crate::process_fds::Scope::new(&[lease.capability()?.as_fd()])?,
-                );
-            }
+            read_access::reserve_capability(
+                capabilities.contains_key(lease.id()),
+                capabilities.len(),
+                self.policy.max_related_outputs,
+                || crate::process_fds::Scope::new(&[lease.capability()?.as_fd()]),
+                |scope| {
+                    capabilities.insert(lease.id().into(), scope);
+                },
+            )?;
         }
         Ok(())
     }
@@ -4330,61 +4333,75 @@ pub fn read_guard(root: &Path, path: &str) -> Result<Option<Lease>, String> {
 /// Only a finished producer tree can supply portable originals. A reader of
 /// the member takes the owning tree's capability before checking its bytes.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9364f5edd786ab15b8f1548cfad0372e8c0f51c91a8394df982efe1426ac7838 Observe enrolled trees, leases and file identities for completed, check_member and confirmed.
 pub(super) fn completed_member_identity(
     root: &Path,
     path: &str,
 ) -> Result<Option<(String, u64)>, String> {
-    let Some(inventory) = Inventory::adopted(root)? else {
-        return Ok(None);
-    };
-    let gate = inventory.member_gate(&[], &[path.into()])?;
-    let ledger = inventory.load(&gate)?;
-    let Some(tree) = ledger
-        .outputs
-        .iter()
-        .find(|output| output.tree && path.starts_with(&format!("{}/", output.path)))
-    else {
-        return Ok(None);
-    };
-    if tree.phase == "disposing" {
-        return Err("collected original disposal has started".into());
+    use manifest::seal_policy::{below, first_match, locate};
+    read_access::if_enrolled(Inventory::adopted(root)?, |inventory| {
+        let gate = inventory.member_gate(&[], &[path.into()])?;
+        let ledger = inventory.load(&gate)?;
+        let index = first_match(&ledger.outputs, |o| {
+            o.tree && below(path.as_bytes(), o.path.as_bytes())
+        });
+        read_access::if_enrolled(index, |index| {
+            let tree = &ledger.outputs[index];
+            read_access::completed(read_access::member_phase(&tree.phase), || {
+                // Keep the owning tree leased through the post-read identity check.
+                let _lease = inventory.acquire_reader(
+                    gate,
+                    tree,
+                    now()?,
+                    "collected original has an exclusive consumer",
+                )?;
+                read_access::tree_identity(
+                    &identity(&no_symlink_parents(root, &tree.path)?)?,
+                    &tree.identity,
+                )?;
+                let member = manifest::observe(root, path)?;
+                read_access::check_member(
+                    member.directory,
+                    tree.manifest.sealed,
+                    || locate(&tree.manifest.entries, path, |entry| entry.path.as_str()),
+                    |entry| Manifest::validate(entry, root),
+                )?;
+                read_access::confirmed(
+                    crate::file_identity(&no_symlink_parents(root, path)?),
+                    |_| Manifest::validate(&member, root),
+                )
+            })
+        })
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Inventory {
+    // verus-boundary ee92a149a2d4ca95b54bb407105e6b2f85ee7cc6c9b71b209c6c4aa9142c1825 Pass lease acquisition, gate validation and the caller handoff to guarded_lease.
+    fn acquire_reader(
+        &self,
+        gate: Gate,
+        output: &Output,
+        observed: u64,
+        busy: &str,
+    ) -> Result<Lease, String> {
+        read_access::guarded_lease(
+            gate,
+            output.admit(observed),
+            busy,
+            || {
+                Lease::acquire(
+                    &self.directory.join(&output.lease),
+                    Some(&output.lease_id),
+                    false,
+                    false,
+                    None,
+                )
+            },
+            |gate| self.stable(&gate),
+            |lease| self.remember_input(lease, &output.id),
+        )
     }
-    // Completion persists the producer's outcome before any remaining bounded
-    // manifest accounting. Interrupted publications still have phase publishing.
-    if !matches!(tree.phase.as_str(), "sealing" | "released") {
-        return Ok(None);
-    }
-    tree.admit(now()?)?;
-    let lease = Lease::acquire(
-        &inventory.directory.join(&tree.lease),
-        Some(&tree.lease_id),
-        false,
-        false,
-        None,
-    )?
-    .ok_or("collected original has an exclusive consumer")?;
-    inventory.stable(&gate)?;
-    drop(gate);
-    inventory.remember_input(&lease, &tree.id)?;
-    if identity(&no_symlink_parents(root, &tree.path)?)? != tree.identity {
-        return Err("collected tree identity changed".into());
-    }
-    let member = manifest::observe(root, path)?;
-    if member.directory {
-        return Err("collected original must be a regular file".into());
-    }
-    if tree.manifest.sealed {
-        let entry = tree
-            .manifest
-            .entries
-            .iter()
-            .find(|entry| entry.path == path)
-            .ok_or("collected original missing from sealed tree")?;
-        Manifest::validate(entry, root)?;
-    }
-    let actual = crate::file_identity(&no_symlink_parents(root, path)?)?;
-    Manifest::validate(&member, root)?;
-    Ok(Some(actual))
 }
 
 /// An existing domain owner may finish transferring its already protected,
@@ -4412,50 +4429,36 @@ pub fn consumer_read_observed(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9f74bbf37e41cd7bfc8228a94fe8d9cbd65b51926d2569862448d87708a74456 Supply native inventory and clock observations to reference_output, read_time and read_route.
 fn read_guard_for(
     root: &Path,
     path: &str,
     consumer: Option<&str>,
     observe: &mut dyn FnMut(&str),
 ) -> Result<Option<Lease>, String> {
-    let Some(inventory) = Inventory::adopted(root)? else {
-        return Ok(None);
-    };
-    let gate = inventory.member_gate(&[], &[path.into()])?;
-    let l = inventory.load(&gate)?;
-    let found = l
-        .outputs
-        .iter()
-        .find(|o| o.path == path || (o.tree && path.starts_with(&format!("{}/", o.path))));
-    let Some(o) = found else { return Ok(None) };
-    if o.phase == "disposing" {
-        return Err("original evidence unavailable: disposal has started".into());
-    }
-    let observed = now()?;
-    if let Some(consumer) = consumer.filter(|_| {
-        o.lifetime.as_ref().is_some_and(|window| {
-            window.created_at.is_some_and(|created| created <= observed)
-                && window.deadline <= observed
+    read_access::if_enrolled(Inventory::adopted(root)?, |inventory| {
+        let gate = inventory.member_gate(&[], &[path.into()])?;
+        let ledger = inventory.load(&gate)?;
+        let found =
+            manifest::seal_policy::reference_output(&ledger.outputs, path.as_bytes(), |o| {
+                (o.path.as_bytes(), o.tree)
+            });
+        read_access::if_enrolled(found, |o| {
+            let observed = read_access::read_time(&o.phase, now)?;
+            read_access::read_route(
+                gate,
+                consumer,
+                o.lifetime.as_ref().map(|w| (w.created_at, w.deadline)),
+                observed,
+                |gate, owner| {
+                    drop(gate);
+                    inventory.partition_consumer_read(owner, o, observe)
+                },
+                |gate, at| inventory.acquire_reader(gate, o, at, "original evidence disposal busy"),
+            )
+            .map(Some)
         })
-    }) {
-        drop(gate);
-        return inventory
-            .partition_consumer_read(consumer, o, observe)
-            .map(Some);
-    }
-    o.admit(observed)?;
-    let lease = Lease::acquire(
-        &inventory.directory.join(&o.lease),
-        Some(&o.lease_id),
-        false,
-        false,
-        None,
-    )?
-    .ok_or("original evidence disposal busy")?;
-    inventory.stable(&gate)?;
-    drop(gate);
-    inventory.remember_input(&lease, &o.id)?;
-    Ok(Some(lease))
+    })
 }
 
 /// The transport supplies exactly this many bytes; the existing reservation owns all writes.

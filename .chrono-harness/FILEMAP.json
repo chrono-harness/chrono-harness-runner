@@ -133,6 +133,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -209,6 +213,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -285,6 +293,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -361,6 +373,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -437,6 +453,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -518,6 +538,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -828,6 +852,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -960,6 +988,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -1040,6 +1072,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -1120,6 +1156,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -1200,6 +1240,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -1280,6 +1324,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -1360,6 +1408,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -1440,6 +1492,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -1520,6 +1576,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -1646,6 +1706,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -2348,6 +2412,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -2761,6 +2829,31 @@
       }
     },
     {
+      "path": "crates/runner-tests/tests/read_access.rs",
+      "owner": "read-access-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
+        }
+      ],
+      "verification": {
+        "role": "specification",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/read_access.rs",
+            "operation": "verify.read-access-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/runner-tests/tests/retention.rs",
       "owner": "runner",
       "surface": "test",
@@ -2781,6 +2874,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -2984,6 +3081,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ]
     },
@@ -3462,6 +3563,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -3817,6 +3922,10 @@
         {
           "kind": "test-execution",
           "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -3983,6 +4092,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -4198,6 +4311,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -4389,6 +4506,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -4671,6 +4792,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -4745,6 +4870,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -4803,6 +4932,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -4815,6 +4948,35 @@
           {
             "path": "crates/runner-tests/tests/publication_write.rs",
             "operation": "verify.publication-write-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/runner/src/retained_artifacts/read_access.rs",
+      "owner": "read-access",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/retained_artifacts/read_access.rs",
+            "operation": "verify.read-access"
+          },
+          {
+            "path": "crates/runner-tests/tests/read_access.rs",
+            "operation": "verify.read-access-tests"
           }
         ]
       }
@@ -4840,6 +5002,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -4865,6 +5031,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -4898,6 +5068,10 @@
         {
           "kind": "test-execution",
           "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -5047,6 +5221,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -5126,6 +5304,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -5234,6 +5416,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -5766,6 +5952,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -5934,6 +6124,10 @@
         {
           "kind": "test-execution",
           "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -6037,6 +6231,10 @@
         {
           "kind": "test-execution",
           "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
         }
       ],
       "verification": {
@@ -6207,6 +6405,10 @@
     {
       "test": "publication-write-tests",
       "cost": "unmeasured"
+    },
+    {
+      "test": "read-access-tests",
+      "cost": "unmeasured"
     }
   ],
   "execution_plans": {
@@ -6357,6 +6559,15 @@
         "verify.publication-write",
         "verify.publication-write-tests",
         "validate.rust-contracts.publication-write"
+      ],
+      "timeout_seconds": 1800,
+      "output_limit_bytes": 1048576
+    },
+    "test:read-access-tests": {
+      "operations": [
+        "verify.read-access",
+        "verify.read-access-tests",
+        "validate.rust-contracts.read-access"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576

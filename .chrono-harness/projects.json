@@ -28,7 +28,9 @@
     "cli-entry",
     "cli-entry-tests",
     "publication-write",
-    "publication-write-tests"
+    "publication-write-tests",
+    "read-access",
+    "read-access-tests"
   ],
   "projects": [
     {
@@ -942,6 +944,75 @@
             "rust-contracts",
             ".chrono-harness/rust-contracts.json",
             "publication-write"
+          ]
+        }
+      }
+    },
+    {
+      "id": "read-access",
+      "kind": "production",
+      "path": "crates/runner/src/retained_artifacts/read_access.rs",
+      "test_project": "read-access-tests",
+      "actions": {
+        "verify": {
+          "operation": "verify.read-access",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.read-access.rlib,dep-info={operation_state}/verify.read-access.rlib.d",
+            "crates/runner/src/retained_artifacts/read_access.rs",
+            "-o",
+            "{operation_state}/verify.read-access.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "read-access-tests",
+      "kind": "test",
+      "path": "crates/runner-tests/tests/read_access.rs",
+      "tests_for": "read-access",
+      "actions": {
+        "execute": {
+          "operation": "verify.read-access-tests",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.read-access-tests.rlib,dep-info={operation_state}/verify.read-access-tests.rlib.d",
+            "crates/runner-tests/tests/read_access.rs",
+            "-o",
+            "{operation_state}/verify.read-access-tests.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "contracts": {
+          "operation": "validate.rust-contracts.read-access",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "read-access"
           ]
         }
       }
