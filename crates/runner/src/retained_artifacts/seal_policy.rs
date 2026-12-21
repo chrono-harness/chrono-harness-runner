@@ -1774,6 +1774,303 @@ pub(crate) fn current_pointer<I,D>(file:bool, expected:&str, digest:&str, length
     Err("current check pointer changed; preserve the published generation".to_string())
 }
 
+pub(crate) fn pointer_copy(identity:&str, published:&str) -> (out:Result<(),String>)
+    ensures out.is_ok() == (identity@ != published@),
+        out is Err ==> out->Err_0@ == "archived check pointer must be an independent file"@,
+{
+    if identity == published { return Err("archived check pointer must be an independent file".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn pointer_reference(schema:&str, required:&str, path:&str, original:&str, hash:&str, digest:&str)
+    -> (out:Result<(),String>)
+    ensures out.is_ok() == (schema@ == required@ && path@ == original@ && hash@ == digest@),
+        out is Err ==> out->Err_0@ == "archived pointer belongs to another report"@,
+{
+    if schema != required || path != original || hash != digest {
+        return Err("archived pointer belongs to another report".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn local_publication(hash:&str, digest:&str, schema:bool, retained:bool,
+    scoped:bool, same_host:bool, same_request:bool) -> (out:Result<(),String>)
+    ensures out.is_ok() == (hash@ == digest@ && schema && retained && !scoped && same_host && same_request),
+        out is Err ==> out->Err_0@ == "archived report has a different local publication or unresolved obligations"@,
+{
+    if hash != digest || !schema || !retained || scoped || !same_host || !same_request {
+        return Err("archived report has a different local publication or unresolved obligations".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn sealed_input<E>(phase:&str, sealed:bool, count:usize, failure:E) -> (out:Result<(),String>)
+    where E:FnOnce() -> String,
+    requires failure.requires(()),
+    ensures out.is_ok() == (phase@ == "released"@ && sealed && count > 0),
+        out is Err ==> failure.ensures((),out->Err_0),
+{
+    if phase != "released" || !sealed || count == 0 { return Err(failure()); }
+    Ok(())
+}
+
+pub open spec fn copy_matches(entry:&Entry, source:&Entry, copy:&Entry, slot:&str, regular:bool, replica:bool) -> bool {
+    source.identity@ == entry.identity@ && source.stamp@ == entry.stamp@
+    && source.identity@ != copy.identity@ && source.directory == copy.directory
+    && (source.directory || (regular && replica)) && source.bytes == copy.bytes && entry.path@ != slot@
+}
+
+/// A rejected observation must never insert a path in the set of covered inputs.
+pub(crate) fn archived_entry<I,E>(entry:&Entry, source:&Entry, copy:&Entry, slot:&str,
+    regular:bool, replica:bool, insert:I, failure:E) -> (out:Result<(),String>)
+    where I:FnOnce() -> bool, E:FnOnce() -> String,
+    requires copy_matches(entry,source,copy,slot,regular,replica) ==> insert.requires(()),
+        failure.requires(()),
+    ensures out is Ok ==> copy_matches(entry,source,copy,slot,regular,replica) && insert.ensures((),true),
+        out is Err ==> (!copy_matches(entry,source,copy,slot,regular,replica) || insert.ensures((),false))
+            && failure.ensures((),out->Err_0),
+{
+    if source.identity.as_str() != entry.identity.as_str() || source.stamp.as_str() != entry.stamp.as_str()
+        || source.identity.as_str() == copy.identity.as_str() || source.directory != copy.directory
+        || (!source.directory && (!regular || !replica)) || source.bytes != copy.bytes
+        || entry.path.as_str() == slot || !insert() {
+        return Err(failure());
+    }
+    Ok(())
+}
+
+pub(crate) fn independent_archive(disjoint:bool) -> (out:Result<(),String>)
+    ensures out.is_ok() == disjoint,
+        out is Err ==> out->Err_0@ == "archive contains a hard link to an original report member"@,
+{
+    if !disjoint { return Err("archive contains a hard link to an original report member".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn archived_content<S,C,E>(source:(String,u64), copy:(String,u64),
+    source_stamp:&str, copy_stamp:&str, observe_source:S, observe_copy:C, changed:E) -> (out:Result<(),String>)
+    where S:FnOnce() -> Result<String,String>, C:FnOnce() -> Result<String,String>, E:FnOnce() -> String,
+    requires source.0@ == copy.0@ && source.1 == copy.1 ==> observe_source.requires(()),
+        observe_copy.requires(()), changed.requires(()),
+    ensures if source.0@ != copy.0@ || source.1 != copy.1 {
+        out is Err && changed.ensures((),out->Err_0)
+    } else {
+        exists|s:Result<String,String>| #[trigger] observe_source.ensures((),s)
+        && match s {
+            Err(e) => out == Err::<(),String>(e),
+            Ok(stamp) => if stamp@ != source_stamp@ {
+                out is Err && changed.ensures((),out->Err_0)
+            } else {
+                exists|c:Result<String,String>| #[trigger] observe_copy.ensures((),c)
+                && match c {
+                    Err(e) => out == Err::<(),String>(e),
+                    Ok(seen) => if seen@ == copy_stamp@ { out is Ok }
+                        else { out is Err && changed.ensures((),out->Err_0) },
+                }
+            },
+        }
+    },
+{
+    if source.0.as_str() == copy.0.as_str() && source.1 == copy.1 {
+        let s = observe_source();
+        assert(observe_source.ensures((),s));
+        if s?.as_str() == source_stamp {
+            let c = observe_copy();
+            assert(observe_copy.ensures((),c));
+            if c?.as_str() == copy_stamp { return Ok(()); }
+        }
+    }
+    Err(changed())
+}
+
+/// Receipt equality is supplied by the JSON owner; the first match ends the scan.
+pub(crate) fn first_match<'a,T,F>(rows:&'a [T], matches:F) -> (out:Option<usize>)
+    where F:Fn(&'a T) -> bool,
+    requires forall|r:&'a T| matches.requires((r,)),
+    ensures match out {
+        Some(i) => i < rows.len() && matches.ensures((&rows@[i as int],),true)
+            && forall|j:int| 0 <= j < i ==> matches.ensures((&(#[trigger] rows@[j]),),false),
+        None => forall|j:int| 0 <= j < rows.len() ==> matches.ensures((&(#[trigger] rows@[j]),),false),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), forall|r:&'a T| matches.requires((r,)),
+            forall|j:int| 0 <= j < i ==> matches.ensures((&(#[trigger] rows@[j]),),false),
+        decreases rows.len()-i,
+    {
+        let yes = matches(&rows[i]);
+        assert(matches.ensures((&rows@[i as int],),yes));
+        if yes { return Some(i); }
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn survivor_location<F>(inside:bool, observe:F) -> (out:Result<String,String>)
+    where F:FnOnce() -> Result<(String,bool),String>,
+    requires !inside ==> observe.requires(()),
+    ensures if inside { out is Err && out->Err_0@ == "preserved original must survive outside the retired host"@ }
+    else {
+        exists|seen:Result<(String,bool),String>| #[trigger] observe.ensures((),seen)
+            && match seen {
+                Err(e) => out == Err::<String,String>(e),
+                Ok((id,true)) => out == Ok::<String,String>(id),
+                Ok((_,false)) => out is Err && out->Err_0@ == "preserved original must have an independent physical identity; hard links are not a transfer"@,
+            }
+    },
+{
+    if inside { return Err("preserved original must survive outside the retired host".to_string()); }
+    let seen = observe();
+    assert(observe.ensures((),seen));
+    let (id,independent) = seen?;
+    if !independent {
+        return Err("preserved original must have an independent physical identity; hard links are not a transfer".to_string());
+    }
+    Ok(id)
+}
+
+pub(crate) fn survivor_binding<F>(tree:bool, source:&str, declared:&str, survivor:&str, observe:F)
+    -> (out:Result<(),String>)
+    where F:FnOnce() -> Result<String,String>,
+    requires (tree || source@ == declared@) && source@ != survivor@ ==> observe.requires(()),
+    ensures if (!tree && source@ != declared@) || source@ == survivor@ {
+        out is Err && out->Err_0@ == "preserved release original identity changed"@
+    } else {
+        exists|seen:Result<String,String>| #[trigger] observe.ensures((),seen)
+            && match seen {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(id) => if id@ == survivor@ { out is Ok }
+                    else { out is Err && out->Err_0@ == "preserved release original identity changed"@ },
+            }
+    },
+{
+    if (tree || source == declared) && source != survivor {
+        let seen = observe();
+        assert(observe.ensures((),seen));
+        if seen?.as_str() == survivor { return Ok(()); }
+    }
+    Err("preserved release original identity changed".to_string())
+}
+
+pub(crate) fn preserved_path<'a>(tree:bool, original:&'a str, report:&'a str) -> (path:&'a str)
+    ensures path == if tree { report } else { original },
+{
+    if tree { report } else { original }
+}
+
+pub(crate) fn require_archive_slot(tree:bool, archived:bool) -> (out:Result<(),String>)
+    ensures out.is_ok() == (!tree || archived),
+        out is Err ==> out->Err_0@ == "preserved report directory requires its archived slot"@,
+{
+    if tree && !archived { return Err("preserved report directory requires its archived slot".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn current_roots(exact:bool) -> (out:Result<(),String>)
+    ensures out.is_ok() == exact,
+        out is Err ==> out->Err_0@ == "preserved release roots differ from the current original consumers"@,
+{
+    if !exact { return Err("preserved release roots differ from the current original consumers".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn ordinary_release(producer:&str, current:bool) -> (out:Result<(),String>)
+    ensures out.is_ok() == (producer@ != "check-original"@ || !current),
+        out is Err ==> out->Err_0@ == "current check report requires its archived slot and sealed inputs"@,
+{
+    if producer == "check-original" && current {
+        return Err("current check report requires its archived slot and sealed inputs".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn run_pointer<F>(slot_id:&str, copy_id:&str, covered:F) -> (out:Result<(),String>)
+    where F:FnOnce() -> Result<bool,String>,
+    requires slot_id@ != copy_id@ ==> covered.requires(()),
+    ensures if slot_id@ == copy_id@ {
+        out is Err && out->Err_0@ == "archived report must include the sealed run and an independent copy of its slot"@
+    } else {
+        exists|seen:Result<bool,String>| #[trigger] covered.ensures((),seen) && match seen {
+            Err(e) => out == Err::<(),String>(e),
+            Ok(true) => out is Ok,
+            Ok(false) => out is Err && out->Err_0@ == "archived report must include the sealed run and an independent copy of its slot"@,
+        }
+    },
+{
+    if slot_id != copy_id {
+        let seen = covered();
+        assert(covered.ensures((),seen));
+        if seen? { return Ok(()); }
+    }
+    Err("archived report must include the sealed run and an independent copy of its slot".to_string())
+}
+
+/// Only absence allows interrupted retirement to continue past metadata failure.
+pub(crate) fn retire_pointer<F>(metadata:Result<bool,(bool,String)>, retire:F) -> (out:Result<(),String>)
+    where F:FnOnce(bool) -> Result<(),String>,
+    requires metadata is Ok ==> retire.requires((metadata->Ok_0,)),
+    ensures match metadata {
+        Ok(file) => retire.ensures((file,),out),
+        Err((missing,e)) => if missing { out is Ok } else { out == Err::<(),String>(e) },
+    },
+{
+    match metadata {
+        Ok(file) => retire(file),
+        Err((true,_)) => Ok(()),
+        Err((false,e)) => Err(e),
+    }
+}
+
+pub(crate) fn guard_slot<T,L,F>(slot:Option<T>, acquire:F) -> (out:Result<Option<(T,L)>,String>)
+    where F:FnOnce(&T) -> Result<L,String>,
+    requires slot is Some ==> acquire.requires((&slot->Some_0,)),
+    ensures match slot {
+        None => out == Ok::<Option<(T,L)>,String>(None),
+        Some(s) => exists|lease:Result<L,String>| #[trigger] acquire.ensures((&s,),lease)
+            && match lease { Err(e) => out == Err::<Option<(T,L)>,String>(e),
+                Ok(l) => out == Ok::<Option<(T,L)>,String>(Some((s,l))) },
+    },
+{
+    let Some(s) = slot else { return Ok(None); };
+    let lease = acquire(&s);
+    assert(acquire.ensures((&s,),lease));
+    Ok(Some((s,lease?)))
+}
+
+pub(crate) fn archived_or_local<T,A,L>(archived:bool, archive:A, local:L) -> (out:Result<T,String>)
+    where A:FnOnce() -> Result<T,String>, L:FnOnce() -> Result<T,String>,
+    requires archived ==> archive.requires(()), !archived ==> local.requires(()),
+    ensures if archived { archive.ensures((),out) } else { local.ensures((),out) },
+{
+    if archived { archive() } else { local() }
+}
+
+pub(crate) fn sealed_file(path:&str, original:&str, hash:Option<&str>, digest:&str,
+    bytes:Option<u64>, length:u64) -> (valid:bool)
+    ensures valid == (path@ == original@ && hash is Some && hash->Some_0@ == digest@
+        && bytes == Some(length)),
+{
+    path == original && matches!(hash,Some(h) if h == digest) && matches!(bytes,Some(n) if n == length)
+}
+
+pub(crate) fn archive_payload<F>(entry:&Entry, compare:F) -> (out:Result<(),String>)
+    where F:FnOnce() -> Result<(),String>,
+    requires !entry.directory ==> compare.requires(()),
+    ensures if entry.directory { out is Ok } else { compare.ensures((),out) },
+{
+    membership_update(!entry.directory,compare)
+}
+
+pub(crate) fn preserved_release<S,F,R>(found:Option<usize>, state:S, release:F, replay:R)
+    -> (out:Result<(),String>)
+    where F:FnOnce(S) -> Result<(),String>, R:FnOnce(S) -> Result<(),String>,
+    requires found is None ==> release.requires((state,)), found is Some ==> replay.requires((state,)),
+    ensures if found is None { release.ensures((state,),out) } else { replay.ensures((state,),out) },
+{
+    release_or_replay(found.is_none(),state,release,replay)
+}
+
 pub(crate) fn reuse<T,A,I>(row: Option<(&T,&str,&str)>, admit: A, identity: I)
     -> (out: Result<(),String>)
     where A: FnOnce(&T) -> Result<(),String>, I: FnOnce() -> Result<String,String>,
