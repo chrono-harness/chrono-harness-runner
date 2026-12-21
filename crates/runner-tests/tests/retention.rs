@@ -2056,7 +2056,11 @@ fn sweep_identifies_replaced_directories_and_inconsistent_declarations() {
         (false, "volume_attachment"),
         (true, "volume_attachment"),
         (false, "output.path"),
+        (false, "output.id"),
+        (false, "id"),
+        (false, "schema"),
         (true, "schema"),
+        (true, "role"),
     ] {
         let h = host(256, 16);
         let owner = inventory(h.path());
@@ -2096,10 +2100,10 @@ fn sweep_identifies_replaced_directories_and_inconsistent_declarations() {
                     }
                 }
                 record["volume_attachment"] = json!("different-attachment");
-            } else if consumer {
-                record["schema"] = json!("unknown");
+            } else if let Some(member) = field.strip_prefix("output.") {
+                record["output"][member] = json!("unrelated");
             } else {
-                record["output"]["path"] = json!("unrelated");
+                record[field] = json!("unknown");
             }
             fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         }

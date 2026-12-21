@@ -725,6 +725,336 @@ pub(crate) fn below(name: &[u8], base: &[u8]) -> (ok: bool)
     name.len() > base.len() && name[base.len()] == b'/' && begins(name, base)
 }
 
+pub open spec fn address_byte(b:u8) -> bool {
+    48 <= b <= 57 || 65 <= b <= 90 || 97 <= b <= 122 || b == 45
+}
+
+pub(crate) fn output_address(id:&[u8]) -> (out:Result<(),String>)
+    ensures out.is_ok() == (id.len() <= 128 && prefix(id@, seq![b'o',b'u',b't',b'p',b'u',b't',b'-'])
+        && forall|j:int| 0 <= j < id.len() ==> address_byte(#[trigger] id@[j])),
+        out is Err ==> out->Err_0@ == "invalid retained output address"@,
+{
+    if !begins(id, &[b'o',b'u',b't',b'p',b'u',b't',b'-']) || id.len() > 128 {
+        return Err("invalid retained output address".to_string());
+    }
+    let mut i = 0;
+    while i < id.len()
+        invariant i <= id.len(), forall|j:int| 0 <= j < i ==> address_byte(#[trigger] id@[j]),
+        decreases id.len()-i,
+    {
+        let b = id[i];
+        if !((48 <= b && b <= 57) || (65 <= b && b <= 90)
+            || (97 <= b && b <= 122) || b == b'-') {
+            assert(!address_byte(id@[i as int]));
+            return Err("invalid retained output address".to_string());
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+pub(crate) fn role_address(len:usize) -> (out:Result<(),String>)
+    ensures out.is_ok() == (0 < len <= 256),
+        out is Err ==> out->Err_0@ == "invalid retention role"@,
+{
+    if consumer_name(len).is_err() { return Err("invalid retention role".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn opened_record<F>(opened:Result<F,(bool,String)>) -> (out:Result<Option<F>,String>)
+    ensures match opened {
+        Ok(file) => out == Ok::<Option<F>,String>(Some(file)),
+        Err((missing,error)) => if missing { out == Ok::<Option<F>,String>(None) }
+            else { out == Err::<Option<F>,String>(error) },
+    },
+{
+    match opened {
+        Ok(file) => Ok(Some(file)),
+        Err((true,_)) => Ok(None),
+        Err((false,error)) => Err(error),
+    }
+}
+
+pub(crate) fn physical_record<L>(regular:bool, linked:L) -> (out:Result<(),String>)
+    where L:FnOnce() -> Result<bool,String>,
+    requires regular ==> linked.requires(()),
+    ensures if !regular { out is Err && out->Err_0@ == "retention declaration must be a physical regular file"@ }
+        else { exists|seen:Result<bool,String>| #[trigger] linked.ensures((),seen) &&
+            match seen {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(false) => out is Ok,
+                Ok(true) => out is Err && out->Err_0@ == "retention declaration must be a physical regular file"@,
+            }
+        },
+{
+    if !regular || linked()? {
+        return Err("retention declaration must be a physical regular file".to_string());
+    }
+    Ok(())
+}
+
+/// The stat length is only a capacity hint. Enforce the limit again on actual bytes.
+pub(crate) fn read_declaration<R>(hint:u64, limit:u64, read:R) -> (out:Result<Vec<u8>,String>)
+    where R:FnOnce(u64) -> Result<Vec<u8>,String>,
+    requires limit < u64::MAX, hint <= limit ==> read.requires(((limit+1) as u64,)),
+    ensures if hint > limit { out is Err && out->Err_0@ == "retention declaration byte bound"@ }
+        else { exists|seen:Result<Vec<u8>,String>| #[trigger] read.ensures(((limit+1) as u64,),seen)
+            && if seen is Ok && seen->Ok_0.len() > limit {
+                out is Err && out->Err_0@ == "retention declaration byte bound"@
+            } else { out == seen }
+        },
+        out is Ok ==> out->Ok_0.len() <= limit,
+{
+    if hint > limit { return Err("retention declaration byte bound".to_string()); }
+    let seen = read(limit+1);
+    assert(read.ensures(((limit+1) as u64,),seen));
+    if let Ok(raw) = &seen {
+        if raw.len() as u64 > limit { return Err("retention declaration byte bound".to_string()); }
+    }
+    seen
+}
+
+pub(crate) fn charge_before<T,F>(charge:Result<(),String>, consume:F) -> (out:Result<T,String>)
+    where F:FnOnce() -> Result<T,String>,
+    requires charge is Ok ==> consume.requires(()),
+    ensures match charge {
+        Err(e) => out == Err::<T,String>(e),
+        Ok(()) => consume.ensures((),out),
+    },
+{
+    charge?;
+    consume()
+}
+
+pub open spec fn unchanged_record(previous:Option<&[u8]>, bytes:&[u8]) -> bool {
+    previous is Some && previous->Some_0@ == bytes@
+}
+
+/// Return true only after the changed bytes have been charged and written.
+pub(crate) fn persist_declaration<C,W>(previous:Option<&[u8]>, bytes:&[u8], limit:u64,
+    charge:C, write:W) -> (out:Result<bool,String>)
+    where C:FnOnce(u64) -> Result<(),String>, W:FnOnce() -> Result<(),String>,
+    requires !unchanged_record(previous,bytes) && bytes.len() <= limit ==>
+        charge.requires((bytes.len() as u64,)) && write.requires(()),
+    ensures if unchanged_record(previous,bytes) { out == Ok::<bool,String>(false) }
+        else if bytes.len() > limit { out is Err && out->Err_0@ == "retention declaration byte bound"@ }
+        else { exists|paid:Result<(),String>| #[trigger] charge.ensures((bytes.len() as u64,),paid)
+            && match paid {
+                Err(e) => out == Err::<bool,String>(e),
+                Ok(()) => exists|result:Result<(),String>| #[trigger] write.ensures((),result)
+                    && match result {
+                        Err(e) => out == Err::<bool,String>(e),
+                        Ok(()) => out == Ok::<bool,String>(true),
+                    },
+            }
+        },
+{
+    if let Some(old) = previous {
+        if old.len() == bytes.len() && begins(old,bytes) {
+            assert(old@ =~= bytes@);
+            return Ok(false);
+        }
+        assert(!unchanged_record(previous,bytes)) by {
+            if old@ == bytes@ { assert(old@.take(bytes.len() as int) =~= bytes@); }
+        }
+    }
+    if bytes.len() as u64 > limit { return Err("retention declaration byte bound".to_string()); }
+    let paid = charge(bytes.len() as u64);
+    assert(charge.ensures((bytes.len() as u64,),paid));
+    paid?;
+    let result = write();
+    assert(write.ensures((),result));
+    result?;
+    Ok(true)
+}
+
+pub(crate) fn save_written<F>(written:Result<bool,String>, save:F) -> (out:Result<(),String>)
+    where F:FnOnce(),
+    requires written == Ok::<bool,String>(true) ==> save.requires(()),
+    ensures match written {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(changed) => out is Ok && (changed ==> save.ensures((),())),
+    },
+{
+    if written? { save(); }
+    Ok(())
+}
+
+pub open spec fn same_optional_text(left:Option<&str>, right:Option<&str>) -> bool {
+    match (left,right) {
+        (None,None) => true,
+        (Some(a),Some(b)) => a@ == b@,
+        _ => false,
+    }
+}
+
+pub(crate) fn attachment_matches(left:Option<&str>, right:Option<&str>) -> (ok:bool)
+    ensures ok == same_optional_text(left,right),
+{
+    match (left,right) {
+        (None,None) => true,
+        (Some(a),Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub(crate) fn object_header(schema:&str, actual:&str, expected:&str)
+    -> (out:Result<(),&'static str>)
+    ensures if schema@ != "chrono-retained-output/v2"@ { out is Err && out->Err_0@ == "schema"@ }
+        else if actual@ != expected@ { out is Err && out->Err_0@ == "id"@ }
+        else { out is Ok },
+{
+    if schema != "chrono-retained-output/v2" { return Err("schema"); }
+    if actual != expected { return Err("id"); }
+    Ok(())
+}
+
+/// Compare the actual, opened directory before the optional volume attachment.
+pub(crate) fn declaration_location(expected:&str, actual:&str, bound:Option<&str>, current:Option<&str>)
+    -> (out:Result<(),&'static str>)
+    ensures if expected@ != actual@ { out is Err && out->Err_0@ == "directory_identity"@ }
+        else if !same_optional_text(bound,current) { out is Err && out->Err_0@ == "volume_attachment"@ }
+        else { out is Ok },
+{
+    if expected != actual { return Err("directory_identity"); }
+    if !attachment_matches(bound,current) { return Err("volume_attachment"); }
+    Ok(())
+}
+
+pub(crate) fn object_fields(output:Option<(&str,&str)>, id:&str, path:&str,
+    incoming:usize, roles:usize, summaries:usize, related_limit:usize, summary_limit:usize)
+    -> (out:Result<(),&'static str>)
+    ensures if output is Some && output->Some_0.0@ != id@ {
+            out is Err && out->Err_0@ == "output.id"@
+        } else if output is Some && output->Some_0.1@ != path@ {
+            out is Err && out->Err_0@ == "output.path"@
+        } else if incoming > related_limit {
+            out is Err && out->Err_0@ == "incoming exceeds max_related_outputs"@
+        } else if roles > related_limit {
+            out is Err && out->Err_0@ == "roles exceeds max_related_outputs"@
+        } else if summaries > summary_limit {
+            out is Err && out->Err_0@ == "summaries exceeds max_summaries"@
+        } else { out is Ok },
+{
+    if let Some((name,stored)) = output {
+        if name != id { return Err("output.id"); }
+        if stored != path { return Err("output.path"); }
+    }
+    if incoming > related_limit { return Err("incoming exceeds max_related_outputs"); }
+    if roles > related_limit { return Err("roles exceeds max_related_outputs"); }
+    if summaries > summary_limit { return Err("summaries exceeds max_summaries"); }
+    Ok(())
+}
+
+pub(crate) fn role_fields<F>(directory:bool, schema:&str, stored:&str, role:&str,
+    ids:usize, summaries:usize, related_limit:usize, summary_limit:usize, observation:F)
+    -> (out:Result<(),&'static str>)
+    where F:FnOnce() -> bool,
+    requires directory && schema@ == "chrono-retained-role/v2"@ && stored@ == role@
+        && ids <= related_limit && summaries <= summary_limit ==> observation.requires(()),
+    ensures if !directory { out is Err && out->Err_0@ == "role_directory"@ }
+        else if schema@ != "chrono-retained-role/v2"@ { out is Err && out->Err_0@ == "schema"@ }
+        else if stored@ != role@ { out is Err && out->Err_0@ == "role"@ }
+        else if ids > related_limit { out is Err && out->Err_0@ == "ids exceeds max_related_outputs"@ }
+        else if summaries > summary_limit { out is Err && out->Err_0@ == "summaries exceeds max_summaries"@ }
+        else { observation.ensures((),out.is_ok()) && (out is Err ==> out->Err_0@ == "observation"@) },
+{
+    if !directory { return Err("role_directory"); }
+    if schema != "chrono-retained-role/v2" { return Err("schema"); }
+    if stored != role { return Err("role"); }
+    if ids > related_limit { return Err("ids exceeds max_related_outputs"); }
+    if summaries > summary_limit { return Err("summaries exceeds max_summaries"); }
+    if !observation() { return Err("observation"); }
+    Ok(())
+}
+
+pub(crate) fn optional_check<T,F>(value:Option<T>, validate:F) -> (out:bool)
+    where F:FnOnce(T) -> bool,
+    requires value is Some ==> validate.requires((value->Some_0,)),
+    ensures match value {
+        None => out,
+        Some(v) => validate.ensures((v,),out),
+    },
+{
+    match value { None => true, Some(v) => validate(v) }
+}
+
+pub(crate) fn maintain_member<F>(retained:bool, selected:F) -> (ok:bool)
+    where F:FnOnce() -> bool,
+    requires retained ==> selected.requires(()),
+    ensures if !retained { ok } else { selected.ensures((),ok) },
+{
+    !retained || selected()
+}
+
+pub(crate) fn text_is(actual:Option<&str>, id:&str) -> (ok:bool)
+    ensures ok == (actual is Some && actual->Some_0@ == id@),
+{
+    match actual { None => false, Some(name) => name == id }
+}
+
+pub(crate) fn with_open_record<F,T,R>(opened:Result<Option<F>,String>, read:R)
+    -> (out:Result<Option<T>,String>)
+    where R:FnOnce(F) -> Result<T,String>,
+    requires opened is Ok && opened->Ok_0 is Some ==> read.requires((opened->Ok_0->Some_0,)),
+    ensures match opened {
+        Err(e) => out == Err::<Option<T>,String>(e),
+        Ok(None) => out == Ok::<Option<T>,String>(None),
+        Ok(Some(f)) => match out {
+            Err(e) => read.ensures((f,),Err(e)),
+            Ok(v) => v is Some && read.ensures((f,),Ok(v->Some_0)),
+        },
+    },
+{
+    let Some(file) = opened? else { return Ok(None); };
+    Ok(Some(read(file)?))
+}
+
+pub(crate) fn interrupted_report<F>(tree:bool, sealed:bool, phase:&str,
+    publication:Option<&str>, completion:Option<&str>, retired:usize, incoming:usize,
+    roles:usize, receipt:F) -> (ok:bool)
+    where F:FnOnce() -> bool,
+    requires receipt.requires(()),
+    ensures if !tree && sealed && phase@ == "sealing"@
+        && publication is Some && publication->Some_0@ == "interrupted"@
+        && completion is Some && completion->Some_0@ == "not-established"@
+        && retired == 0 && incoming == 0 && roles == 0 { receipt.ensures((),ok) }
+        else { !ok },
+{
+    !tree && sealed && phase == "sealing"
+        && text_is(publication,"interrupted")
+        && text_is(completion,"not-established")
+        && retired == 0 && incoming == 0 && roles == 0 && receipt()
+}
+
+pub(crate) fn release_matches(schema:Option<&str>, id:Option<&str>, path:Option<&str>,
+    physical:Option<&str>, expected:&str, address:&str, identity:&str) -> (ok:bool)
+    ensures ok == (schema is Some && schema->Some_0@ == "chrono-preserved-original-release/v1"@
+        && id is Some && id->Some_0@ == expected@ && path is Some && path->Some_0@ == address@
+        && physical is Some && physical->Some_0@ == identity@),
+{
+    text_is(schema,"chrono-preserved-original-release/v1")
+        && text_is(id,expected) && text_is(path,address)
+        && text_is(physical,identity)
+}
+
+pub(crate) fn require_object<T,F>(record:Option<T>, missing:F) -> (out:Result<T,String>)
+    where F:FnOnce() -> String,
+    requires record is None ==> missing.requires(()),
+    ensures match record {
+        Some(r) => out == Ok::<T,String>(r),
+        None => out is Err && missing.ensures((),out->Err_0),
+    },
+{
+    match record { Some(r) => Ok(r), None => Err(missing()) }
+}
+
+pub(crate) fn current_member(ids:&[String], current:Option<&str>) -> (member:bool)
+    ensures member == (current is Some && includes(ids@,current->Some_0@)),
+{
+    match current { Some(id) => has_id(ids,id), None => false }
+}
+
 pub open spec fn matching_prefix(path: Seq<u8>, items: Seq<String>) -> bool {
     exists|j:int| 0 <= j < items.len()
         && prefix(path, vstd::utf8::encode_utf8(#[trigger] items[j]@))

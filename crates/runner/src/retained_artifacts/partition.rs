@@ -132,6 +132,8 @@ use super::*;
 use crate::ownership::DirectoryLease;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_release as verified;
+#[cfg(not(verus_keep_ghost))]
+use manifest::seal_policy as declarations;
 
 // A sweep observes independently bounded rounds. These counts describe actual
 // observations, not a deduplicated inventory or a new source of deletion rights.
@@ -365,14 +367,18 @@ impl Gate {
     pub(super) fn excludes_path(&self, path: &str) -> bool {
         self.exclusive_paths.contains(path)
     }
+    // verus-boundary 01fc2be7af96b35d805c345af52919a7e4e8a60710d805c3982ee156bf9c813f Borrow the optional report ID for text_is.
     pub(super) fn retiring_report(&self, id: &str) -> bool {
-        self.retiring_report.as_deref() == Some(id)
+        declarations::text_is(self.retiring_report.as_deref(), id)
     }
     pub(super) fn retained_dependencies(&self) -> &BTreeSet<String> {
         &self.retained_dependencies
     }
+    // verus-boundary 429d2dc0ff854f3b69314d1f7b874e6765deb429d5a35121ab0016d77c558a58 Supply retained dependency and maintenance target set lookups to maintain_member.
     pub(super) fn maintains_output(&self, id: &str) -> bool {
-        !self.retained_dependencies.contains(id) || self.maintenance_targets.contains(id)
+        declarations::maintain_member(self.retained_dependencies.contains(id), || {
+            self.maintenance_targets.contains(id)
+        })
     }
     fn measurements(&self, max_output_bytes: u64) -> BTreeMap<String, [u64; 8]> {
         self.objects
@@ -390,11 +396,9 @@ impl Gate {
             })
             .collect()
     }
+    // verus-boundary d4918b154cd69bc018c9b8b8351fe363d35658b5f899039f8554c938da3a72ab Observe each native directory lease through check_rows in acquisition order.
     pub(super) fn stable(&self) -> Result<(), String> {
-        for lease in &self.leases {
-            lease.stable()?;
-        }
-        Ok(())
+        declarations::check_rows(&self.leases, (), |(), lease| lease.stable())
     }
 }
 #[cfg(not(verus_keep_ghost))]
@@ -2596,24 +2600,20 @@ impl Inventory {
         }
         Ok(result)
     }
+    // verus-boundary 8bf8f60d0e801038e88d3caf7b6703ef4b4a13c480cd041589aced6597157df6 Resolve the path checked by output_address under the native objects directory.
     pub(super) fn object_directory(&self, id: &str) -> Result<PathBuf, String> {
-        if !id.starts_with("output-")
-            || id.len() > 128
-            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return Err("invalid retained output address".into());
-        }
+        declarations::output_address(id.as_bytes())?;
         no_symlink_parents(&self.directory, &format!("objects/{id}"))
     }
+    // verus-boundary 53a12afd51f9f602be309042ed831442e65a1fac572d23ecbc22bc36e79067e0 Hash the role admitted by role_address and check its filesystem parents.
     fn role_directory(&self, role: &str) -> Result<PathBuf, String> {
-        if role.is_empty() || role.len() > 256 {
-            return Err("invalid retention role".into());
-        }
+        declarations::role_address(role.len())?;
         no_symlink_parents(
             &self.directory,
             &format!("roles/{}", sha256(role.as_bytes())),
         )
     }
+    // verus-boundary 1f0cb9222931fec6a908b2d28c4dbee674b787ef081672cf057cf53d0acb53a7 Supply native file operations, charging and decoding to opened_record, with_open_record, physical_record, read_declaration and charge_before.
     fn read_metadata<T: for<'a> Deserialize<'a>>(&self, path: &Path) -> Result<Option<T>, String> {
         let mut options = fs::OpenOptions::new();
         options.read(true);
@@ -2623,41 +2623,34 @@ impl Inventory {
             // Refuse links and avoid blocking on a FIFO before fstat can reject it.
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let file = match options.open(path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.to_string()),
-        };
-        let metadata = file.metadata().map_err(|e| e.to_string())?;
-        if !metadata.is_file() {
-            return Err("retention declaration must be a physical regular file".into());
-        }
-        // O_NOFOLLOW already rejects a linked leaf on Unix. Validate the opened
-        // file once; callers have checked/excluded its declaration directory.
-        #[cfg(not(unix))]
-        if fs::symlink_metadata(path)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
-        {
-            return Err("retention declaration must be a physical regular file".into());
-        }
-        if metadata.len() > MAX_STATE {
-            return Err("retention declaration byte bound".into());
-        }
-        // Take's default read_to_end otherwise probes and grows an empty buffer
-        // through several small reads. The observed length is only a capacity
-        // hint: retain the actual-read bound in case the file grows meanwhile.
-        let mut raw = Vec::with_capacity(metadata.len() as usize);
-        file.take(MAX_STATE + 1)
-            .read_to_end(&mut raw)
-            .map_err(|e| e.to_string())?;
-        if raw.len() as u64 > MAX_STATE {
-            return Err("retention declaration byte bound".into());
-        }
-        self.charge_metadata(raw.len() as u64)?;
-        decode(&raw).map(Some)
+        let opened = declarations::opened_record(
+            options
+                .open(path)
+                .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e.to_string())),
+        );
+        declarations::with_open_record(opened, |file| {
+            let metadata = file.metadata().map_err(|e| e.to_string())?;
+            // Unix already excluded linked leaves when opening the file.
+            #[cfg(unix)]
+            let linked = || Ok(false);
+            #[cfg(not(unix))]
+            let linked = || {
+                fs::symlink_metadata(path)
+                    .map(|m| m.file_type().is_symlink())
+                    .map_err(|e| e.to_string())
+            };
+            declarations::physical_record(metadata.is_file(), linked)?;
+            let raw = declarations::read_declaration(metadata.len(), MAX_STATE, |bound| {
+                let mut bytes = Vec::with_capacity(metadata.len() as usize);
+                file.take(bound)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                Ok(bytes)
+            })?;
+            declarations::charge_before(self.charge_metadata(raw.len() as u64), || decode(&raw))
+        })
     }
+    // verus-boundary 0e0db51b5f608bee06f59f90f6341c5ff8688c085136f1f62ff0191c26c35fef Supply serialized bytes, native write and cache insertion to persist_declaration and save_written.
     fn persist_change<T: Serialize>(
         &self,
         path: &Path,
@@ -2665,105 +2658,100 @@ impl Inventory {
         persisted: &mut BTreeMap<PathBuf, Vec<u8>>,
     ) -> Result<(), String> {
         let raw = serde_json::to_vec(value).map_err(|e| e.to_string())?;
-        if persisted.get(path) == Some(&raw) {
-            return Ok(());
-        }
-        if raw.len() as u64 > MAX_STATE {
-            return Err("retention declaration byte bound".into());
-        }
-        self.charge_metadata(raw.len() as u64)?;
-        write(path, &raw)?;
-        persisted.insert(path.into(), raw);
-        Ok(())
+        let written = declarations::persist_declaration(
+            persisted.get(path).map(Vec::as_slice),
+            &raw,
+            MAX_STATE,
+            |size| self.charge_metadata(size),
+            || write(path, &raw),
+        );
+        declarations::save_written(written, || {
+            persisted.insert(path.into(), raw);
+        })
     }
+    // verus-boundary 730fd10d76fddc3cebd6ee2f227622e5765ee74eb6972981df1e6f62ffb39cc5 Serialize the record and supply the charge and file write to persist_declaration.
     fn write_metadata<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), String> {
         let raw = serde_json::to_vec(value).map_err(|e| e.to_string())?;
-        if raw.len() as u64 > MAX_STATE {
-            return Err("retention declaration byte bound".into());
-        }
-        self.charge_metadata(raw.len() as u64)?;
-        write(path, &raw)
+        declarations::persist_declaration(
+            None,
+            &raw,
+            MAX_STATE,
+            |size| self.charge_metadata(size),
+            || write(path, &raw),
+        )?;
+        Ok(())
     }
+    // verus-boundary c7ae7abff62bf9f60eb873b0fe01539bacac758ecbd2883f45cdf6fd64285c91 Supply decoded record fields, filesystem identity and path validation to require_object, object_header, declaration_location and object_fields.
     fn read_object(&self, id: &str, directory: &Path) -> Result<Object, String> {
-        let record: Object = self
-            .read_metadata(&directory.join("record.json"))?
-            .ok_or_else(|| format!("retained output unavailable: {id}"))?;
+        let record: Object = declarations::require_object(
+            self.read_metadata(&directory.join("record.json"))?,
+            || format!("retained output unavailable: {id}"),
+        )?;
         let changed = |field: &str| format!("retained output declaration changed: {field} ({id})");
-        if record.schema != "chrono-retained-output/v2" {
-            return Err(changed("schema"));
-        }
-        if record.id != id {
-            return Err(changed("id"));
-        }
-        if record.directory_identity != identity(directory)? {
-            return Err(changed("directory_identity"));
-        }
-        if record.volume_attachment != self.volume_attachment {
-            return Err(changed("volume_attachment"));
-        }
-        if let Some(output) = &record.output {
-            if output.id != id {
-                return Err(changed("output.id"));
-            }
-            if output.path != record.path {
-                return Err(changed("output.path"));
-            }
-        }
-        if record.incoming.len() > self.policy.max_related_outputs {
-            return Err(changed("incoming exceeds max_related_outputs"));
-        }
-        if record.roles.len() > self.policy.max_related_outputs {
-            return Err(changed("roles exceeds max_related_outputs"));
-        }
-        if record.summaries.len() > self.policy.max_summaries {
-            return Err(changed("summaries exceeds max_summaries"));
-        }
+        declarations::object_header(&record.schema, &record.id, id).map_err(changed)?;
+        declarations::declaration_location(
+            &record.directory_identity,
+            &identity(directory)?,
+            record.volume_attachment.as_deref(),
+            self.volume_attachment.as_deref(),
+        )
+        .map_err(changed)?;
+        declarations::object_fields(
+            record
+                .output
+                .as_ref()
+                .map(|o| (o.id.as_str(), o.path.as_str())),
+            id,
+            &record.path,
+            record.incoming.len(),
+            record.roles.len(),
+            record.summaries.len(),
+            self.policy.max_related_outputs,
+            self.policy.max_summaries,
+        )
+        .map_err(changed)?;
         crate::relative_path(&record.path)?;
         Ok(record)
     }
+    // verus-boundary c6252e92e71abefc731e484dae9f9aead7db990918488648b134b556297dce78 Read the optional native role and pass validation to protect_known.
     fn read_role(&self, role: &str) -> Result<Option<Role>, String> {
         let directory = self.role_directory(role)?;
         let record: Option<Role> = self.read_metadata(&directory.join("record.json"))?;
-        if let Some(record) = &record {
-            self.validate_role(role, &directory, record)?;
-        }
+        declarations::protect_known(record.as_ref(), |r| self.validate_role(role, &directory, r))?;
         Ok(record)
     }
+    // verus-boundary c1c830d8a10c1b56fc1b30271999bd7d31386abc93f292b9aa88c1a48aa4f7c6 Supply directory identity and observation_order to role_fields and declaration_location.
     fn validate_role(&self, role: &str, directory: &Path, r: &Role) -> Result<(), String> {
         let changed = |field: &str| format!("retained consumer declaration changed: {field}");
-        if self.role_directory(role)? != directory {
-            return Err(changed("role_directory"));
-        }
-        if r.schema != "chrono-retained-role/v2" {
-            return Err(changed("schema"));
-        }
-        if r.role != role {
-            return Err(changed("role"));
-        }
-        if r.ids.len() > self.policy.max_related_outputs {
-            return Err(changed("ids exceeds max_related_outputs"));
-        }
-        if r.summaries.len() > self.policy.max_summaries {
-            return Err(changed("summaries exceeds max_summaries"));
-        }
-        if r.observation.as_ref().is_some_and(|o| {
-            !verified::observation_order(
-                o.epoch.len(),
-                o.issued,
-                o.accepted,
-                o.current.is_some(),
-                o.current.as_ref().is_some_and(|id| r.ids.contains(id)),
-            )
-        }) {
-            return Err(changed("observation"));
-        }
-        if identity(directory)? != r.directory_identity {
-            return Err(changed("directory_identity"));
-        }
-        if r.volume_attachment != self.volume_attachment {
-            return Err(changed("volume_attachment"));
-        }
-        Ok(())
+        declarations::role_fields(
+            self.role_directory(role)? == directory,
+            &r.schema,
+            &r.role,
+            role,
+            r.ids.len(),
+            r.summaries.len(),
+            self.policy.max_related_outputs,
+            self.policy.max_summaries,
+            || {
+                declarations::optional_check(r.observation.as_ref(), |o| {
+                    verified::observation_order(
+                        o.epoch.len(),
+                        o.issued,
+                        o.accepted,
+                        o.current.is_some(),
+                        declarations::current_member(&r.ids, o.current.as_deref()),
+                    )
+                })
+            },
+        )
+        .map_err(changed)?;
+        declarations::declaration_location(
+            &r.directory_identity,
+            &identity(directory)?,
+            r.volume_attachment.as_deref(),
+            self.volume_attachment.as_deref(),
+        )
+        .map_err(changed)
     }
     fn path_directory(&self, path: &str) -> Result<PathBuf, String> {
         crate::relative_path(path)?;
@@ -3809,27 +3797,34 @@ impl Inventory {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 945312b18712e11d778e753d2ee066d373f8d0a16a5deabeb925c97c138103f6 Project JSON fields from the original receipt into interrupted_report, first_match and release_matches.
 fn archived_interrupted_report(record: &Object, output: &Output) -> bool {
-    if output.tree
-        || !output.manifest.sealed
-        || output.phase != "sealing"
-        || output.outcome["publication"] != "interrupted"
-        || output.outcome["completion"] != "not-established"
-        || !record.retired_leases.is_empty()
-        || !record.incoming.is_empty()
-        || !record.roles.is_empty()
-    {
-        return false;
-    }
-    // The release receipt was written under the original and survivor checks.
-    // An interrupted command still has no execution outcome.
-    record.summaries.iter().any(|receipt| {
-        let original = &receipt["original"];
-        receipt["schema"] == "chrono-preserved-original-release/v1"
-            && original["id"] == record.id
-            && original["path"] == output.path
-            && original["identity"] == output.identity
-    })
+    declarations::interrupted_report(
+        output.tree,
+        output.manifest.sealed,
+        &output.phase,
+        output.outcome["publication"].as_str(),
+        output.outcome["completion"].as_str(),
+        record.retired_leases.len(),
+        record.incoming.len(),
+        record.roles.len(),
+        || {
+            // Only the exact preserved original authorizes interrupted retirement.
+            declarations::first_match(&record.summaries, |receipt| {
+                let original = &receipt["original"];
+                declarations::release_matches(
+                    receipt["schema"].as_str(),
+                    original["id"].as_str(),
+                    original["path"].as_str(),
+                    original["identity"].as_str(),
+                    &record.id,
+                    &output.path,
+                    &output.identity,
+                )
+            })
+            .is_some()
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
