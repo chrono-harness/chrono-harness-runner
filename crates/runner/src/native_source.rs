@@ -6,6 +6,250 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn lean_completion(last: Option<&str>, marker: Option<&str>) -> (ok: bool)
+    ensures ok == (last is Some && marker is Some && last->Some_0@ == marker->Some_0@),
+{
+    match (last, marker) {
+        (Some(line), Some(expected)) => str::eq(line, expected),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Module { Import, None, Json, Declaration }
+
+pub(crate) fn selected_module(imported: bool, kind: &str, json: bool) -> (out: Module)
+    ensures (out is Import) == imported,
+        (out is None) == (!imported && kind@ != "lean-check"@),
+        (out is Json) == (!imported && kind@ == "lean-check"@ && json),
+        (out is Declaration) == (!imported && kind@ == "lean-check"@ && !json),
+{
+    if imported { Module::Import }
+    else if !str::eq(kind, "lean-check") { Module::None }
+    else if json { Module::Json } else { Module::Declaration }
+}
+
+pub(crate) fn lake_required(kind: &str) -> (required: bool)
+    ensures required == (kind@ == "lake-config"@),
+{
+    str::eq(kind, "lake-config")
+}
+
+pub(crate) fn plugin_binding<E,F>(cwd: bool, executable: bool, digest: bool, check: F)
+    -> (out: Result<bool,E>)
+    where F: FnOnce() -> Result<bool,E>,
+    requires cwd && executable && digest ==> check.requires(()),
+    ensures if cwd && executable && digest { check.ensures((), out) }
+        else { out == Ok::<bool,E>(false) },
+{
+    if !cwd || !executable || !digest { return Ok(false); }
+    check()
+}
+
+pub(crate) fn compilation<T>(lang: Language, build: Option<T>, imported: bool, deps: bool)
+    -> (out: Result<Option<T>, &'static str>)
+    ensures out.is_ok() == (imported == deps && match lang {
+        Language::Python => build is None,
+        Language::Unknown => false,
+        _ => build is Some,
+    }),
+        out is Ok ==> out->Ok_0 == build,
+        out is Err ==> out->Err_0@ == (if imported != deps {
+            "wrong Lean dependency evidence"@
+        } else { "wrong native evidence type"@ }),
+{
+    if imported != deps { return Err("wrong Lean dependency evidence"); }
+    match (lang, build) {
+        (Language::Python, None) => Ok(None),
+        (Language::Lean | Language::Lake | Language::Import, Some(b)) => Ok(Some(b)),
+        _ => Err("wrong native evidence type"),
+    }
+}
+
+pub(crate) fn source_mode(mode: &str) -> (regular: bool)
+    ensures regular == (mode@ == "100644"@ || mode@ == "100755"@),
+{
+    str::eq(mode, "100644") || str::eq(mode, "100755")
+}
+
+pub(crate) fn python_case(kind: &str, class: bool, method: bool, nested: bool) -> (ok: bool)
+    ensures ok == (kind@ == "python-case"@ && class && method && !nested),
+{
+    str::eq(kind, "python-case") && class && method && !nested
+}
+
+pub(crate) fn receipt_size(mode: &str, size: usize, limit: usize) -> (ok: bool)
+    ensures ok == (mode@ == "native-source-v1"@ && size > 0 && size <= limit),
+{
+    str::eq(mode, "native-source-v1") && size != 0 && size <= limit
+}
+
+pub(crate) fn receipt_header(schema: &str, revision: &str, expected: &str, kind: &str,
+    requested: &str, source: &str, path: &str, consumer: &str, test: &str, environment: &str)
+    -> (ok: bool)
+    ensures ok == (schema@ == "chrono-native-source-execution/v1"@ && revision@ == expected@
+        && kind@ == requested@ && source@ == path@ && consumer@ == test@ && environment@ == "sha256"@),
+{
+    str::eq(schema, "chrono-native-source-execution/v1") && str::eq(revision, expected)
+        && str::eq(kind, requested) && str::eq(source, path) && str::eq(consumer, test)
+        && str::eq(environment, "sha256")
+}
+
+pub(crate) fn command_bound(cwd: bool, executable: bool, name: bool, first: bool,
+    rest: bool, digest: bool) -> (ok: bool)
+    ensures ok == (cwd && executable && name && first && rest && digest),
+{
+    if !cwd || !executable || !name { return false; }
+    first && rest && digest
+}
+
+pub(crate) fn streams_bound(input: bool, stdout: bool, stderr: bool, out_text: bool,
+    err_text: bool) -> (ok: bool)
+    ensures ok == (input && stdout && stderr && out_text && err_text),
+{
+    input && stdout && stderr && out_text && err_text
+}
+
+pub(crate) fn execution_bounds(timeout: Option<u64>, expected: u64, bound: Option<usize>,
+    limit: usize, stdout: usize, stderr: usize, signal: bool, failure: bool) -> (ok: bool)
+    ensures ok == (timeout == Some(expected) && bound == Some(limit) && stdout <= limit
+        && stderr <= limit && !signal && !failure),
+{
+    matches!(timeout, Some(t) if t == expected) && matches!(bound, Some(n) if n == limit)
+        && stdout <= limit && stderr <= limit && !signal && !failure
+}
+
+pub(crate) fn lake_installation(absolute: bool, extra: bool, suffix: &str) -> (ok: bool)
+    ensures ok == (absolute && !extra && (suffix@ == "dylib"@ || suffix@ == "so"@)),
+{
+    absolute && !extra && (str::eq(suffix, "dylib") || str::eq(suffix, "so"))
+}
+
+pub(crate) fn import_bound(cwd: bool, executable: bool, digest: bool, lean_path: bool,
+    environment: bool, fingerprint: bool) -> (ok: bool)
+    ensures ok == (cwd && executable && digest && lean_path && environment && fingerprint),
+{
+    cwd && executable && digest && lean_path && environment && fingerprint
+}
+
+pub(crate) fn object_size(regular: bool, bytes: u64) -> (ok: bool)
+    ensures ok == (regular && 1 <= bytes <= 33554432),
+{
+    regular && bytes != 0 && bytes <= 32 * 1024 * 1024
+}
+
+pub(crate) fn compiler_binding(flag: &str, output_flag: &str, absolute: bool,
+    object: bool, source: bool, cwd: bool, executable: bool, digest: bool, bytes: usize)
+    -> (ok: bool)
+    ensures ok == (flag@ == "-R"@ && output_flag@ == "-o"@ && absolute && object
+        && source && cwd && executable && digest && 1 <= bytes <= 33554432),
+{
+    str::eq(flag, "-R") && str::eq(output_flag, "-o") && absolute && object
+        && source && cwd && executable && digest && object_size(true, bytes as u64)
+}
+
+pub(crate) fn object_matches<F>(size: usize, expected: usize, digest: F) -> (ok: bool)
+    where F: FnOnce() -> bool,
+    requires size == expected ==> digest.requires(()),
+    ensures if size != expected { !ok } else { digest.ensures((), ok) },
+{
+    size == expected && digest()
+}
+
+pub(crate) fn visible_dependency(index: usize, stem: bool, artifact: bool) -> (consider: bool)
+    ensures consider == (index > 0 || stem || artifact),
+{
+    !(index == 0 && !stem && !artifact)
+}
+
+pub(crate) open spec fn letter(b: u8) -> bool {
+    65 <= b <= 90 || 97 <= b <= 122
+}
+
+pub(crate) open spec fn valid_part(b: u8, first: bool) -> bool {
+    letter(b) || (!first && (48 <= b <= 57 || b == 95 || b == 46))
+}
+
+/// A dot separates two nonempty identifiers. The first byte of each is a letter.
+pub(crate) fn qualified_bytes(bytes: &[u8]) -> (ok: bool)
+    ensures ok == (bytes.len() > 0 && bytes@[bytes.len() - 1] != 46 &&
+        forall|i: int| 0 <= i < bytes.len() ==>
+            valid_part(#[trigger] bytes@[i], i == 0 || bytes@[i-1] == 46)),
+{
+    let mut i = 0;
+    let mut first = true;
+    while i < bytes.len()
+        invariant i <= bytes.len(),
+            first == (i == 0 || bytes@[i-1] == 46),
+            forall|j: int| 0 <= j < i ==> valid_part(#[trigger] bytes@[j], j == 0 || bytes@[j-1] == 46),
+        decreases bytes.len() - i,
+    {
+        let c = bytes[i];
+        let alpha = (65 <= c && c <= 90) || (97 <= c && c <= 122);
+        if !alpha && (first || (!(48 <= c && c <= 57) && c != 95 && c != 46)) {
+            assert(!valid_part(bytes@[i as int], first));
+            return false;
+        }
+        first = c == 46;
+        i += 1;
+    }
+    !first
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Language { Python, Import, Lake, Lean, Unknown }
+pub(crate) fn language(kind: &str) -> (out: Language)
+    ensures out == (if kind@ == "python-case"@ || kind@ == "python-unittest"@ { Language::Python }
+        else if kind@ == "lean-import"@ { Language::Import }
+        else if kind@ == "lake-config"@ { Language::Lake }
+        else if kind@ == "lean-check"@ { Language::Lean } else { Language::Unknown }),
+{
+    if str::eq(kind, "python-case") || str::eq(kind, "python-unittest") { Language::Python }
+    else if str::eq(kind, "lean-import") { Language::Import }
+    else if str::eq(kind, "lake-config") { Language::Lake }
+    else if str::eq(kind, "lean-check") { Language::Lean } else { Language::Unknown }
+}
+
+pub(crate) fn plain_args(kind: &str) -> (ok: bool)
+    ensures ok == (kind@ != "lean-import"@ && kind@ != "lake-config"@ && kind@ != "python-case"@),
+{
+    !str::eq(kind, "lean-import") && !str::eq(kind, "lake-config") && !str::eq(kind, "python-case")
+}
+
+pub(crate) fn named_module(source_ok: bool, valid: bool, distinct: bool, suffix: bool)
+    -> (ok: bool)
+    ensures ok == (source_ok && valid && distinct && suffix),
+{
+    valid && distinct && suffix && source_ok
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Command { Python, Lean, Fixture, Reject }
+
+pub(crate) fn command_kind(lang: Language, python: bool, lean: bool, distinct: bool,
+    fixture: bool) -> (out: Command)
+    ensures match lang {
+        Language::Python => out == (if python { Command::Python } else { Command::Reject }),
+        Language::Unknown => out == Command::Reject,
+        _ => out == (if lean && distinct { Command::Lean }
+            else if lang == Language::Lean && fixture { Command::Fixture } else { Command::Reject }),
+    },
+{
+    match lang {
+        Language::Python => if python { Command::Python } else { Command::Reject },
+        Language::Unknown => Command::Reject,
+        _ => if lean && distinct { Command::Lean }
+            else if matches!(lang, Language::Lean) && fixture { Command::Fixture } else { Command::Reject },
+    }
+}
+
+pub(crate) fn python_report(tests: usize, calls: usize, expected: bool, same: bool) -> (ok: bool)
+    ensures ok == (tests > 0 && calls > 0 && same && (!expected || tests == 1)),
+{
+    if expected && tests != 1 { return false; }
+    tests != 0 && calls != 0 && same
+}
+
 pub fn complete_execution(exit: i32, failure: bool, joined: bool, stdout: bool, stderr: bool)
     -> (complete: bool)
     ensures complete == (exit == 0 && !failure && joined && stdout && stderr),
@@ -18,7 +262,10 @@ pub fn complete_execution(exit: i32, failure: bool, joined: bool, stdout: bool, 
 pub(crate) use runtime::*;
 #[cfg(not(verus_keep_ghost))]
 mod runtime {
-    use super::complete_execution;
+    use super::{
+        Command, command_kind, complete_execution, language, named_module, plain_args,
+        python_report, qualified_bytes,
+    };
     use crate::{CommandSpec, ProcessResult, facts, run_process, sha256};
     use serde::{Deserialize, Serialize};
     use std::fs;
@@ -61,6 +308,7 @@ if not result.wasSuccessful() or not exercised or result.testsRun <= len(result.
     const PYTHON_RESULT: &str =
         "print(json.dumps({\"tests\": result.testsRun, \"calls\": sorted(exercised)}))\n";
 
+    // verus-boundary a1ad3e1ae9dc122cb0a369fc7fc18d32e67597aa872594aca853d656a60e3848 Assemble the embedded unittest driver strings for the selected invocation.
     fn python_test(case: Option<&str>) -> String {
         if case.is_some() {
             let input =
@@ -158,25 +406,26 @@ if suite.countTestCases() != 1:
     }
 
     impl<'a> Invocation<'a> {
+        // verus-boundary bc82a5c46404aa3d8be2147c4b1f5cf10d5fda952dbabac761bc7042c3e0b26c Borrow argv slices and supply Path and split results to plain_args, python_case and named_module.
         pub(crate) fn parse(args: &'a [String]) -> Result<Self, String> {
             match args {
-                [kind, source, consumer]
-                    if kind != "lean-import" && kind != "lake-config" && kind != "python-case" =>
-                {
-                    Ok(Self {
-                        kind,
-                        source,
-                        consumer,
-                        module: None,
-                        consumer_module: None,
-                        case: None,
-                    })
-                }
+                [kind, source, consumer] if plain_args(kind) => Ok(Self {
+                    kind,
+                    source,
+                    consumer,
+                    module: None,
+                    consumer_module: None,
+                    case: None,
+                }),
                 [kind, source, consumer, case]
-                    if kind == "python-case"
-                        && case.split_once('.').is_some_and(|(class, method)| {
-                            qualified(class) && qualified(method) && !method.contains('.')
-                        }) =>
+                    if case.split_once('.').is_some_and(|(class, method)| {
+                        super::python_case(
+                            kind,
+                            qualified(class),
+                            qualified(method),
+                            method.contains('.'),
+                        )
+                    }) =>
                 {
                     Ok(Self {
                         kind,
@@ -189,10 +438,12 @@ if suite.countTestCases() != 1:
                 }
                 [kind, source, consumer, name]
                     if kind == "lake-config"
-                        && Path::new(source).ends_with("lakefile.lean")
-                        && qualified(name)
-                        && name != "lakefile"
-                        && Path::new(consumer).ends_with(module_source(name)) =>
+                        && named_module(
+                            Path::new(source).ends_with("lakefile.lean"),
+                            qualified(name),
+                            name != "lakefile",
+                            Path::new(consumer).ends_with(module_source(name)),
+                        ) =>
                 {
                     Ok(Self {
                         kind,
@@ -205,10 +456,12 @@ if suite.countTestCases() != 1:
                 }
                 [kind, source, consumer, module, name]
                     if kind == "lean-import"
-                        && qualified(module)
-                        && qualified(name)
-                        && module != name
-                        && Path::new(consumer).ends_with(module_source(name)) =>
+                        && named_module(
+                            qualified(module),
+                            qualified(name),
+                            module != name,
+                            Path::new(consumer).ends_with(module_source(name)),
+                        ) =>
                 {
                     Ok(Self {
                         kind,
@@ -224,10 +477,12 @@ if suite.countTestCases() != 1:
         }
     }
 
+    // verus-boundary 0bff25df4878e2892de3f6f66703540c5a62655823fc96f2b6959d9a39af8e43 Convert a dotted module name to a native Lean path.
     fn module_source(name: &str) -> PathBuf {
         PathBuf::from(name.replace('.', "/")).with_extension("lean")
     }
 
+    // verus-boundary 9b895b32595aca226a05c25e2ac2abe9e2a12351de9ea9e6f4e20ea78c5a85ca Format command_kind arguments with native paths and the embedded interpreter driver.
     fn command(root: &Path, invocation: &Invocation<'_>) -> Result<CommandSpec, String> {
         let Invocation {
             kind,
@@ -237,23 +492,17 @@ if suite.countTestCases() != 1:
             ..
         } = *invocation;
         let python = python_test(invocation.case);
-        let (program, args) = match kind {
-            "python-unittest" | "python-case"
-                if source.ends_with(".py") && consumer.ends_with(".py") =>
-            {
-                ("python3", vec!["-I", "-B", "-c", &python, source, consumer])
-            }
-            "lean-check" | "lean-import" | "lake-config"
-                if source.ends_with(".lean")
-                    && consumer.ends_with(".lean")
-                    && source != consumer =>
-            {
-                ("lean", vec!["-DwarningAsError=true", "--stdin"])
-            }
-            "lean-check" if source.ends_with(".lean") && consumer.ends_with(".json") => {
-                ("lean", vec!["--stdin"])
-            }
-            _ => return Err("unsupported native source/check pair".into()),
+        let (program, args) = match command_kind(
+            language(kind),
+            source.ends_with(".py") && consumer.ends_with(".py"),
+            source.ends_with(".lean") && consumer.ends_with(".lean"),
+            source != consumer,
+            source.ends_with(".lean") && consumer.ends_with(".json"),
+        ) {
+            Command::Python => ("python3", vec!["-I", "-B", "-c", &python, source, consumer]),
+            Command::Lean => ("lean", vec!["-DwarningAsError=true", "--stdin"]),
+            Command::Fixture => ("lean", vec!["--stdin"]),
+            Command::Reject => return Err("unsupported native source/check pair".into()),
         };
         let mut args: Vec<_> = args.into_iter().map(str::to_owned).collect();
         if let Some(case) = invocation.case {
@@ -293,15 +542,13 @@ if suite.countTestCases() != 1:
         declaration: Option<&'a str>,
     }
 
+    // verus-boundary 2bce76bea8c0c75f8a00f35652ca83c4dbe38b26708fdf10692808dcee4a8785 Borrow the UTF-8 bytes for qualified_bytes.
     fn qualified(name: &str) -> bool {
-        name.split('.').all(|part| {
-            let mut bytes = part.bytes();
-            bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
-                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        })
+        qualified_bytes(name.as_bytes())
     }
 
     impl<'a> LeanModule<'a> {
+        // verus-boundary 383dc404dcc72e90160654661485cc40ded42a9382becf53a1335964cd8141d4 Read fixture lines and path suffixes for selected_module and qualified_bytes.
         fn selected(
             kind: &str,
             source: &str,
@@ -309,24 +556,26 @@ if suite.countTestCases() != 1:
             test: &'a [u8],
             imported: Option<&'a str>,
         ) -> Result<Option<Self>, String> {
-            if let Some(name) = imported {
-                let module = Self {
-                    name,
-                    declaration: None,
-                };
-                if !Path::new(source).ends_with(module.relative_source()) {
-                    return Err("Lean import name disagrees with its registered source".into());
+            match super::selected_module(imported.is_some(), kind, consumer.ends_with(".json")) {
+                super::Module::Import => {
+                    let name = imported.ok_or("missing registered Lean module")?;
+                    let module = Self {
+                        name,
+                        declaration: None,
+                    };
+                    if !Path::new(source).ends_with(module.relative_source()) {
+                        return Err("Lean import name disagrees with its registered source".into());
+                    }
+                    return Ok(Some(module));
                 }
-                return Ok(Some(module));
-            }
-            if kind != "lean-check" {
-                return Ok(None);
-            }
-            if consumer.ends_with(".json") {
-                return Ok(Some(Self {
-                    name: "ChronoNativeInput",
-                    declaration: None,
-                }));
+                super::Module::None => return Ok(None),
+                super::Module::Json => {
+                    return Ok(Some(Self {
+                        name: "ChronoNativeInput",
+                        declaration: None,
+                    }));
+                }
+                super::Module::Declaration => {}
             }
             let fixture = std::str::from_utf8(test).map_err(|e| e.to_string())?;
             let mut lines = fixture
@@ -353,16 +602,19 @@ if suite.countTestCases() != 1:
             Ok(Some(module))
         }
 
+        // verus-boundary bf390f1005b1746fdb8284eb57fd3ab4bfda6fea4b933186d89cd323e8bf39a2 Borrow the selected module name for module_source.
         fn relative_source(&self) -> PathBuf {
             module_source(self.name)
         }
     }
 
+    // verus-boundary ab2c2c1c5260c36157851ca11bc01a81195b94356e2e92aebbd208472316c5e1 Format a byte slice into Lean fixture syntax.
     fn lean_bytes(bytes: &[u8]) -> String {
         let items = bytes.iter().map(u8::to_string).collect::<Vec<_>>();
         format!("(ByteArray.mk #[{}])", items.join(", "))
     }
 
+    // verus-boundary 9aad1f96753a9bbf43527c0077955b64c201ae36d592833b34b0ad28aae1f006 Decode the fixture and render Lean code using valid_digest_text and qualified_bytes.
     fn lean_input(fixture: &[u8], object_sha: &str) -> Result<Vec<u8>, String> {
         if !crate::verified_identifiers::valid_digest_text(object_sha) {
             return Err("invalid compiled Lean object digest".into());
@@ -393,6 +645,7 @@ run_cmd do
         .into_bytes())
     }
 
+    // verus-boundary 7b9117afc069ea55ff273ca67fa789db08631b2a3deb41ff8403962d9a5a9898 Serialize source bytes or render a Lean script according to language and the compiler receipt.
     fn interpreter_input(
         kind: &str,
         source: &[u8],
@@ -400,11 +653,11 @@ run_cmd do
         compilation: Option<&LeanCompilation>,
         module: Option<&LeanModule<'_>>,
     ) -> Result<Vec<u8>, String> {
-        match kind {
-            "python-unittest" | "python-case" => {
+        match language(kind) {
+            super::Language::Python => {
                 serde_json::to_vec(&(source, consumer)).map_err(|e| e.to_string())
             }
-            "lean-import" | "lake-config" => {
+            super::Language::Import | super::Language::Lake => {
                 let build = compilation.ok_or("missing compiled Lean module")?;
                 if !crate::verified_identifiers::valid_digest_text(&build.olean_sha256) {
                     return Err("invalid compiled Lean object digest".into());
@@ -420,7 +673,7 @@ run_cmd do
                 );
                 Ok(input)
             }
-            "lean-check" => {
+            super::Language::Lean => {
                 let build = compilation.ok_or("missing compiled Lean module")?;
                 let module = module.ok_or("missing registered Lean module")?;
                 let Some(declaration) = module.declaration else {
@@ -455,6 +708,7 @@ run_cmd do
         }
     }
 
+    // verus-boundary 760f040fc28f98cf8db8254b0242c950e37857d9edc8f89b9009dd41888871d9 Project ProcessResult fields into complete_execution and render native failures.
     fn complete(p: &ProcessResult) -> Result<(), String> {
         if !complete_execution(
             p.exit_code,
@@ -472,29 +726,33 @@ run_cmd do
         Ok(())
     }
 
+    // verus-boundary 6ac2109d9d8d044c4b2d88d77ad99039422061f86599ee9c0fa83efba36177e3 Decode process output and apply complete_execution, lean_completion and python_report.
     fn successful(
         request: &Invocation<'_>,
         p: &ProcessResult,
         compilation: Option<&LeanCompilation>,
     ) -> Result<(), String> {
         complete(p)?;
-        match request.kind {
-            "lean-check" | "lean-import" | "lake-config"
-                if compilation.is_some_and(|build| {
-                    p.stdout.lines().last()
-                        == Some(format!("chrono:lean-check:{}", build.olean_sha256).as_str())
-                }) =>
+        match language(request.kind) {
+            super::Language::Lean | super::Language::Import | super::Language::Lake
+                if super::lean_completion(
+                    p.stdout.lines().last(),
+                    compilation
+                        .map(|build| format!("chrono:lean-check:{}", build.olean_sha256))
+                        .as_deref(),
+                ) =>
             {
                 Ok(())
             }
-            "python-unittest" | "python-case" => {
+            super::Language::Python => {
                 let last = p.stdout.lines().last().unwrap_or("");
                 let report: PythonResult = serde_json::from_str(last).map_err(|e| e.to_string())?;
-                if report.tests > 0
-                    && !report.calls.is_empty()
-                    && report.case.as_deref() == request.case
-                    && (request.case.is_none() || report.tests == 1)
-                {
+                if python_report(
+                    report.tests,
+                    report.calls.len(),
+                    request.case.is_some(),
+                    report.case.as_deref() == request.case,
+                ) {
                     Ok(())
                 } else {
                     Err("native Python test did not exercise the declared source".into())
@@ -506,6 +764,7 @@ run_cmd do
 
     // Lean chooses the first search root owning a package, even for a sibling
     // absent there. Reuse the active Lake package along the chosen module path.
+    // verus-boundary 20e5e6063d2c49e72bcdf1f49218162e0b6ca85e2132ff56a4dd85bf76a5b6a9 Read the Lake package directories and symlink entries admitted by visible_dependency and reuse_lean_dependency.
     fn link_lean_dependencies(
         root: &Path,
         private: &Path,
@@ -534,7 +793,7 @@ run_cmd do
                 let is_stem = name == *part;
                 let same_artifact = name.as_encoded_bytes().starts_with(prefix.as_bytes());
                 // Other top-level packages already retain their original search order.
-                if index == 0 && !is_stem && !same_artifact {
+                if !super::visible_dependency(index, is_stem, same_artifact) {
                     continue;
                 }
                 let dest = overlay.join(&name);
@@ -551,6 +810,7 @@ run_cmd do
         Ok(())
     }
 
+    // verus-boundary 001b5971b5ba1cdbbbf0f045c55cb90cbdbf4b13f24b559b3a48f8de9bbbfa2c Write the module, run the compiler and compress the object admitted by complete_execution and object_size.
     fn compile_lean(
         root: &Path,
         directory: &Path,
@@ -586,7 +846,7 @@ run_cmd do
         let process = run_process(root, &compiler, &[])?;
         complete(&process)?;
         let metadata = fs::symlink_metadata(&object).map_err(|e| e.to_string())?;
-        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 32 * 1024 * 1024 {
+        if !super::object_size(metadata.is_file(), metadata.len()) {
             return Err("Lean produced no regular compiled module".into());
         }
         let bytes = fs::read(&object).map_err(|e| e.to_string())?;
@@ -615,42 +875,50 @@ run_cmd do
         })
     }
 
+    // verus-boundary 57b01c0bee470f8e87e76e95f4a6326c6f6c05f2aefefeee43b136f44f3ccffa Read ProcessResult paths and streams for command_bound, streams_bound and execution_bounds.
     fn original_process(p: &ProcessResult, spec: &CommandSpec, input: &[u8]) -> Result<(), String> {
         complete(p)?;
         let exe = p.executable.as_path();
-        if !p.cwd.is_absolute()
-            || !exe.is_absolute()
-            || exe.file_name().and_then(|s| s.to_str()) != Some(spec.program.as_str())
-            || p.argv.first().map(String::as_str) != exe.to_str()
-            || p.argv.get(1..) != Some(spec.args.as_slice())
-            || !crate::verified_identifiers::valid_digest_text(&p.sha256)
-            || p.stdin_sha256 != sha256(input)
-            || p.stdout_sha256 != sha256(&p.stdout_bytes)
-            || p.stderr_sha256 != sha256(&p.stderr_bytes)
-            || p.stdout != String::from_utf8_lossy(&p.stdout_bytes)
-            || p.stderr != String::from_utf8_lossy(&p.stderr_bytes)
-            || p.timeout_seconds != Some(spec.timeout_seconds)
-            || p.output_limit_bytes != Some(spec.output_limit_bytes)
-            || p.stdout_bytes.len() > spec.output_limit_bytes
-            || p.stderr_bytes.len() > spec.output_limit_bytes
-            || p.exit_signal.is_some()
-            || p.failure_record.is_some()
-        {
+        if !super::command_bound(
+            p.cwd.is_absolute(),
+            exe.is_absolute(),
+            exe.file_name().and_then(|s| s.to_str()) == Some(spec.program.as_str()),
+            p.argv.first().map(String::as_str) == exe.to_str(),
+            p.argv.get(1..) == Some(spec.args.as_slice()),
+            crate::verified_identifiers::valid_digest_text(&p.sha256),
+        ) || !super::streams_bound(
+            p.stdin_sha256 == sha256(input),
+            p.stdout_sha256 == sha256(&p.stdout_bytes),
+            p.stderr_sha256 == sha256(&p.stderr_bytes),
+            p.stdout == String::from_utf8_lossy(&p.stdout_bytes),
+            p.stderr == String::from_utf8_lossy(&p.stderr_bytes),
+        ) || !super::execution_bounds(
+            p.timeout_seconds,
+            spec.timeout_seconds,
+            p.output_limit_bytes,
+            spec.output_limit_bytes,
+            p.stdout_bytes.len(),
+            p.stderr_bytes.len(),
+            p.exit_signal.is_some(),
+            p.failure_record.is_some(),
+        ) {
             return Err("native interpreter process disagrees with its registered command or original streams".into());
         }
         Ok(())
     }
 
+    // verus-boundary 5d9c22a3168a0a7bcc36fd234e60708e40467ed246224193e7e9c106f367fd19 Clone the native command environment for the compiler prefix query.
     fn prefix_command(spec: &CommandSpec) -> CommandSpec {
         let mut prefix = spec.clone();
         prefix.args = vec!["--print-prefix".into()];
         prefix
     }
 
+    // verus-boundary b81bed3fb3053a28731954d507fda186663f1120028feb0511aa3fc0c7cc0a2c Format the plugin path from the prefix checked by lake_installation.
     fn lake_plugin(prefix: &ProcessResult, extension: &str) -> Result<String, String> {
         let mut lines = prefix.stdout.lines();
         let path = Path::new(lines.next().unwrap_or(""));
-        if !path.is_absolute() || lines.next().is_some() || !matches!(extension, "dylib" | "so") {
+        if !super::lake_installation(path.is_absolute(), lines.next().is_some(), extension) {
             return Err("unsupported Lake compiler prefix or library".into());
         }
         let library = path
@@ -659,12 +927,14 @@ run_cmd do
         Ok(format!("--plugin={}", library.display()))
     }
 
+    // verus-boundary 1aa9a05f2eb6ebc3b12445224f706833e9e420fdf4faecf5bfc3acfb74851b63 Build the native dependency query from the interpreter command.
     fn import_command(spec: &CommandSpec) -> CommandSpec {
         let mut deps = spec.clone();
         deps.args.insert(0, "--deps".into());
         deps
     }
 
+    // verus-boundary 2cf4f469432ce6786c9c55c91cbe65ccd4f76dd96145b9f6347bd824620b992f Decode the native path list for import_bound and direct_lean_import.
     fn check_import(
         dependencies: &ProcessResult,
         consumer: &ProcessResult,
@@ -674,19 +944,21 @@ run_cmd do
     ) -> Result<(), String> {
         original_process(dependencies, &import_command(spec), code)?;
         let paths = dependencies.stdout.lines().map(str::to_owned).collect();
-        if dependencies.cwd != consumer.cwd
-            || dependencies.executable != consumer.executable
-            || dependencies.sha256 != consumer.sha256
-            || !dependencies.environment.contains_key("LEAN_PATH")
-            || dependencies.environment != consumer.environment
-            || dependencies.environment_digest != consumer.environment_digest
-            || !crate::verified_verifier::sources::direct_lean_import(&paths, object)
+        if !super::import_bound(
+            dependencies.cwd == consumer.cwd,
+            dependencies.executable == consumer.executable,
+            dependencies.sha256 == consumer.sha256,
+            dependencies.environment.contains_key("LEAN_PATH"),
+            dependencies.environment == consumer.environment,
+            dependencies.environment_digest == consumer.environment_digest,
+        ) || !crate::verified_verifier::sources::direct_lean_import(&paths, object)
         {
             return Err("consumer does not directly import the candidate Lean object".into());
         }
         Ok(())
     }
 
+    // verus-boundary f5d5ec0d9061a5b1affaf86736072e5305a2fb6708b37eb0d721f099cd7e7470 Deserialize the process and compressed object, supplying original bytes to receipt_header, compilation, compiler_binding and object_matches.
     pub(crate) fn bind(
         rev: &str,
         args: &[String],
@@ -704,18 +976,23 @@ run_cmd do
             module: imported,
             ..
         } = request;
-        if mode != "native-source-v1" || raw.is_empty() || raw.len() > limit {
+        if !super::receipt_size(mode, raw.len(), limit) {
             return Err("missing or oversized native execution receipt".into());
         }
         let r: Receipt = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
-        if r.schema != "chrono-native-source-execution/v1"
-            || r.revision != rev
-            || r.kind != kind
-            || r.source != source
-            || r.consumer != consumer
-            || r.source_sha256 != sha256(code)
+        if !super::receipt_header(
+            &r.schema,
+            &r.revision,
+            rev,
+            &r.kind,
+            kind,
+            &r.source,
+            source,
+            &r.consumer,
+            consumer,
+            &r.environment_representation,
+        ) || r.source_sha256 != sha256(code)
             || r.consumer_sha256 != sha256(test)
-            || r.environment_representation != "sha256"
         {
             return Err(
                 "native receipt does not bind the selected candidate source and consumer".into(),
@@ -726,18 +1003,19 @@ run_cmd do
             .compilation
             .as_ref()
             .and_then(|build| build.lake_prefix.as_ref());
-        if (kind == "lake-config") != prefix.is_some() {
+        if super::lake_required(kind) != prefix.is_some() {
             return Err("wrong Lake compiler evidence".into());
         }
         if let Some(prefix) = prefix {
             original_process(prefix, &prefix_command(&spec), &[])?;
             let flag = r.process.argv.last().ok_or("missing Lake plugin")?;
             let extension = flag.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
-            if prefix.cwd != r.process.cwd
-                || prefix.executable != r.process.executable
-                || prefix.sha256 != r.process.sha256
-                || *flag != lake_plugin(prefix, extension)?
-            {
+            if !super::plugin_binding(
+                prefix.cwd == r.process.cwd,
+                prefix.executable == r.process.executable,
+                prefix.sha256 == r.process.sha256,
+                || lake_plugin(prefix, extension).map(|expected| *flag == expected),
+            )? {
                 return Err("Lake plugin disagrees with the selected compiler installation".into());
             }
             spec.args.push(flag.clone());
@@ -749,12 +1027,14 @@ run_cmd do
             &interpreter_input(kind, code, test, r.compilation.as_ref(), module.as_ref())?,
         )?;
         successful(&request, &r.process, r.compilation.as_ref())?;
-        if imported.is_some() != r.direct_imports.is_some() {
-            return Err("wrong Lean dependency evidence".into());
-        }
-        match (kind, r.compilation) {
-            ("python-unittest" | "python-case", None) => Ok(()),
-            ("lean-check" | "lean-import" | "lake-config", Some(build)) => {
+        match super::compilation(
+            language(kind),
+            r.compilation,
+            imported.is_some(),
+            r.direct_imports.is_some(),
+        )? {
+            None => Ok(()),
+            Some(build) => {
                 let p = &build.process;
                 let args = if build.lake_prefix.is_some() {
                     let (plugin, args) = p.argv.split_last().ok_or("missing Lake compilation")?;
@@ -774,17 +1054,17 @@ run_cmd do
                         .ok_or("missing registered Lean module")?
                         .relative_source(),
                 );
-                if flag != "-R"
-                    || out_flag != "-o"
-                    || !d.is_absolute()
-                    || Path::new(olean) != unit_path.with_extension("olean")
-                    || Path::new(unit) != unit_path
-                    || p.cwd != r.process.cwd
-                    || p.executable != r.process.executable
-                    || p.sha256 != r.process.sha256
-                    || build.olean_bytes == 0
-                    || build.olean_bytes > 32 * 1024 * 1024
-                {
+                if !super::compiler_binding(
+                    flag,
+                    out_flag,
+                    d.is_absolute(),
+                    Path::new(olean) == unit_path.with_extension("olean"),
+                    Path::new(unit) == unit_path,
+                    p.cwd == r.process.cwd,
+                    p.executable == r.process.executable,
+                    p.sha256 == r.process.sha256,
+                    build.olean_bytes,
+                ) {
                     return Err("native receipt disagrees with the independent Lean import".into());
                 }
                 if let Some(imports) = &r.direct_imports {
@@ -798,15 +1078,17 @@ run_cmd do
                     build.olean_bytes,
                 )
                 .map_err(|_| "invalid compiled Lean object")?;
-                if bytes.len() != build.olean_bytes || sha256(&bytes) != build.olean_sha256 {
+                if !super::object_matches(bytes.len(), build.olean_bytes, || {
+                    sha256(&bytes) == build.olean_sha256
+                }) {
                     return Err("substituted compiled Lean object".into());
                 }
                 Ok(())
             }
-            _ => Err("wrong native evidence type".into()),
         }
     }
 
+    // verus-boundary 44e4ca3d1bd54c59fef245872b5c60d307f07e95118a8b5536587645d1430130 Load fixed Git blobs and drive native commands and object reads with source_mode, selected_module and successful.
     pub(crate) fn execute(root: &Path, request: Invocation<'_>) -> Result<Receipt, String> {
         let Invocation {
             kind,
@@ -834,7 +1116,7 @@ run_cmd do
             let entry = tree
                 .get(path.as_str())
                 .ok_or_else(|| format!("untracked native source: {path}"))?;
-            if !matches!(entry.mode.as_str(), "100644" | "100755") {
+            if !super::source_mode(&entry.mode) {
                 return Err(format!("expected a regular native source: {path}"));
             }
         }
@@ -849,7 +1131,7 @@ run_cmd do
             .map(|_| tempfile::tempdir())
             .transpose()
             .map_err(|e| e.to_string())?;
-        let lake_prefix = if kind == "lake-config" {
+        let lake_prefix = if super::lake_required(kind) {
             let prefix = run_process(root, &prefix_command(&spec), &[])?;
             complete(&prefix)?;
             Some(prefix)

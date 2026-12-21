@@ -16,11 +16,13 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 pub const PROTOCOL: &str = "chrono-judge/v1";
 #[cfg(not(verus_keep_ghost))]
 /// 运行共用判官协议入口，具体求值由调用方负责。
+// verus-boundary f11d16be315fc301c56e00318b665e455e9fdbdb20b9a4ff10bd0887eb427b02 Enter the logged native command runner.
 pub fn judge_main(name: &str, version: &str, judge: impl FnOnce(&Request) -> Response) -> u8 {
     crate::logged_text_main(name, |args| judge_entry(name, version, args, judge))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9205a30c56abcde2d5c2239755e60dd83a6f55db8d1e586c823d81eddd8eda5a Decode the v2 JSON registry with the registry_field allowlist.
 pub(crate) fn judge_bindings(path: &str, registry: &Value) -> Result<Vec<Binding>, String> {
     if registry["schema_version"] != 2 {
         return Err(format!(
@@ -28,10 +30,7 @@ pub(crate) fn judge_bindings(path: &str, registry: &Value) -> Result<Vec<Binding
         ));
     }
     for field in registry.as_object().ok_or("judge registry object")?.keys() {
-        if !matches!(
-            field.as_str(),
-            "schema_version" | "status" | "migration_validator" | "judges"
-        ) {
+        if !registry_field(field) {
             return Err(format!("{path}.{field}: unknown judge registry field"));
         }
     }
@@ -45,6 +44,7 @@ pub(crate) fn judge_bindings(path: &str, registry: &Value) -> Result<Vec<Binding
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6a178af20a9e85297cb45067824548dba6f4c5d91bc94cef795c639107a825d9 Connect real stdin, diagnostics and output to run_judge_entry and finish_judge_entry.
 pub(crate) fn judge_entry(
     name: &str,
     version: &str,
@@ -116,11 +116,13 @@ struct Decision {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0f033449ae2395d9bff3d03fdbb34ad733acf16edf4541cc3dfc73c922fb901b Load the selected configuration and borrow its protocol object.
 fn protocol_limits(req: &Request) -> Result<Value, String> {
     let config = crate::load_selected_config(&req.candidate.root, &req.config_path)?;
     Ok(config["protocol"].clone())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary edae6fe7d972558e121c60318111850831d5998a04abf99df024be2abe955c3f Decode environment and limits, run the external command and map streams via command_output.
 fn run_data(
     req: &Request,
     limits: &Value,
@@ -145,18 +147,21 @@ fn run_data(
         output_limit_bytes,
     };
     let process = crate::run_process(&req.candidate.root, &command, input)?;
-    if process.exit_code != 0 {
-        let error = std::str::from_utf8(&process.stderr_bytes).map_err(|e| e.to_string())?;
-        return Err(if error.is_empty() {
+    command_output(process.exit_code, process.stdout_bytes, || {
+        let error = match std::str::from_utf8(&process.stderr_bytes) {
+            Ok(error) => error,
+            Err(e) => return e.to_string(),
+        };
+        if error.is_empty() {
             format!("{program} {operation} exited with {}", process.exit_code)
         } else {
             error.strip_suffix('\n').unwrap_or(error).into()
-        });
-    }
-    Ok(process.stdout_bytes)
+        }
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e99f6e38da9504565b0f1c6f0388043817ae71b52ad2802583f5862c26f5b16c Serialize the admitted request and selected limits to external stdin.
 fn sealed_data(req: &Request, command: [&str; 2]) -> Result<Vec<u8>, String> {
     req.validate()?;
     let limits = protocol_limits(req)?;
@@ -166,6 +171,7 @@ fn sealed_data(req: &Request, command: [&str; 2]) -> Result<Vec<u8>, String> {
 
 #[cfg(not(verus_keep_ghost))]
 /// The installed evaluator owns its findings. The caller chooses the admission error code.
+// verus-boundary 86f1b5c514f34ad01130eea5a1d10bd1ea3bed9b0366a6ab17e148ef4b6a7c6d Decode the decision returned by evaluate and render evaluator_error diagnostics.
 pub(crate) fn single_judge(
     req: &Request,
     command: [&str; 2],
@@ -173,27 +179,28 @@ pub(crate) fn single_judge(
     mode: &str,
 ) -> Response {
     let mut response = req.response(Status::Pass);
-    let inherited = mode == "inherited";
-    let data = if mode == "admission-result" {
-        let admission = req.validate();
-        crate::installed_query::inherited(
-            &req.candidate.root,
-            command[0],
-            command[1],
-            &serde_json::json!({"request":req,"admission":admission}),
-        )
-    } else if inherited {
-        req.validate().and_then(|()| {
+    let route = delivery(mode);
+    let data = evaluate(
+        route,
+        || req.validate(),
+        |admission| {
+            crate::installed_query::inherited(
+                &req.candidate.root,
+                command[0],
+                command[1],
+                &serde_json::json!({"request":req,"admission":admission}),
+            )
+        },
+        || {
             crate::installed_query::inherited(
                 &req.candidate.root,
                 command[0],
                 command[1],
                 &serde_json::json!({"request":req}),
             )
-        })
-    } else {
-        sealed_data(req, command)
-    };
+        },
+        || sealed_data(req, command),
+    );
     match data.and_then(|bytes| decode::<Decision>(&bytes)) {
         Ok(decision) => {
             response.status = decision.status;
@@ -202,15 +209,11 @@ pub(crate) fn single_judge(
             response.outputs = decision.outputs;
         }
         Err(message) => {
+            let (inherited, code) = evaluator_error(route, message.split(':').next(), error_code);
             response.status = if inherited {
                 Status::Fail
             } else {
                 Status::Error
-            };
-            let code = if inherited {
-                message.split(':').next().unwrap_or(error_code)
-            } else {
-                error_code
             };
             response.findings.push(Finding {
                 code: code.into(),
@@ -226,6 +229,7 @@ pub(crate) fn single_judge(
 
 #[cfg(not(verus_keep_ghost))]
 /// An installed input producer can use the same admission and bounds outside the native judge entry.
+// verus-boundary 7dc9085cf229fb896b86adb6c59f36ef2f0affa457d8a00328b1e9e9b47cbefb Read bounded_input, decode prepared_input and publish canonical bytes to the writer.
 pub(crate) fn prepare_command(
     command: [&str; 2],
     input: impl std::io::Read,
@@ -237,16 +241,13 @@ pub(crate) fn prepare_command(
         .take(64 * 1024 * 1024 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() > 64 * 1024 * 1024 {
+    if !bounded_input(bytes.len()) {
         return Err("E_PROTOCOL: request read/bound".into());
     }
     let req: Request = decode(&bytes)?;
     let result = sealed_data(&req, command).and_then(|bytes| {
         let prepared: Prepared = decode(&bytes)?;
-        if prepared.request_id != req.request_id {
-            return Err("E_PROTOCOL: prepared input identity".into());
-        }
-        Ok(bytes)
+        prepared_input(&prepared.request_id, &req.request_id, bytes)
     });
     let bytes = match result {
         Ok(bytes) => bytes,
@@ -261,6 +262,7 @@ pub(crate) fn prepare_command(
 }
 #[cfg(not(verus_keep_ghost))]
 /// Two installed data commands form a judge. Request admission, both limits and response publication stay in the runner.
+// verus-boundary f892fcea9730da09319e9dea75fda094ebe73c7effd51a0427944cbe923d5129 Connect installed preparation and evaluation programs to prepared_decision and admit_decision.
 pub(crate) fn judge_pipeline(
     req: &Request,
     preparation: [&str; 2],
@@ -321,10 +323,12 @@ pub(crate) fn judge_pipeline(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2181f81c115d1e6f7529e4c1dce8a154c20ec7750bd70f735759a9d7c205e5a4 Forward typed Serde values to the canonical request encoder.
 pub fn canonical<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     crate::canonical_request::canonical(value)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 720d13be8dd41f5a660d66c3d186b8551a8cd6fc958b58168f4a11b1fc1273f6 Hash the native canonical byte buffer.
 pub fn digest<T: Serialize>(value: &T) -> Result<String, String> {
     Ok(sha256(&canonical(value)?))
 }
@@ -405,14 +409,17 @@ pub struct Request {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Request {
+    // verus-boundary 1bda08cc8e48b46010f4ccb16f13c2a5d6b845f02314a7d42f6de4cb2375a9b9 Hash the borrowed projection without its computed request ID.
     fn identity(&self) -> Result<String, String> {
         Ok(sha256(&self.canonical_projection(None)?))
     }
     /// Original canonical stdin bytes, without expanding borrowed observations
     /// into another owned JSON tree. This preserves the v1 wire representation.
+    // verus-boundary 5fffc0572d771ad6d9e1195a7c6d0a2fa6434f961805dbc869acec588c347cbb Encode the projection including the recorded ID.
     pub fn canonical(&self) -> Result<Vec<u8>, String> {
         self.canonical_projection(Some(&self.request_id))
     }
+    // verus-boundary 15ccc67a283043928579f5bdb4e36cad82bc4814a26b3b7c143cc8fb5c541875 Serialize borrowed request fields without copying observation data.
     fn canonical_projection(&self, request_id: Option<&str>) -> Result<Vec<u8>, String> {
         // Keep the large observations borrowed while encoding the typed header.
         // The exhaustive destructuring keeps
@@ -476,14 +483,17 @@ impl Request {
             observations,
         )
     }
+    // verus-boundary eda4279401fb6283d22a0225cc5769d9e9b508992ca55900d4c1fd5c102f6f11 Store the digest of the serialized projection.
     pub fn seal(&mut self) -> Result<(), String> {
         self.request_id = self.identity()?;
         Ok(())
     }
+    // verus-boundary 3942d137c920521b6eb9644e93069310bb70c59f27fade62bcdc2d64a8b8af16 Supply the encoded projection and stored identity to check_request_identity.
     pub fn validate(&self) -> Result<(), String> {
         self.validate_header()?;
         check_request_identity(&self.request_id, self.identity())
     }
+    // verus-boundary 84f05a9d272474ff6e04707ea397c142de8804b73e6f6f11ec629c263233f1cb Borrow protocol fields for valid_request_header.
     fn validate_header(&self) -> Result<(), String> {
         if !crate::verified_identifiers::valid_request_header(
             self.protocol.as_str(),
@@ -496,6 +506,7 @@ impl Request {
         }
         Ok(())
     }
+    // verus-boundary db17e08d3505e031d89fbbe0486970f158fae237dad8a894c9d922b494cb9df3 Clone the request and judge identifiers into the response envelope.
     pub fn response(&self, status: Status) -> Response {
         Response {
             protocol: PROTOCOL.into(),
@@ -517,11 +528,13 @@ pub(crate) struct PreparedRequest {
 }
 #[cfg(not(verus_keep_ghost))]
 impl PreparedRequest {
+    // verus-boundary b6ff766263c564a80a1e9580e5e854d7cb52f1daa12b65857e520c4b62fd8108 Own the sealed request and its original serialized stdin together.
     pub(crate) fn new(mut request: Request) -> Result<Self, String> {
         request.seal()?;
         let stdin = request.canonical()?;
         Ok(Self { request, stdin })
     }
+    // verus-boundary b44bb90eb46a2f48292fb8152fec6a185c5953fbd8e726cef469ffb735808f32 Borrow the immutable request retained with stdin.
     pub(crate) fn request(&self) -> &Request {
         &self.request
     }
@@ -541,6 +554,7 @@ pub struct Binding {
 #[cfg(not(verus_keep_ghost))]
 /// The transport binds a probe to the execution it precedes. Only the final
 /// entry under the host's binary directory may link to an external image.
+// verus-boundary 3eb9c703f7c312ee047ec8fea2dfbfb81e5100fc01597ef1dae465726fbec8b6 Resolve installed symlinks and pass canonical filesystem facts to installed_judge_target.
 pub(crate) fn judge_executable(
     root: &std::path::Path,
     binding: &Binding,
@@ -578,6 +592,7 @@ pub(crate) fn judge_executable(
 
 #[cfg(not(verus_keep_ghost))]
 impl Binding {
+    // verus-boundary ca617f5851500d4fca2866f8a42f66d207a4d4cb68562db3766f984d039ba5ee Project native process observations into judge_version_matches.
     fn completed_probe(process: &ProcessResult) -> bool {
         crate::verified_status::judge_version_matches(
             process.exit_code,
@@ -589,6 +604,7 @@ impl Binding {
 
     /// Validate the linked installation from its original version subprocess.
     /// Retained records can be read after the originating checkout has been removed.
+    // verus-boundary 1db5d4cef8751633f1326d168ce7ac75a04df6a5ed8f993f61af90e5b1840515 Compare recorded paths, argv and environment for installation_receipt.
     pub(crate) fn receipt_image<'a>(
         &self,
         root: &std::path::Path,
@@ -599,19 +615,20 @@ impl Binding {
         let image = &process.executable;
         if let Some(version) = &process.judge_version_process {
             crate::observation::process_success(version)?;
-            if path.parent() != Some(std::path::Path::new(".chrono-harness/bin"))
-                || image.starts_with(root)
-                || !image.is_absolute()
-                || image.file_name() != path.file_name()
-                || version.executable != *image
-                || process.sha256 != version.sha256
-                || version.argv != [image.to_string_lossy().as_ref(), "--version"]
-                || version.environment != process.environment
-                || version.cwd != process.cwd
-                || version.stdin_sha256 != sha256(b"")
-                || version.judge_version_process.is_some()
-                || !Self::completed_probe(version)
-            {
+            if !installation_receipt(
+                path.parent() == Some(std::path::Path::new(".chrono-harness/bin")),
+                image.starts_with(root),
+                image.is_absolute(),
+                image.file_name() == path.file_name(),
+                version.executable == *image,
+                process.sha256 == version.sha256,
+                version.argv == [image.to_string_lossy().as_ref(), "--version"],
+                version.environment == process.environment,
+                version.cwd == process.cwd,
+                version.stdin_sha256 == sha256(b""),
+                version.judge_version_process.is_some(),
+                Self::completed_probe(version),
+            ) {
                 return Err("installed judge version receipt differs from binding".into());
             }
         } else if *image != root.join(path) {
@@ -622,6 +639,7 @@ impl Binding {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 130ed4d4e7cddf64e43eebc95c5ab9fd7486e52e98d7dfe0063c073aefc47757 Launch the version and evaluation processes with version_probe, probe_result and native digest checks.
 pub(crate) fn run_judge(
     root: &std::path::Path,
     binding: &Binding,
@@ -639,21 +657,20 @@ pub(crate) fn run_judge(
         timeout_seconds: timeout,
         output_limit_bytes: limit,
     };
-    let version = if installed {
+    let version = version_probe(installed, || -> Result<_, TransportFailure> {
         let args = std::mem::replace(&mut spec.args, vec!["--version".into()]);
         let receipt = run_process_observed_detailed(root, &spec, &[], None)?;
         spec.args = args;
-        if !Binding::completed_probe(&receipt) {
-            let failure = TransportFailure::from_process_error(
+        let completed = Binding::completed_probe(&receipt);
+        probe_result(receipt, completed, |receipt| {
+            TransportFailure::from_process_error(
                 "installed judge version probe failed".into(),
                 &receipt,
-            );
-            return Err(failure.with_version_receipt(&receipt));
-        }
-        Some(Box::new(receipt))
-    } else {
-        None
-    };
+            )
+            .with_version_receipt(&receipt)
+        })
+        .map(Box::new)
+    })?;
     let hash = version.as_ref().map(|probe| probe.sha256.as_str());
     let mut process = run_process_observed_detailed(root, &spec, stdin, hash).map_err(|error| {
         let failure = TransportFailure::from(error);
@@ -670,6 +687,7 @@ pub(crate) fn run_judge(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a2a7ee68c97a619952038c45ad50a5ca11c9a34913379d2a39c53081580b5beb Borrow the typed request and response fields for validate_response_at.
 pub fn validate_response(req: &Request, r: &Response, exit: i32) -> Result<(), String> {
     validate_response_at(
         &req.candidate.root,
@@ -684,6 +702,7 @@ pub fn validate_response(req: &Request, r: &Response, exit: i32) -> Result<(), S
 }
 #[cfg(not(verus_keep_ghost))]
 /// Shared response contract; the request protocol owns admissible finding references.
+// verus-boundary 11cbccc0646f7a03a2c9dc28d3da444a3b9ac3ae9829c352fc24c10acca98242 Supply response fields and native evidence file reads to the registered verifier.
 pub(crate) fn validate_response_at(
     root: &std::path::Path,
     protocol: &str,
@@ -724,20 +743,24 @@ pub(crate) fn validate_response_at(
     .1
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c437f154ae9694a1c8647301f18ea83f30596f40a350235b8e1a7b3231b1e4d5 Resolve JSON pointers lazily through pointer_check and the registry resolver.
 fn validate_request_pointers(request: &impl Serialize, r: &Response) -> Result<(), String> {
     // Build the JSON view only when a finding names an actual protocol field.
     let document = std::cell::LazyCell::new(|| serde_json::to_value(request));
     let mut registry = None;
     for reference in r.findings.iter().flat_map(|finding| &finding.delta_refs) {
-        if reference.starts_with('/') {
-            let value = document
-                .as_ref()
-                .map_err(|e| format!("E_PROTOCOL: request JSON: {e}"))?;
-            registry
-                .get_or_insert_with(|| crate::finding_registry::Resolver::new(value))
-                .check(reference)
-                .map_err(|e| format!("E_PROTOCOL: invalid finding reference {reference}: {e}"))?;
-        }
+        pointer_check(
+            reference.as_bytes().first().copied(),
+            || -> Result<(), String> {
+                let value = document
+                    .as_ref()
+                    .map_err(|e| format!("E_PROTOCOL: request JSON: {e}"))?;
+                registry
+                    .get_or_insert_with(|| crate::finding_registry::Resolver::new(value))
+                    .check(reference)
+                    .map_err(|e| format!("E_PROTOCOL: invalid finding reference {reference}: {e}"))
+            },
+        )?;
     }
     Ok(())
 }
@@ -745,6 +768,7 @@ fn validate_request_pointers(request: &impl Serialize, r: &Response) -> Result<(
 #[cfg(not(verus_keep_ghost))]
 /// Offline collection uses only the bound stdin and response. Evidence files
 /// can already have been removed from the original checkout.
+// verus-boundary 8811d67ca99699e430e28b0d85612d149934b9160b6f9c94bf83cc89dc17f858 Pass retained records to valid_response_findings and the Git stream verifier.
 pub(crate) fn validate_recorded_findings(
     request: &Request,
     response: &Response,
@@ -765,6 +789,7 @@ pub struct TransportFailure {
 }
 #[cfg(not(verus_keep_ghost))]
 impl From<String> for TransportFailure {
+    // verus-boundary 3787318e7df4cd0500df2d51452dbf8e7a0fc08ac23d20c28c48fa283c3fe60e Construct an owned transport diagnostic from a native string.
     fn from(message: String) -> Self {
         let error = Failure::new("E_JUDGE_TRANSPORT", message.clone());
         Self {
@@ -776,6 +801,7 @@ impl From<String> for TransportFailure {
 }
 #[cfg(not(verus_keep_ghost))]
 impl From<crate::ProcessFailure> for TransportFailure {
+    // verus-boundary 53192c0a70905c0b6e9e7c49e9ef74081ca9fb783cc45627d542ea9c07119b6a Preserve the process error as a native error source.
     fn from(source: crate::ProcessFailure) -> Self {
         Self {
             message: source.message.clone(),
@@ -786,12 +812,14 @@ impl From<crate::ProcessFailure> for TransportFailure {
 }
 #[cfg(not(verus_keep_ghost))]
 impl std::fmt::Display for TransportFailure {
+    // verus-boundary 238661b20b94451837226487b75dee81cf4d482b1224271ec055ebe473118c04 Write the message to the native formatter.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl std::error::Error for TransportFailure {
+    // verus-boundary 9984c61b2edf6e67923ba1e53b90f913d1321baed6cfefda427d8730ccc55824 Borrow the native error trait object.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.error)
     }
@@ -812,33 +840,47 @@ pub enum TransportDiagnosticSchema {
 }
 #[cfg(not(verus_keep_ghost))]
 impl TransportFailure {
+    // verus-boundary d6358cb4f0098a1a96cc84e3a611389763921218fac821fae1011166791382a7 Wrap the original cause chosen by failure_source.
     fn from_process_error(message: String, process: &ProcessResult) -> Self {
         let mut failure = Self::from(message);
-        if let Some(source) = &process.failure_cause {
-            failure.error = Failure::wrap(
-                "E_JUDGE_TRANSPORT",
-                failure.message.clone(),
-                crate::SharedProcessFailure(source.clone()),
-            );
-        } else if let Some(record) = process.failure_record.clone() {
-            failure.error = Failure::wrap(
-                "E_JUDGE_TRANSPORT",
-                failure.message.clone(),
-                ReceivedError::from(record),
-            );
+        let source = match failure_source(
+            process.failure_cause.is_some(),
+            process.failure_record.is_some(),
+        ) {
+            Cause::Native => process.failure_cause.as_ref().map(|source| {
+                Failure::wrap(
+                    "E_JUDGE_TRANSPORT",
+                    failure.message.clone(),
+                    crate::SharedProcessFailure(source.clone()),
+                )
+            }),
+            Cause::Recorded => process.failure_record.clone().map(|record| {
+                Failure::wrap(
+                    "E_JUDGE_TRANSPORT",
+                    failure.message.clone(),
+                    ReceivedError::from(record),
+                )
+            }),
+            Cause::Missing => None,
+        };
+        if let Some(source) = source {
+            failure.error = source;
         }
         failure
     }
+    // verus-boundary 6aedab586c3c9db281ff77c26158957e1c6095e45c9e635bffded51a88009a9e Attach the owned process receipt to the diagnostic.
     pub(crate) fn with_process(message: String, process: ProcessResult) -> Self {
         let mut failure = Self::from_process_error(message, &process);
         failure.process = Some(process);
         failure
     }
+    // verus-boundary 1d023dce8c6631f82d3b391fb19ce48becce466cabb189d691a76bf0beec252a Serialize the version probe into the diagnostic record.
     fn with_version_receipt(mut self, receipt: &ProcessResult) -> Self {
         self.error = self.error.at("version_process", serde_json::json!(receipt));
         self
     }
 
+    // verus-boundary 80fb48ff954a997c17262d9164ac77a4b6ddab823f834a98afbb17c79e78e6c3 Annotate native error records with request and process context.
     fn context(mut self, req: &Request) -> Self {
         self.error = self
             .error
@@ -848,6 +890,7 @@ impl TransportFailure {
             .at("operation_started", self.process.is_some());
         self
     }
+    // verus-boundary 0386377e34f2a123d2a9fa0277846ef7bb539d1e9f4cfbcdfd9ba60524a88341 Export the native error chain as a structured record.
     pub fn diagnostic(&self) -> TransportDiagnostic {
         TransportDiagnostic {
             schema: TransportDiagnosticSchema::V1,
@@ -857,11 +900,13 @@ impl TransportFailure {
 }
 #[cfg(not(verus_keep_ghost))]
 impl From<&str> for TransportFailure {
+    // verus-boundary b44d5e5a1d15e3d3ff58af1e5c87148e62e9b76a3ceafeb196509bfe5e296954 Allocate an owned diagnostic message.
     fn from(message: &str) -> Self {
         message.to_string().into()
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d01a2c45a4a693ab0335499a0681389c4541aba23a325359a5cbebc600477a50 Project the detailed transport error to the string API.
 pub fn invoke(
     req: &Request,
     b: &Binding,
@@ -872,6 +917,7 @@ pub fn invoke(
     invoke_detailed(req, b, env, timeout, limit).map_err(|e| e.message)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary be788b6633e910061b6d70327c1a3f98bad02a5f3c82072f8c5c268e53e6cc39 Serialize a validated request and attach transport error context.
 pub fn invoke_detailed(
     req: &Request,
     b: &Binding,
@@ -886,6 +932,7 @@ pub fn invoke_detailed(
     .map_err(|failure: TransportFailure| failure.context(req))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e96e3124632e1b87fb3e583732d9c9e44fe2f08c8f54bc9f477c803d4f528f42 Borrow the sealed stdin and attach transport error context.
 pub(crate) fn invoke_prepared(
     req: &PreparedRequest,
     b: &Binding,
@@ -900,6 +947,7 @@ pub(crate) fn invoke_prepared(
     .map_err(|failure: TransportFailure| failure.context(&req.request))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a8540debb814a0b3b77b7c3e8b1bfd30d246a2f244a07d4f80f72802cf148660 Run invoke_binding with substituted arguments, feeding native response bytes to response_result.
 fn invoke_bytes(
     req: &Request,
     b: &Binding,
@@ -908,35 +956,36 @@ fn invoke_bytes(
     limit: usize,
     stdin: &[u8],
 ) -> Result<(Response, ProcessResult), TransportFailure> {
-    if b.id != req.judge_id {
-        return Err("E_PROTOCOL: binding identity".into());
-    }
-    let args = b
-        .argv
-        .iter()
-        .map(|arg| match arg.as_str() {
-            "{base}" => req.base.commit.clone(),
-            "{candidate}" => req.candidate.commit.clone(),
-            _ => arg.clone(),
-        })
-        .collect();
-    let p = run_judge(&req.candidate.root, b, env, timeout, limit, args, stdin)?;
-    if let Some(message) = p.failure.clone() {
-        return Err(TransportFailure::with_process(message, p));
-    }
-    let result = decode::<Response>(&p.stdout_bytes).and_then(|response| {
-        validate_response(req, &response, p.exit_code)?;
-        Ok(response)
-    });
-    match result {
-        Ok(response) => Ok((response, p)),
-        Err(message) => Err(TransportFailure::with_process(
+    let p = invoke_binding(
+        &b.id,
+        &req.judge_id,
+        || TransportFailure::from("E_PROTOCOL: binding identity"),
+        || {
+            let args = b
+                .argv
+                .iter()
+                .map(|arg| binding_arg(arg, &req.base.commit, &req.candidate.commit))
+                .collect();
+            run_judge(&req.candidate.root, b, env, timeout, limit, args, stdin)
+        },
+    )?;
+    let result = response_result(
+        p.failure.clone(),
+        || {
+            let response = decode::<Response>(&p.stdout_bytes)?;
+            validate_response(req, &response, p.exit_code)?;
+            Ok(response)
+        },
+        |message| {
             format!(
                 "E_PROTOCOL: {message}; exit={}; stderr={}",
                 p.exit_code, p.stderr
-            ),
-            p,
-        )),
+            )
+        },
+    );
+    match result {
+        Ok(response) => Ok((response, p)),
+        Err(message) => Err(TransportFailure::with_process(message, p)),
     }
 }
 
@@ -946,6 +995,185 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn pointer_check<E,F>(first: Option<u8>, check: F) -> (out: Result<(),E>)
+    where F: FnOnce() -> Result<(),E>,
+    requires first == Some(47u8) ==> check.requires(()),
+    ensures if first == Some(47u8) { check.ensures((), out) } else { out == Ok::<(),E>(()) },
+{
+    if matches!(first, Some(47)) { check() } else { Ok(()) }
+}
+
+pub(crate) fn evaluator_error<'a>(route: Delivery, prefix: Option<&'a str>, fallback: &'a str)
+    -> (out: (bool, &'a str))
+    ensures out.0 == (route == Delivery::Inherited),
+        out.1@ == (if route == Delivery::Inherited && prefix is Some {
+            prefix->Some_0@
+        } else { fallback@ }),
+{
+    match (route, prefix) {
+        (Delivery::Inherited, Some(code)) => (true, code),
+        (Delivery::Inherited, None) => (true, fallback),
+        _ => (false, fallback),
+    }
+}
+
+pub(crate) fn installation_receipt(in_bin: bool, local: bool, absolute: bool, name: bool,
+    image: bool, digest: bool, argv: bool, environment: bool, cwd: bool,
+    empty_stdin: bool, nested: bool, completed: bool) -> (ok: bool)
+    ensures ok == (in_bin && !local && absolute && name && image && digest && argv
+        && environment && cwd && empty_stdin && !nested && completed),
+{
+    if local || !absolute || !in_bin || !name { return false; }
+    if !image || !digest || !argv || !environment || !cwd { return false; }
+    empty_stdin && !nested && completed
+}
+
+pub(crate) fn version_probe<T,E,F>(installed: bool, probe: F) -> (out: Result<Option<T>,E>)
+    where F: FnOnce() -> Result<T,E>,
+    requires installed ==> probe.requires(()),
+    ensures if !installed { out == Ok::<Option<T>, E>(None) } else {
+        match out {
+            Ok(receipt) => receipt is Some && probe.ensures((), Ok(receipt->Some_0)),
+            Err(error) => probe.ensures((), Err(error)),
+        }
+    },
+{
+    if !installed { return Ok(None); }
+    Ok(Some(probe()?))
+}
+
+pub(crate) fn probe_result<T,E,F>(receipt: T, completed: bool, failure: F) -> (out: Result<T,E>)
+    where F: FnOnce(T) -> E,
+    requires !completed ==> failure.requires((receipt,)),
+    ensures if completed { out == Ok::<T,E>(receipt) }
+        else { out is Err && failure.ensures((receipt,), out->Err_0) },
+{
+    if completed { Ok(receipt) } else { Err(failure(receipt)) }
+}
+
+pub(crate) fn command_output<T,E,F>(exit: i32, stdout: T, error: F) -> (out: Result<T,E>)
+    where F: FnOnce() -> E,
+    requires exit != 0 ==> error.requires(()),
+    ensures if exit == 0 { out == Ok::<T,E>(stdout) }
+        else { out is Err && error.ensures((), out->Err_0) },
+{
+    if exit == 0 { Ok(stdout) } else { Err(error()) }
+}
+
+pub(crate) fn response_result<T,E,F,D>(failure: Option<E>, decode: F, detail: D)
+    -> (out: Result<T,E>)
+    where F: FnOnce() -> Result<T,E>, D: FnOnce(E) -> E,
+    requires failure is None ==> decode.requires(()),
+        forall|e: E| #[trigger] decode.ensures((), Err(e)) ==> detail.requires((e,)),
+    ensures match failure {
+        Some(e) => out == Err::<T,E>(e),
+        None => match out {
+            Ok(value) => decode.ensures((), Ok(value)),
+            Err(error) => exists|e: E| #[trigger] decode.ensures((), Err(e))
+                && detail.ensures((e,), error),
+        },
+    },
+{
+    if let Some(error) = failure { return Err(error); }
+    match decode() {
+        Ok(response) => Ok(response),
+        Err(message) => Err(detail(message)),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cause { Native, Recorded, Missing }
+
+pub(crate) fn failure_source(live: bool, recorded: bool) -> (out: Cause)
+    ensures (out == Cause::Native) == live,
+        (out == Cause::Recorded) == (!live && recorded),
+        (out == Cause::Missing) == (!live && !recorded),
+{
+    if live { Cause::Native } else if recorded { Cause::Recorded } else { Cause::Missing }
+}
+
+pub(crate) fn registry_field(field: &str) -> (ok: bool)
+    ensures ok == (field@ == "schema_version"@ || field@ == "status"@
+        || field@ == "migration_validator"@ || field@ == "judges"@),
+{
+    str::eq(field, "schema_version") || str::eq(field, "status")
+        || str::eq(field, "migration_validator") || str::eq(field, "judges")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery { Admission, Inherited, Sealed }
+
+pub(crate) fn delivery(mode: &str) -> (out: Delivery)
+    ensures (out == Delivery::Admission) == (mode@ == "admission-result"@),
+        (out == Delivery::Inherited) == (mode@ == "inherited"@),
+        (out == Delivery::Sealed) == (mode@ != "inherited"@ && mode@ != "admission-result"@),
+{
+    proof {
+        reveal_strlit("admission-result");
+        reveal_strlit("inherited");
+    }
+    if str::eq(mode, "admission-result") { Delivery::Admission }
+    else if str::eq(mode, "inherited") { Delivery::Inherited }
+    else { Delivery::Sealed }
+}
+
+pub(crate) fn evaluate<T,E,V,A,I,S>(route: Delivery, validate: V, admission: A, inherited: I, sealed: S)
+    -> (out: Result<T,E>)
+    where V: FnOnce() -> Result<(),E>, A: FnOnce(Result<(),E>) -> Result<T,E>,
+        I: FnOnce() -> Result<T,E>, S: FnOnce() -> Result<T,E>,
+    requires route != Delivery::Sealed ==> validate.requires(()),
+        route == Delivery::Sealed ==> sealed.requires(()),
+        route == Delivery::Admission ==> forall|v: Result<(),E>|
+            #[trigger] validate.ensures((), v) ==> admission.requires((v,)),
+        route == Delivery::Inherited && validate.ensures((), Ok(())) ==> inherited.requires(()),
+    ensures match route {
+        Delivery::Sealed => sealed.ensures((), out),
+        Delivery::Admission => exists|v: Result<(),E>| #[trigger] validate.ensures((), v)
+            && admission.ensures((v,), out),
+        Delivery::Inherited => (out is Err && validate.ensures((), Err(out->Err_0)))
+            || (validate.ensures((), Ok(())) && inherited.ensures((), out)),
+    },
+{
+    match route {
+        Delivery::Sealed => sealed(),
+        Delivery::Admission => admission(validate()),
+        Delivery::Inherited => { validate()?; inherited() }
+    }
+}
+
+pub(crate) fn bounded_input(bytes: usize) -> (ok: bool)
+    ensures ok == (bytes <= 67_108_864),
+{
+    bytes <= 64 * 1024 * 1024
+}
+
+pub(crate) fn prepared_input<T>(id: &String, expected: &String, bytes: T)
+    -> (out: Result<T,String>)
+    ensures out.is_ok() == (id@ == expected@), out is Ok ==> out->Ok_0 == bytes,
+        out is Err ==> out->Err_0@ == "E_PROTOCOL: prepared input identity"@,
+{
+    if *id == *expected { Ok(bytes) }
+    else { Err("E_PROTOCOL: prepared input identity".to_string()) }
+}
+
+pub(crate) fn binding_arg(arg: &String, base: &String, candidate: &String) -> (out: String)
+    ensures out@ == (if arg@ == "{base}"@ { base@ }
+        else if arg@ == "{candidate}"@ { candidate@ } else { arg@ }),
+{
+    if str::eq(arg, "{base}") { base.clone() }
+    else if str::eq(arg, "{candidate}") { candidate.clone() }
+    else { arg.clone() }
+}
+
+pub(crate) fn invoke_binding<T,E,F,B>(id: &String, expected: &String, error: B, invoke: F)
+    -> (out: Result<T,E>)
+    where F: FnOnce() -> Result<T,E>, B: FnOnce() -> E,
+    requires id@ == expected@ ==> invoke.requires(()), id@ != expected@ ==> error.requires(()),
+    ensures if id@ != expected@ { out is Err && error.ensures((), out->Err_0) } else { invoke.ensures((), out) },
+{
+    if *id != *expected { Err(error()) } else { invoke() }
+}
+
 /// A persisted request is accepted only when its v1 projection recreates its original ID.
 pub(crate) fn check_request_identity(recorded: &String, computed: Result<String,String>) -> (result: Result<(),String>)
     ensures match computed {

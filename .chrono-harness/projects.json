@@ -20,7 +20,9 @@
     "roadmap-adapters",
     "roadmap-adapters-tests",
     "process-ownership-exit",
-    "process-ownership-exit-tests"
+    "process-ownership-exit-tests",
+    "coverage-endpoints",
+    "coverage-endpoints-tests"
   ],
   "projects": [
     {
@@ -102,28 +104,6 @@
       "path": "crates/runner/src/main.rs",
       "test_project": "runner",
       "actions": {
-        "verify_coverage_endpoints": {
-          "operation": "verify.coverage-endpoints",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.coverage-endpoints.rlib,dep-info={operation_state}/verify.coverage-endpoints.rlib.d",
-            "crates/runner/src/source_coverage.rs",
-            "-o",
-            "{operation_state}/verify.coverage-endpoints.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
         "verify_report_paths": {
           "operation": "verify.report-paths",
           "tool": "verus",
@@ -215,28 +195,6 @@
             "crates/runner-tests/tests/release_observation.rs",
             "-o",
             "{operation_state}/verify.runner-release-tests.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
-        "verify_coverage_endpoints_tests": {
-          "operation": "verify.coverage-endpoints-tests",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.coverage-endpoints-tests.rlib,dep-info={operation_state}/verify.coverage-endpoints-tests.rlib.d",
-            "crates/runner-tests/tests/source_coverage.rs",
-            "-o",
-            "{operation_state}/verify.coverage-endpoints-tests.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
@@ -724,6 +682,75 @@
             "rust-contracts",
             ".chrono-harness/rust-contracts.json",
             "process-ownership-exit"
+          ]
+        }
+      }
+    },
+    {
+      "id": "coverage-endpoints",
+      "kind": "production",
+      "path": "crates/runner/src/source_coverage.rs",
+      "test_project": "coverage-endpoints-tests",
+      "actions": {
+        "verify": {
+          "operation": "verify.coverage-endpoints",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.coverage-endpoints.rlib,dep-info={operation_state}/verify.coverage-endpoints.rlib.d",
+            "crates/runner/src/source_coverage.rs",
+            "-o",
+            "{operation_state}/verify.coverage-endpoints.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "coverage-endpoints-tests",
+      "kind": "test",
+      "path": "crates/runner-tests/tests/source_coverage.rs",
+      "tests_for": "coverage-endpoints",
+      "actions": {
+        "execute": {
+          "operation": "verify.coverage-endpoints-tests",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.coverage-endpoints-tests.rlib,dep-info={operation_state}/verify.coverage-endpoints-tests.rlib.d",
+            "crates/runner-tests/tests/source_coverage.rs",
+            "-o",
+            "{operation_state}/verify.coverage-endpoints-tests.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "contracts": {
+          "operation": "validate.rust-contracts.coverage-endpoints",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "coverage-endpoints"
           ]
         }
       }

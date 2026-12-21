@@ -5,14 +5,74 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
+#[path = "canonical_request.rs"]
+pub(crate) mod canonical_request;
+#[cfg(verus_keep_ghost)]
 #[path = "native_source.rs"]
 pub(crate) mod native_source;
+#[cfg(verus_keep_ghost)]
+#[path = "wire.rs"]
+pub(crate) mod wire_contract;
 
 #[cfg(verus_keep_ghost)]
 #[path = "source_endpoints.rs"]
 pub(crate) mod source_endpoints;
 
 verus! {
+/// Historical configuration must never authorize an initial adoption.
+pub fn new_registration(old: bool, kind: &str, mode: &str) -> (ok: bool)
+    ensures ok == (!old && kind@ == "blob"@ && (mode@ == "100644"@ || mode@ == "100755"@)),
+{
+    !old && str::eq(kind, "blob") && (str::eq(mode, "100644") || str::eq(mode, "100755"))
+}
+
+pub fn adoption_policy(schema: &str, base: &str, expected: &str, facts: &str,
+    registration: &str, config: &str) -> (ok: bool)
+    ensures ok == (schema@ == "chrono-ci-check/v3"@ && base@ == expected@
+        && facts@ == config@ && registration@ == config@),
+{
+    str::eq(schema, "chrono-ci-check/v3") && str::eq(base, expected)
+        && str::eq(facts, config) && str::eq(registration, config)
+}
+
+pub fn new_registry<E,F>(selected: bool, historical: bool, present: bool, filemap: bool, siblings: F)
+    -> (out: Result<bool,E>)
+    where F: FnOnce() -> Result<bool,E>,
+    requires selected && !historical && present && filemap ==> siblings.requires(()),
+    ensures if !selected || historical || !present { out == Ok::<bool,E>(false) }
+        else if !filemap { out == Ok::<bool,E>(true) }
+        else { match out {
+            Ok(ok) => siblings.ensures((), Ok(!ok)),
+            Err(e) => siblings.ensures((), Err(e)),
+        }},
+{
+    if !selected || historical || !present { return Ok(false); }
+    Ok(!filemap || !siblings()?)
+}
+
+pub fn adoption_gate(previous: bool, observed: bool, bound: bool, strict: Option<bool>)
+    -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (!previous && observed && bound && strict == Some(true)),
+        previous || !observed ==> out is Err && out->Err_0@ ==
+            "E_GIT_FACTS: adoption requires observed Git without a previous registry"@,
+        !previous && observed && (!bound || strict != Some(true)) ==> out is Err &&
+            out->Err_0@ == "E_GIT_FACTS: adoption requires bound observations and strict classification"@,
+{
+    if previous || !observed {
+        Err("E_GIT_FACTS: adoption requires observed Git without a previous registry")
+    } else if !bound || !matches!(strict, Some(true)) {
+        Err("E_GIT_FACTS: adoption requires bound observations and strict classification")
+    } else { Ok(()) }
+}
+
+pub fn continuity_inputs<F>(adoption: bool, paths: F) -> (out: Vec<String>)
+    where F: FnOnce() -> Vec<String>,
+    requires !adoption ==> paths.requires(()),
+    ensures if adoption { out.len() == 0 } else { paths.ensures((), out) },
+{
+    if adoption { Vec::new() } else { paths() }
+}
+
 /// The caller looks up both entries with the same exact Git path.
 pub fn existing_at_adoption(
     classified: bool, rust: bool, old_kind: &str, old_mode: &str, old_oid: &str,
@@ -75,6 +135,7 @@ struct Endpoint {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Endpoint {
+    // verus-boundary 2742ec51d9abd4386e379761f6c2c49a4e5a912a1c0947bc7c0f23a0401d8c4f Borrow the endpoint JSON and clone artifact paths for the verifier.
     fn view(&self) -> (&str, &Value, &Value, Vec<String>) {
         (
             &self.commit,
@@ -133,6 +194,7 @@ struct Adoption {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1cdc99fcd19537162e9147ef2a6c02b82e9bd907d4f8e6c7532e124b0d78dbb0 Supply bound Git trees and configuration JSON to new_registration, adoption_policy, new_registry and existing_at_adoption.
 fn adoption_inventory(
     reader: &facts::Reader,
     root: &Path,
@@ -151,10 +213,9 @@ fn adoption_inventory(
     let old = reader.tree(root, base)?;
     let new = reader.tree(root, candidate)?;
     let read = |path: &str| {
-        if old.contains_key(path)
-            || !new
-                .get(path)
-                .is_some_and(|e| e.kind == "blob" && matches!(e.mode.as_str(), "100644" | "100755"))
+        if !new
+            .get(path)
+            .is_some_and(|e| new_registration(old.contains_key(path), &e.kind, &e.mode))
         {
             return Err(format!(
                 "E_GIT_FACTS: expected new adoption registration: {path}"
@@ -173,10 +234,9 @@ fn adoption_inventory(
     }
     let check = crate::json(&read(profile)?)?;
     let policy = &check["policy"];
-    if check["schema"] != "chrono-ci-check/v3"
-        || policy["adoption_base"] != base
-        || policy["facts_config"] != config
-        || policy["registration_config"] != config
+    if !matches!((check["schema"].as_str(), policy["adoption_base"].as_str(), policy["facts_config"].as_str(), policy["registration_config"].as_str()),
+        (Some(schema), Some(declared), Some(facts), Some(registration))
+            if adoption_policy(schema, declared, base, facts, registration, config))
     {
         return Err("E_GIT_FACTS: adoption_base or registration binding mismatch".into());
     }
@@ -184,11 +244,13 @@ fn adoption_inventory(
         let path = policy[key]
             .as_str()
             .ok_or("missing adoption registry path")?;
-        if selected["registries"][key] != path
-            || old.contains_key(path)
-            || !new.contains_key(path)
-            || (key == "filemap" && !facts::filemap_sibling_paths(path, &old)?.is_empty())
-        {
+        if !new_registry(
+            selected["registries"][key] == path,
+            old.contains_key(path),
+            new.contains_key(path),
+            key == "filemap",
+            || facts::filemap_sibling_paths(path, &old).map(|paths| !paths.is_empty()),
+        )? {
             return Err(format!(
                 "E_GIT_FACTS: missing or historical adoption registry: {path}"
             ));
@@ -216,30 +278,26 @@ fn adoption_inventory(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0a6c3d1f14f5af276572e2141d57dc30caf2072563d8b0fe5250b30949875074 Project decoded Git observations and plan entries through adoption_gate, continuity_inputs and the source pipeline.
 fn validate(q: &Query, cwd: &Path, observation: &mut Value) -> Result<(), String> {
     let mut registry: sources::SourceRegistry =
         serde_json::from_value(q.candidate.filemap.clone()).map_err(|e| e.to_string())?;
     if let Some(adoption) = &q.adoption {
-        let (
-            None,
+        let observed = match &q.git {
             Git::Observed {
                 config,
                 observations,
-            },
-        ) = (&q.previous, &q.git)
-        else {
-            return Err(
-                "E_GIT_FACTS: adoption requires observed Git without a previous registry".into(),
-            );
+            } => Some((config, observations)),
+            _ => None,
         };
-        if !observations["git_facts"].is_object()
-            || registry.files.require_new_file_classification != Some(true)
-        {
-            return Err(
-                "E_GIT_FACTS: adoption requires bound observations and strict classification"
-                    .into(),
-            );
-        }
+        adoption_gate(
+            q.previous.is_some(),
+            observed.is_some(),
+            observed.is_some_and(|(_, value)| value["git_facts"].is_object()),
+            registry.files.require_new_file_classification,
+        )?;
+        let (config, observations) = observed.ok_or("E_GIT_FACTS: missing observed Git")?;
+
         let oid = &q.candidate.commit;
         let reader = facts::Reader::from_observations(cwd, config, oid, observations)?;
         let result = adoption_inventory(&reader, cwd, config, oid, adoption, &mut registry);
@@ -252,15 +310,13 @@ fn validate(q: &Query, cwd: &Path, observation: &mut Value) -> Result<(), String
         .map(|endpoint| serde_json::from_value(endpoint.filemap.clone()))
         .transpose()
         .map_err(|e| e.to_string());
-    let paths = if q.adoption.is_some() {
-        Vec::new()
-    } else {
+    let paths = continuity_inputs(q.adoption.is_some(), || {
         source_pipeline::continuity_paths(
             &registry.files.entries,
             registry.files.require_new_file_classification,
             &q.affected,
         )
-    };
+    });
     let nodes = q
         .affected
         .iter()
@@ -346,6 +402,7 @@ fn validate(q: &Query, cwd: &Path, observation: &mut Value) -> Result<(), String
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 304d1fe41d7030d49f734529e541fc0e88eb6bf06a8cf3c1784be96704c720af Decode requests and publish the serialized result of endpoint-bound evaluation.
 pub fn serve(cwd: &Path, input: impl Read, mut output: impl Write) -> Result<(), String> {
     let q: Query = serde_json::from_reader(input).map_err(|e| e.to_string())?;
     facts::full_oid(&q.candidate.commit)?;

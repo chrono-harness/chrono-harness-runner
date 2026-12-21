@@ -99,6 +99,7 @@ pub struct FixedRead<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl Read for FixedRead<'_> {
+    // verus-boundary bc2b606685316f27613228641e6f898dd0f99f345bf0b557a5ffc5a0772c85ba Open the Git blob selected by the verifier endpoint.
     fn blob(&self, base: bool, path: &str) -> Result<Vec<u8>, String> {
         self.reader.blob(
             self.root,
@@ -135,6 +136,7 @@ struct DecodedProjects {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f33a957ded7cd84c18d19365b23d6b2a86dcb5478c1d0fa774fb37e573f59aa9 Decode Serde registrations and Git tree rows for the continuity assembler.
 pub fn observe_endpoint(
     reader: &crate::facts::Reader,
     root: &std::path::Path,
@@ -196,6 +198,7 @@ type EndpointInput<'a> = (
 
 /// 所有调用方使用此固定两端接口；完整计划与分类库存共用它的同一结果。
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f4c330b936f58ec039d9f035b344af688e802a8bb26454a2426bd98e4b2a6e82 Supply the Git reader to with_selected_paths.
 pub fn observe(
     reader: &crate::facts::Reader,
     root: &std::path::Path,
@@ -209,6 +212,7 @@ pub fn observe(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 410b65393a08f8fe8b998f1856b26ea16b55d8ad3ab5fbedb5f2f51349987862 Pass borrowed Git endpoints and the blob reader to read_endpoints, prefetch_if_reusable and assess_optional.
 pub(crate) fn observe_selected(
     reader: &crate::facts::Reader,
     root: &std::path::Path,
