@@ -630,3 +630,126 @@ fn removal_scope_rejects_reopening_and_preserves_acquisition_results() {
 }
 
 }
+
+verus! {
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn stage_cleanup_requires_the_exact_unmanaged_identity() {
+    let inspect = |_s: u8| -> (out: (u8, Option<((u64,u64),(u64,u64))>))
+        ensures out == (1u8, Some(((7u64, 8u64), (7u64, 8u64)))),
+    { (1, Some(((7, 8), (7, 8)))) };
+    let replaced = |_s: u8| -> (out: (u8, Option<((u64,u64),(u64,u64))>))
+        ensures out == (1u8, Some(((7u64, 8u64), (7u64, 9u64)))),
+    { (1, Some(((7, 8), (7, 9)))) };
+    let remove = |_s: u8| -> (out: u8) ensures out == 2, { 2 };
+    let managed = policy::protocol::discard_stage(0, true, inspect, remove);
+    let changed = policy::protocol::discard_stage(0, false, replaced, remove);
+    let matched = policy::protocol::discard_stage(0, false, inspect, remove);
+    if managed != 0 || changed != 1 || matched != 2 { panic!(); }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn collection_and_staging_keep_their_distinct_limits() {
+    let exact = policy::protocol::collection_read(67108864, true,
+        |n: u64| -> (r: Result<u64, String>) ensures r == Ok::<u64, String>(n), { Ok(n) });
+    if !matches!(exact, Ok(67108864)) { panic!(); }
+    let excess = policy::protocol::collection_read(67108865, false,
+        |_: u64| -> Result<u64, String> requires false, { panic!() });
+    let mismatch = policy::protocol::stage_copy(1, 0,
+        || -> Result<(), String> requires false, { panic!() });
+    if excess.is_ok() || mismatch.is_ok() || policy::protocol::stage_limit(0) != 1
+        || policy::protocol::stage_limit(u64::MAX) != u64::MAX { panic!(); }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn only_a_single_sealed_original_can_acquire_protection() {
+    use policy::protocol::handoff;
+    for records in [&[][..], &[1u8, 2][..]] {
+        let result = handoff::<_, u8, _, _>(records, |_| panic!("lookup"), |_| panic!("protect"));
+        assert_eq!(
+            result.unwrap_err(),
+            "existing unknown output requires its original custodian"
+        );
+    }
+    let unsealed = handoff(&[2u8], |r| Ok((*r, false)), |_| panic!("protect"));
+    assert_eq!(unsealed.unwrap_err(), "output original is not sealed");
+    let failed = handoff(&[2u8], |r| Ok((*r, true)), |_| Err("lease lost".into()));
+    assert_eq!(failed.unwrap_err(), "lease lost");
+    assert_eq!(
+        handoff(
+            &[2u8],
+            |r| Ok((*r, true)),
+            |r| {
+                assert_eq!(*r, 2);
+                Ok(())
+            }
+        ),
+        Ok(2)
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn repeated_directory_and_failed_slots_skip_follow_up_effects() {
+    let duplicate = policy::protocol::begin_directory::<u8, u8, _, _>(
+        true,
+        true,
+        true,
+        || panic!("create"),
+        |_| panic!("identity"),
+    );
+    assert_eq!(duplicate.err().unwrap(), "original directory already open");
+    let local = policy::protocol::begin_directory::<_, u8, _, _>(
+        false,
+        false,
+        false,
+        || Ok(9u8),
+        |_| panic!("identity"),
+    )
+    .unwrap();
+    assert!(matches!(
+        local,
+        (9, policy::protocol::DirectoryReply::Local(false))
+    ));
+    let rooted = policy::protocol::begin_directory::<_, u8, _, _>(
+        false,
+        true,
+        true,
+        || Ok(9u8),
+        |_| Err("identity".into()),
+    );
+    assert_eq!(rooted.err().unwrap(), "identity");
+    let failed =
+        policy::protocol::maintenance::<u8, _>(Err("slots".into()), true, |_| panic!("sweep"));
+    assert_eq!(failed, Err("slots".into()));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn a_complete_bad_operation_gets_a_reply_but_an_incomplete_frame_ends_the_session() {
+    let host = tempfile::tempdir().unwrap();
+    let input = concat!(
+        "{}\n",
+        "{\"operation\":\"read-bounded-text\",\"path\":\"absent\",\"limit\":67108865}\n",
+        "{\"operation\":\"explicit-read-scopes\"}\n",
+        "{\"operation\":\"explicit-read-scopes\"}"
+    );
+    let mut output = Vec::new();
+    let error = chrono_harness::retained_artifacts::session::serve(
+        host.path(),
+        input.as_bytes(),
+        &mut output,
+    )
+    .unwrap_err();
+    assert_eq!(error, "invalid retained operation frame");
+    let replies = String::from_utf8(output).unwrap();
+    let rows = replies
+        .lines()
+        .map(|line| serde_json::from_str::<Result<(), String>>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].is_err());
+    assert_eq!(rows[1], Err("collection text limit exceeds 64 MiB".into()));
+    assert_eq!(rows[2], Ok(()));
+}
