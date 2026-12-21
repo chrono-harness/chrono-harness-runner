@@ -3489,7 +3489,11 @@
           "kind": "test-execution",
           "to": "test:runner"
         }
-      ]
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     },
     {
       "path": "crates/proofs/expectations/Cargo.toml",
@@ -4040,6 +4044,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/verified_git_binding.rs",
             "operation": "runner.verify"
           },
@@ -4065,6 +4073,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/verified_git_binding.rs",
             "operation": "runner.verify"
           },
@@ -4089,6 +4101,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/verified_git_binding.rs",
             "operation": "runner.verify"
@@ -4210,6 +4226,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/verified_git_binding.rs",
             "operation": "runner.verify"
           },
@@ -4260,6 +4280,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/verified_git_binding.rs",
             "operation": "runner.verify"
           },
@@ -4284,6 +4308,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/verified_git_binding.rs",
             "operation": "runner.verify"
@@ -4640,6 +4668,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/verified_cli.rs",
             "operation": "runner.verify"
           },
@@ -4664,6 +4696,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/verified_cli.rs",
             "operation": "runner.verify"
@@ -4697,6 +4733,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/verified_cli.rs",
             "operation": "runner.verify"
@@ -4813,6 +4853,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/verified_cli.rs",
             "operation": "runner.verify"
@@ -5380,6 +5424,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/verified_cli.rs",
             "operation": "runner.verify"
           },
@@ -5492,6 +5540,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/verified_cli.rs",
             "operation": "runner.verify"
           },
@@ -5516,6 +5568,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/proofs/verifier/src/lib.rs",
             "operation": "runner.verify"
@@ -5566,6 +5622,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/verified_git_binding.rs",
             "operation": "runner.verify"
@@ -5805,6 +5865,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/proofs/verifier/src/lib.rs",
             "operation": "runner.verify"
           }
@@ -5825,6 +5889,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/proofs/verifier/src/lib.rs",
             "operation": "runner.verify"
@@ -5875,6 +5943,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/proofs/verifier/src/lib.rs",
             "operation": "runner.verify"

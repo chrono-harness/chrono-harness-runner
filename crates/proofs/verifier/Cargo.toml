@@ -7,6 +7,12 @@ publish = false
 [package.metadata.verus]
 verify = true
 
+# Keep the external library in Cargo proofs. The direct runner root supplies
+# the same identifiers through its existing source module.
+[features]
+default = ["linked-identifiers"]
+linked-identifiers = []
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)', 'cfg(verus_keep_ghost_body)'] }
 

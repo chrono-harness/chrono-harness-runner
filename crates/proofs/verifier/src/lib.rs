@@ -4,6 +4,9 @@ use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+pub use crate::verified_status::identifiers;
+#[cfg(any(not(verus_keep_ghost), feature = "linked-identifiers"))]
 pub use chrono_identifiers as identifiers;
 #[cfg(verus_keep_ghost)]
 use identifiers::encode_concat;

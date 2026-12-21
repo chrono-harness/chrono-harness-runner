@@ -11,6 +11,7 @@ pub mod continuity;
 
 /// 只解码实际存在的布尔字段；缺失由 Serde 保留为 None，启用选择归 Verus。
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f2f9f6b3c24e6f0fee801b6e6beb078f1b600ab22bce5c52d4af676fda84ec8e Serde decodes a present boolean and preserves its original error for a non-boolean value.
 fn deserialize_classification_policy<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -29,6 +30,7 @@ struct DecodedSourceRegistry {
 
 #[cfg(not(verus_keep_ghost))]
 impl From<DecodedSourceRegistry> for SourceRegistry {
+    // verus-boundary ddbbd432f41f7947c3e741d60c56cd268cf848329d9de206de5d2183b5cacf5a Forward Serde's original entries and optional field to source_registry.
     fn from(decoded: DecodedSourceRegistry) -> Self {
         source_registry(decoded.files, decoded.require_new_file_classification)
     }

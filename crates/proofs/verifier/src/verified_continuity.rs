@@ -1073,39 +1073,117 @@ pub fn with_reference_syntax(endpoint: Endpoint, reference_syntax: Vec<Reference
     Endpoint { projects: endpoint.projects, files: endpoint.files, outputs: endpoint.outputs, reference_syntax }
 }
 
+pub open spec fn source_pair(base: &Endpoint, current: &Endpoint, path: Seq<u8>)
+    -> Option<(String, String)>
+{
+    match relocation(current.projects@, base.projects@, path) {
+        None => None,
+        Some(origin) => match (file_index(base.files@, origin), file_index(current.files@, path)) {
+            (Some(a), Some(b)) => {
+                let old = &base.files[a];
+                let new = &current.files[b];
+                if !new.classified && comparable(old, new, base, current) {
+                    Some((old.path, new.path))
+                } else { None }
+            },
+            _ => None,
+        },
+    }
+}
+
+fn selected_pair(base: &Endpoint, current: &Endpoint, path: &[u8])
+    -> (out: Option<(String, String)>)
+    ensures out == source_pair(base, current, path@),
+{
+    let Some(origin) = relocate(path, &current.projects, &base.projects) else { return None; };
+    let a = find_file(&base.files, origin.as_slice());
+    let b = find_file(&current.files, path);
+    if let (Some(a), Some(b)) = (a, b) {
+        let old = &base.files[a];
+        let new = &current.files[b];
+        if needs_source(old, new, base, current) {
+            return Some((old.path.clone(), new.path.clone()));
+        }
+    }
+    None
+}
+
+/// Moving both sides of a pair together preserves input order and duplicates.
+pub open spec fn source_batches(base: &Endpoint, current: &Endpoint, paths: Seq<String>, end: nat)
+    -> (Seq<String>, Seq<String>)
+    decreases end,
+{
+    if end == 0 || end > paths.len() { (Seq::empty(), Seq::empty()) }
+    else {
+        let prior = source_batches(base, current, paths, (end - 1) as nat);
+        match source_pair(base, current, vstd::utf8::encode_utf8(paths[end - 1]@)) {
+            None => prior,
+            Some((a, b)) => (prior.0.push(a), prior.1.push(b)),
+        }
+    }
+}
+
+fn collect_sources(base: &Endpoint, current: &Endpoint, paths: &Vec<String>)
+    -> (out: (Vec<String>, Vec<String>))
+    ensures (out.0@, out.1@) == source_batches(base, current, paths@, paths.len() as nat),
+        out.0.len() == out.1.len(),
+{
+    let mut previous = Vec::new();
+    let mut candidate = Vec::new();
+    let mut i = 0;
+    while i < paths.len()
+        invariant i <= paths.len(), previous.len() == candidate.len(),
+            (previous@, candidate@) == source_batches(base, current, paths@, i as nat),
+        decreases paths.len() - i,
+    {
+        let pair = selected_pair(base, current, paths[i].as_str().as_bytes());
+        if let Some((old, new)) = pair {
+            previous.push(old);
+            candidate.push(new);
+        }
+        i += 1;
+    }
+    (previous, candidate)
+}
+
+/// Pass the reader to the candidate only after the complete base request succeeds.
+fn acquire_batches<S, F, G>(state: S, previous: &[String], candidate: &[String], first: F, last: G)
+    -> (out: Result<(), String>)
+    where F: FnOnce(S, bool, &[String]) -> Result<S, String>,
+        G: FnOnce(S, bool, &[String]) -> Result<(), String>,
+    requires previous.len() == candidate.len(),
+        previous.len() > 0 ==> first.requires((state, true, previous)),
+        forall|s: S| last.requires((s, false, candidate)),
+    ensures if previous.len() == 0 { out == Ok::<(), String>(()) }
+        else { exists|seen: Result<S, String>| #[trigger] first.ensures((state, true, previous), seen)
+            && match seen {
+                Err(e) => out == Err::<(), String>(e),
+                Ok(s) => last.ensures((s, false, candidate), out),
+            } },
+{
+    if previous.is_empty() { return Ok(()); }
+    let result = first(state, true, previous);
+    assert(first.ensures((state, true, previous), result));
+    last(result?, false, candidate)
+}
+
 } // verus!
 
-/// 固定 Reader 的输入适配：只预取实际比较需要的两端路径，随后由原判断消费缓存。
-/// 批量传输失败保留原错误；这里不产生连续性或证明资格。
+/// Adapt the fixed reader's mutable callback to the two ordered calls.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4fc2d3ce237eacd7c3fd98f35fca240572652e7868a8d35af03979eb43786480 Pass the native mutable reader through collect_sources and acquire_batches without inspecting the response.
 pub fn acquire_sources(
     base: &Endpoint,
     current: &Endpoint,
     paths: &Vec<String>,
-    mut acquire: impl FnMut(bool, &[String]) -> Result<(), String>,
+    acquire: impl FnMut(bool, &[String]) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut previous = Vec::new();
-    let mut candidate = Vec::new();
-    for path in paths {
-        let Some(origin) = relocate(path.as_bytes(), &current.projects, &base.projects) else {
-            continue;
-        };
-        let (Some(a), Some(b)) = (
-            find_file(&base.files, &origin),
-            find_file(&current.files, path.as_bytes()),
-        ) else {
-            continue;
-        };
-        let old = &base.files[a];
-        let new = &current.files[b];
-        if needs_source(old, new, base, current) {
-            previous.push(old.path.clone());
-            candidate.push(new.path.clone());
-        }
-    }
-    if !previous.is_empty() {
-        acquire(true, &previous)?;
-        acquire(false, &candidate)?;
-    }
-    Ok(())
+    let (previous, candidate) = collect_sources(base, current, paths);
+    acquire_batches(
+        acquire,
+        &previous,
+        &candidate,
+        |mut read, endpoint, batch| read(endpoint, batch).map(|()| read),
+        |mut read, endpoint, batch| read(endpoint, batch),
+    )
 }
