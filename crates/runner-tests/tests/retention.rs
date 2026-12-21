@@ -8352,6 +8352,64 @@ fn synchronous_sealing_makes_progress_even_when_each_round_starts_exhausted() {
 }
 
 #[test]
+fn sealing_nested_directories_checkpoints_each_snapshot_and_counts_bytes_once() {
+    let h = host(256, 16);
+    let path = ".chrono-harness/state/fixtures/nested-manifest";
+    let publication = inventory(h.path())
+        .plan_rooted("fixture", path, json!(null), "nested-cursor")
+        .unwrap();
+    publication.materialize().unwrap();
+    let id = publication.id().to_owned();
+    let dir = h.path().join(path);
+    fs::create_dir(dir.join("empty")).unwrap();
+    fs::create_dir(dir.join("nested")).unwrap();
+    fs::write(dir.join("nested/file"), b"abc").unwrap();
+    fs::write(dir.join("top"), b"de").unwrap();
+    let manifest = || {
+        let state = ledger(h.path());
+        let output = state["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == id)
+            .unwrap();
+        output["manifest"].clone()
+    };
+    let mut saw_snapshot = false;
+    publication
+        .complete_sealed_with_round_budget(json!({"exit": 7}), |steps| {
+            if steps == 0 {
+                let saved = manifest();
+                let cursor = &saved["pending"][0];
+                if let Some(names) = cursor["children"].as_array() {
+                    assert_eq!(names.len(), 3);
+                    assert_eq!(cursor["entry"]["path"], path);
+                    assert!((1..=3).contains(&cursor["offset"].as_u64().unwrap()));
+                    saw_snapshot = true;
+                }
+            }
+            steps >= 1
+        })
+        .unwrap();
+    assert!(saw_snapshot);
+    let sealed = manifest();
+    assert_eq!(sealed["sealed"], true);
+    assert_eq!(sealed["pending"], json!([]));
+    assert_eq!(sealed["bytes"], 5);
+    let mut paths: Vec<_> = sealed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        ["", "/empty", "/nested", "/nested/file", "/top"].map(|suffix| format!("{path}{suffix}"))
+    );
+}
+
+#[test]
 fn synchronous_sealing_preserves_recovery_and_actual_error_on_changed_tree() {
     let h = host(256, 16);
     let path = ".chrono-harness/state/fixtures/changed-synchronous-result";
