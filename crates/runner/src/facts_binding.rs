@@ -119,53 +119,11 @@ struct BlobReceipt {
     range: std::ops::Range<usize>,
 }
 #[cfg(not(verus_keep_ghost))]
-struct BlobObject {
-    oid: String,
-    length: usize,
-}
+pub use crate::checkout::git_objects::acquire_immutable_input;
 #[cfg(not(verus_keep_ghost))]
-impl BlobObject {
-    fn parse(header: &str, oid_length: usize) -> Result<Self, String> {
-        let mut fields = header.split(' ');
-        let oid = fields.next().ok_or("missing batch object")?;
-        crate::verified_identifiers::batch_blob_id(oid, oid_length, fields.next())?;
-        let size = fields.next();
-        let length =
-            crate::verified_identifiers::batch_blob_size(size, fields.next().is_some(), |s| {
-                s.parse::<usize>().ok().map(|n| (n, n.to_string()))
-            })?;
-        Ok(Self {
-            oid: oid.into(),
-            length,
-        })
-    }
-    fn header(&self) -> String {
-        format!("{} blob {}\n", self.oid, self.length)
-    }
-    fn matches(&self, bytes: &[u8]) -> bool {
-        crate::verified_status::git_blob_matches(
-            &self.oid,
-            self.length,
-            bytes,
-            |length, bytes| {
-                let header = format!("blob {length}\0");
-                use sha1::Digest;
-                let mut hash = sha1::Sha1::new();
-                hash.update(header.as_bytes());
-                hash.update(bytes);
-                crate::checkout::object_id_text(&hash.finalize())
-            },
-            |length, bytes| {
-                let header = format!("blob {length}\0");
-                use sha2::Digest;
-                let mut hash = sha2::Sha256::new();
-                hash.update(header.as_bytes());
-                hash.update(bytes);
-                crate::checkout::object_id_text(&hash.finalize())
-            },
-        )
-    }
-}
+pub(crate) use crate::checkout::git_objects::matches_blob_oid;
+#[cfg(not(verus_keep_ghost))]
+use crate::checkout::git_objects::{self, BlobObject};
 /// One successful registered blob and its original acquisition coordinates.
 /// Callers retain the processes; no synthetic process receipt is produced here.
 #[cfg(not(verus_keep_ghost))]
@@ -174,15 +132,6 @@ pub struct RegistryBlob {
     pub bytes: Vec<u8>,
     receipt: BlobReceipt,
 }
-#[cfg(not(verus_keep_ghost))]
-pub(crate) fn matches_blob_oid(oid: &str, bytes: &[u8]) -> bool {
-    BlobObject {
-        oid: oid.into(),
-        length: bytes.len(),
-    }
-    .matches(bytes)
-}
-
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn retained_batch_blob<'a>(
     mut stream: &'a [u8],
@@ -199,26 +148,19 @@ pub(crate) fn retained_batch_blob<'a>(
         let header = std::str::from_utf8(&stream[..end]).map_err(|e| e.to_string())?;
         let object = BlobObject::parse(header, wanted.len())?;
         let payload = &stream[end + 1..];
-        let data = payload
-            .get(..object.length)
-            .ok_or("incomplete batch blob")?;
-        if payload.get(object.length) != Some(&b'\n') {
-            return Err("invalid batch delimiter".into());
-        }
+        let (data, rest) = git_objects::retained_frame(payload, object.length)?;
         input.push_str(&object.oid);
         input.push('\n');
-        if object.oid == wanted {
-            if !object.matches(data) {
-                return Err("registry blob differs from fixed Git tree".into());
-            }
-            found = Some(data);
-        }
-        stream = &payload[object.length + 1..];
+        found = git_objects::retain_object(wanted, &object.oid, found, data, |bytes| {
+            object.matches(bytes)
+        })?;
+        stream = rest;
     }
-    if sha256(input.as_bytes()) != stdin_sha256 {
-        return Err("registry batch differs from recorded Git input".into());
-    }
-    Ok(found)
+    Ok(git_objects::retained_result(
+        &sha256(input.as_bytes()),
+        stdin_sha256,
+        found,
+    )?)
 }
 /// Acquire only explicit immutable registry paths through the caller's bounded
 /// Git transport. Metadata partitions requests under the same output limit.
@@ -242,7 +184,7 @@ pub fn acquire_registry_blobs(
     let mut acquired = vec![];
     // The longest supported metadata header is 64 hex bytes, a blob
     // type, a 20-digit length and LF. Tiny declared limits remain usable.
-    if paths.len() < 3 || paths.len().saturating_mul(91) > limit {
+    if !git_objects::batch_request(paths.len(), limit) {
         for path in paths {
             let (process, original) = git(&["show", &format!("{oid}:{path}")], &[])?;
             acquired.push(RegistryBlob {
@@ -281,13 +223,8 @@ pub fn acquire_registry_blobs(
             let mut length = 0usize;
             while end < paths.len() {
                 let object = &objects[end];
-                let framed = object
-                    .length
-                    .checked_add(object.header().len())
-                    .and_then(|n| n.checked_add(1));
-                let Some(total) = framed
-                    .and_then(|n| length.checked_add(n))
-                    .filter(|n| *n <= limit)
+                let Some(total) =
+                    git_objects::next_total(length, object.header().len(), object.length, limit)
                 else {
                     break;
                 };
@@ -297,9 +234,8 @@ pub fn acquire_registry_blobs(
             if end.saturating_sub(first) < 2 {
                 let path = &paths[first];
                 let (process, original) = git(&["show", &format!("{oid}:{path}")], &[])?;
-                if !objects[first].matches(&original) {
-                    return Err(error("blob bytes differ from batch metadata"));
-                }
+                git_objects::batch_content(objects[first].matches(&original), true)
+                    .map_err(&error)?;
                 acquired.push(RegistryBlob {
                     path: path.clone(),
                     receipt: BlobReceipt {
@@ -320,88 +256,25 @@ pub fn acquire_registry_blobs(
             for i in first..end {
                 let object = &objects[i];
                 let header = object.header();
-                if !original[offset..].starts_with(header.as_bytes()) {
-                    return Err(error("batch blob header mismatch"));
-                }
-                offset += header.len();
-                let stop = offset
-                    .checked_add(object.length)
-                    .ok_or_else(|| error("batch blob length overflow"))?;
-                let content = original
-                    .get(offset..stop)
-                    .ok_or_else(|| error("truncated batch blob"))?;
-                if original.get(stop) != Some(&b'\n') || !object.matches(content) {
-                    return Err(error("batch blob bytes/terminator mismatch"));
-                }
+                let (start, stop, content) =
+                    git_objects::batch_payload(&original, offset, header.as_bytes(), object.length)
+                        .map_err(&error)?;
+                git_objects::batch_content(object.matches(content), false).map_err(&error)?;
                 acquired.push(RegistryBlob {
                     path: paths[i].clone(),
                     receipt: BlobReceipt {
                         process,
-                        range: offset..stop,
+                        range: start..stop,
                     },
                     bytes: content.to_vec(),
                 });
                 offset = stop + 1;
             }
-            if offset != original.len() {
-                return Err(error("trailing batch blob output"));
-            }
+            git_objects::batch_complete(offset, original.len()).map_err(&error)?;
             first = end;
         }
     }
     Ok(acquired)
-}
-
-/// Read one explicitly declared immutable input. Metadata remains diagnostic
-/// traffic; only the object's exact stdout receives the declared data bound.
-/// Both original processes are retained by the caller, including failures.
-#[cfg(not(verus_keep_ghost))]
-pub fn acquire_immutable_input(
-    oid: &str,
-    path: &str,
-    limit: usize,
-    mut git: impl FnMut(&[&str], &[u8], Option<usize>) -> Result<Vec<u8>, String>,
-) -> Result<Vec<u8>, String> {
-    facts::full_oid(oid)?;
-    crate::relative_path(path)?;
-    if limit == 0 || limit > 64 * 1024 * 1024 {
-        return Err("invalid immutable input limit".into());
-    }
-    // NUL-framed queries preserve the exact registered path.
-    let query = format!("{oid}:{path}\0");
-    let metadata = git(&["cat-file", "--batch-check", "-z"], query.as_bytes(), None)?;
-    let text = std::str::from_utf8(&metadata).map_err(|_| "invalid immutable input metadata")?;
-    let fields: Vec<_> = text
-        .strip_suffix('\n')
-        .ok_or("missing immutable input metadata terminator")?
-        .split(' ')
-        .collect();
-    if fields.len() != 3 || fields[1] != "blob" || fields[0].len() != oid.len() {
-        return Err("expected exact immutable blob metadata".into());
-    }
-    facts::full_oid(fields[0])?;
-    let length = fields[2]
-        .parse::<usize>()
-        .map_err(|_| "invalid immutable input length")?;
-    if length.to_string() != fields[2] {
-        return Err("noncanonical immutable input length".into());
-    }
-    if length > limit {
-        return Err(format!(
-            "immutable input {path} has {length} bytes; declared limit is {limit}"
-        ));
-    }
-    let object = BlobObject {
-        oid: fields[0].into(),
-        length,
-    };
-    // Bind the data read to the observed object identity, never a moving ref.
-    // Empty blobs still need one byte of transport capacity to detect excess.
-    let bytes = git(&["cat-file", "blob", &object.oid], &[], Some(length.max(1)))?;
-    if !object.matches(&bytes) {
-        return Err("immutable input bytes differ from object metadata".into());
-    }
-    Ok(bytes)
 }
 
 /// Original binding observations when construction fails, without decoding diagnostics.
@@ -1066,17 +939,18 @@ impl Reader {
         let mut external = Vec::new();
         for (path, object) in pending.into_iter().zip(objects) {
             let entry = object_for(path)?;
-            if object.length > limit {
-                return Err(self.error("snapshot blob exceeds registered Git output limit"));
-            }
-            if object.oid != entry.oid {
-                return Err(self.error("snapshot object metadata differs from fixed tree"));
-            }
-            remaining = remaining.checked_sub(object.length as u64).ok_or_else(|| {
-                self.error("snapshot output byte capacity exceeded before writing")
-            })?;
-            if object.length <= inline_bytes {
-                inline_bytes -= object.length;
+            let (next, budget) = git_objects::snapshot_allocation(
+                object.length,
+                limit,
+                &object.oid,
+                &entry.oid,
+                remaining,
+                inline_bytes,
+            )
+            .map_err(|e| self.error(e))?;
+            remaining = next;
+            if let Some(left) = budget {
+                inline_bytes = left;
                 inline.push(path.clone());
             } else {
                 external.push((path, entry, object.length));
@@ -1195,31 +1069,42 @@ impl Reader {
         }
         Ok(())
     }
+    // verus-boundary f25fa880248c3a2a1ca8eaa8a33d289e6af33e87aa028af4aaf030f4f10b8184 Project the native selector and render the target selected by registry_path.
     pub(crate) fn registry_target(
         &self,
         entry: &str,
     ) -> Option<crate::facts_configs::RegistryTarget<'_>> {
-        let bound = self.bound.as_ref()?;
-        let selected = bound.selection.as_ref()?;
-        (selected.path == entry).then_some(crate::facts_configs::RegistryTarget {
-            path: &selected.registry_path,
-            platform: None,
+        let selection = self
+            .bound
+            .as_ref()
+            .and_then(|b| b.selection.as_ref())
+            .map(|s| (s.path.as_str(), s.registry_path.as_str()));
+        git_objects::registry_path(entry, selection).map(|path| {
+            crate::facts_configs::RegistryTarget {
+                path,
+                platform: None,
+            }
         })
     }
+    // verus-boundary d64492305c2e5cd8680bb003a01baada6d7c11d6cc352e2e98152945a90b25d4 Supply legacy and observed Git transports to bound_read.
     pub fn git(&self, root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-        if self.bound.is_none() {
-            return facts::git(root, args);
-        }
-        self.git_input(root, args, &[], false)
+        git_objects::bound_read(
+            self.is_bound(),
+            || facts::git(root, args),
+            || self.git_input(root, args, &[], false),
+        )
     }
+    // verus-boundary 90d45dfb18e1ab2577f5677bd9407bd04594f7c6e4a5b2c1761a7c17e306deb4 Supply literal-path legacy and observed transports to bound_read.
     pub(crate) fn literal_inventory(&self, root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-        if self.bound.is_none() {
-            return facts::git_inventory(root, args, true);
-        }
-        self.git_input(root, args, &[], true)
+        git_objects::bound_read(
+            self.is_bound(),
+            || facts::git_inventory(root, args, true),
+            || self.git_input(root, args, &[], true),
+        )
     }
     /// Only an exact successful batch response proves absence. Process errors,
     /// wrong types and malformed responses are never converted to missing history.
+    // verus-boundary e1749fde25d5e59f71d69d77e146f399fc59f9fa977198f2b6eb65918931e08a Render the Git query and exact commit_response alternatives and attach native process diagnostics.
     pub fn commit_available(&self, root: &Path, oid: &str) -> Result<bool, String> {
         facts::full_oid(oid)?;
         let bytes = self.git_input(
@@ -1228,13 +1113,12 @@ impl Reader {
             format!("{oid}\n").as_bytes(),
             false,
         )?;
-        if bytes == format!("{oid} commit\n").as_bytes() {
-            Ok(true)
-        } else if bytes == format!("{oid} missing\n").as_bytes() {
-            Ok(false)
-        } else {
-            Err(self.error("expected exact commit or missing object response"))
-        }
+        git_objects::commit_response(
+            &bytes,
+            format!("{oid} commit\n").as_bytes(),
+            format!("{oid} missing\n").as_bytes(),
+        )
+        .map_err(|e| self.error(e))
     }
     fn git_input(
         &self,

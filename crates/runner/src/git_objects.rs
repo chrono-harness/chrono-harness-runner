@@ -1,0 +1,382 @@
+//! Admission and framing of Git objects read through the bound transport.
+#[cfg(verus_keep_ghost)]
+use super::identifiers;
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_identifiers as identifiers;
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
+
+verus! {
+pub(crate) struct BlobObject {
+    pub(crate) oid: String,
+    pub(crate) length: usize,
+}
+
+pub(crate) fn immutable_limit(limit: usize) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (1 <= limit <= 67108864),
+        out is Err ==> out->Err_0@ == "invalid immutable input limit"@,
+{
+    if limit == 0 || limit > 64 * 1024 * 1024 {
+        Err("invalid immutable input limit")
+    } else { Ok(()) }
+}
+
+/// The native decoder distinguishes malformed UTF-8 from a missing final LF.
+pub(crate) fn immutable_fields<'a>(decoded: Option<Option<Vec<&'a str>>>, width: usize)
+    -> (out: Result<(&'a str, &'a str), &'static str>)
+    ensures match decoded {
+        None => out == Err::<(&str,&str),&str>("invalid immutable input metadata"),
+        Some(None) => out == Err::<(&str,&str),&str>("missing immutable input metadata terminator"),
+        Some(Some(fields)) => if fields.len() != 3 || fields@[1]@ != "blob"@
+                || fields@[0].spec_bytes().len() != width {
+            out == Err::<(&str,&str),&str>("expected exact immutable blob metadata")
+        } else if !identifiers::oid(fields@[0].spec_bytes()) {
+            out == Err::<(&str,&str),&str>("expected full nonzero lowercase commit OID")
+        } else { out == Ok::<(&str,&str),&str>((fields@[0],fields@[2])) },
+    },
+{
+    let fields = match decoded {
+        None => return Err("invalid immutable input metadata"),
+        Some(None) => return Err("missing immutable input metadata terminator"),
+        Some(Some(f)) => f,
+    };
+    if fields.len() != 3 || fields[1] != "blob" || fields[0].as_bytes().len() != width {
+        return Err("expected exact immutable blob metadata");
+    }
+    if !identifiers::valid_oid(fields[0].as_bytes()) {
+        return Err("expected full nonzero lowercase commit OID");
+    }
+    Ok((fields[0],fields[2]))
+}
+
+/// Reject before transport. An empty object still needs a byte to detect excess output.
+pub(crate) fn read_immutable<T,F,E>(text: &str, parsed: Option<(usize,String)>, limit: usize,
+    oversized: E, read: F) -> (out: Result<T,String>)
+    where F: FnOnce(usize,usize) -> Result<T,String>, E: FnOnce(usize) -> String,
+    requires match parsed {
+        Some((n,canonical)) if canonical@ == text@ => if n > limit { oversized.requires((n,)) }
+            else { read.requires((n,if n == 0 { 1usize } else { n })) },
+        _ => true,
+    },
+    ensures match parsed {
+        None => out is Err && out->Err_0@ == "invalid immutable input length"@,
+        Some((n,canonical)) => if canonical@ != text@ {
+            out is Err && out->Err_0@ == "noncanonical immutable input length"@
+        } else if n > limit {
+            out is Err && oversized.ensures((n,),out->Err_0)
+        } else { read.ensures((n,if n == 0 { 1usize } else { n }),out) },
+    },
+{
+    let (length,canonical) = match parsed {
+        None => return Err("invalid immutable input length".to_string()),
+        Some(pair) => pair,
+    };
+    if canonical.as_str() != text {
+        return Err("noncanonical immutable input length".to_string());
+    }
+    if length > limit { return Err(oversized(length)); }
+    read(length, if length == 0 { 1 } else { length })
+}
+
+pub(crate) fn immutable_bytes(bytes: Vec<u8>, matched: bool) -> (out: Result<Vec<u8>, &'static str>)
+    ensures if matched { out == Ok::<Vec<u8>,&str>(bytes) }
+        else { out == Err::<Vec<u8>,&str>("immutable input bytes differ from object metadata") },
+{
+    if matched { Ok(bytes) } else { Err("immutable input bytes differ from object metadata") }
+}
+
+pub(crate) fn commit_response(bytes: &[u8], commit: &[u8], missing: &[u8])
+    -> (out: Result<bool,&'static str>)
+    ensures if bytes@ == commit@ { out == Ok::<bool,&str>(true) }
+        else if bytes@ == missing@ { out == Ok::<bool,&str>(false) }
+        else { out == Err::<bool,&str>("expected exact commit or missing object response") },
+{
+    if identifiers::equal_bytes(bytes,commit) { Ok(true) }
+    else if identifiers::equal_bytes(bytes,missing) { Ok(false) }
+    else { Err("expected exact commit or missing object response") }
+}
+
+pub(crate) fn snapshot_allocation(length: usize, limit: usize, oid: &str, expected: &str,
+    remaining: u64, inline: usize) -> (out: Result<(u64,Option<usize>),&'static str>)
+    ensures if length > limit {
+        out == Err::<(u64,Option<usize>),&str>("snapshot blob exceeds registered Git output limit")
+    } else if oid@ != expected@ {
+        out == Err::<(u64,Option<usize>),&str>("snapshot object metadata differs from fixed tree")
+    } else if length > remaining {
+        out == Err::<(u64,Option<usize>),&str>("snapshot output byte capacity exceeded before writing")
+    } else {
+        out is Ok && out->Ok_0.0 + length == remaining
+            && (out->Ok_0.1 is Some) == (length <= inline)
+            && (out->Ok_0.1 is Some ==> out->Ok_0.1->Some_0 + length == inline)
+    },
+{
+    if length > limit { return Err("snapshot blob exceeds registered Git output limit"); }
+    if !identifiers::equal_text(oid, expected) {
+        return Err("snapshot object metadata differs from fixed tree");
+    }
+    if length as u64 > remaining {
+        return Err("snapshot output byte capacity exceeded before writing");
+    }
+    Ok((remaining - length as u64, inline.checked_sub(length)))
+}
+
+/// A checked frame includes the exact metadata row and a trailing LF.
+pub(crate) fn next_total(used: usize, header: usize, length: usize, limit: usize)
+    -> (out: Option<usize>)
+    ensures (out is Some) == (used + header + length + 1 <= limit),
+        out is Some ==> out->Some_0 == used + header + length + 1,
+{
+    let space = match limit.checked_sub(used) { None => return None, Some(n) => n };
+    if header >= space || length >= space - header { return None; }
+    Some(used + header + length + 1)
+}
+
+pub(crate) fn batch_payload<'a>(stream: &'a [u8], offset: usize, header: &[u8], length: usize)
+    -> (out: Result<(usize,usize,&'a [u8]),&'static str>)
+    ensures ({
+        let start = offset + header.len();
+        let stop = start + length;
+        if start > stream.len() || stream@.subrange(offset as int,start) != header@ {
+            out == Err::<(usize,usize,&[u8]),&str>("batch blob header mismatch")
+        } else if stop > usize::MAX {
+            out == Err::<(usize,usize,&[u8]),&str>("batch blob length overflow")
+        } else if stop > stream.len() {
+            out == Err::<(usize,usize,&[u8]),&str>("truncated batch blob")
+        } else if stop == stream.len() || stream@[stop] != 10 {
+            out == Err::<(usize,usize,&[u8]),&str>("batch blob bytes/terminator mismatch")
+        } else {
+            out is Ok && out->Ok_0.0 == start && out->Ok_0.1 == stop
+                && out->Ok_0.2@ == stream@.subrange(start,stop) && stop < stream.len()
+        }
+    }),
+{
+    if offset > stream.len() || header.len() > stream.len() - offset {
+        return Err("batch blob header mismatch");
+    }
+    let (_, rest) = stream.split_at(offset);
+    let (actual, tail) = rest.split_at(header.len());
+    let start = offset + header.len();
+    assert(actual@ =~= stream@.subrange(offset as int,start as int));
+    if !identifiers::equal_bytes(actual, header) { return Err("batch blob header mismatch"); }
+    let stop = match start.checked_add(length) {
+        None => return Err("batch blob length overflow"), Some(n) => n,
+    };
+    if stop > stream.len() { return Err("truncated batch blob"); }
+    if stop == stream.len() || stream[stop] != 10 {
+        return Err("batch blob bytes/terminator mismatch");
+    }
+    let (bytes, _) = tail.split_at(length);
+    assert(bytes@ =~= stream@.subrange(start as int,stop as int));
+    Ok((start,stop,bytes))
+}
+
+pub(crate) fn batch_request(count: usize, limit: usize) -> (batch: bool)
+    ensures batch == (3 <= count && (count * 91 <= limit || limit == usize::MAX)),
+{
+    count >= 3 && count.saturating_mul(91) <= limit
+}
+
+pub(crate) fn batch_complete(offset: usize, length: usize) -> (out: Result<(), &'static str>)
+    ensures if offset == length { out == Ok::<(),&str>(()) }
+        else { out == Err::<(),&str>("trailing batch blob output") },
+{
+    if offset == length { Ok(()) } else { Err("trailing batch blob output") }
+}
+
+pub(crate) fn batch_content(matched: bool, single: bool) -> (out: Result<(), &'static str>)
+    ensures if matched { out == Ok::<(),&str>(()) }
+        else if single { out == Err::<(),&str>("blob bytes differ from batch metadata") }
+        else { out == Err::<(),&str>("batch blob bytes/terminator mismatch") },
+{
+    if matched { Ok(()) }
+    else if single { Err("blob bytes differ from batch metadata") }
+    else { Err("batch blob bytes/terminator mismatch") }
+}
+
+pub(crate) fn retained_frame(payload: &[u8], length: usize)
+    -> (out: Result<(&[u8],&[u8]),&'static str>)
+    ensures if length > payload.len() {
+        out == Err::<(&[u8],&[u8]),&str>("incomplete batch blob")
+    } else if length == payload.len() || payload@[length as int] != 10 {
+        out == Err::<(&[u8],&[u8]),&str>("invalid batch delimiter")
+    } else {
+        out is Ok && out->Ok_0.0@ == payload@.take(length as int)
+            && out->Ok_0.1@ == payload@.skip(length + 1)
+            && out->Ok_0.1.len() < payload.len()
+    },
+{
+    if length > payload.len() { return Err("incomplete batch blob"); }
+    if length == payload.len() || payload[length] != 10 { return Err("invalid batch delimiter"); }
+    let (data,_) = payload.split_at(length);
+    let (_,rest) = payload.split_at(length + 1);
+    Ok((data,rest))
+}
+
+pub(crate) fn retain_object<'a,F>(wanted: &str, oid: &str, previous: Option<&'a [u8]>, data: &'a [u8],
+    matches: F) -> (out: Result<Option<&'a [u8]>,&'static str>)
+    where F: FnOnce(&'a [u8]) -> bool,
+    requires wanted@ == oid@ ==> matches.requires((data,)),
+    ensures if wanted@ != oid@ { out == Ok::<Option<&[u8]>,&str>(previous) }
+        else { (out == Ok::<Option<&[u8]>,&str>(Some(data)) && matches.ensures((data,),true))
+            || (out == Err::<Option<&[u8]>,&str>("registry blob differs from fixed Git tree")
+                && matches.ensures((data,),false)) },
+{
+    if !identifiers::equal_text(wanted,oid) { return Ok(previous); }
+    if !matches(data) { return Err("registry blob differs from fixed Git tree"); }
+    Ok(Some(data))
+}
+
+pub(crate) fn retained_result<'a>(input: &str, expected: &str, found: Option<&'a [u8]>)
+    -> (out: Result<Option<&'a [u8]>,&'static str>)
+    ensures if input@ == expected@ { out == Ok::<Option<&[u8]>,&str>(found) }
+        else { out == Err::<Option<&[u8]>,&str>("registry batch differs from recorded Git input") },
+{
+    if identifiers::equal_text(input,expected) { Ok(found) }
+    else { Err("registry batch differs from recorded Git input") }
+}
+pub(crate) fn batch_object<'a,F>(width: usize, oid: Option<&str>, kind: Option<&str>,
+    size: Option<&'a str>, extra: bool, parse: F) -> (out: Result<BlobObject,String>)
+    where F: FnOnce(&'a str) -> Option<(usize,String)>,
+    requires size is Some ==> parse.requires((size->Some_0,)),
+    ensures match oid {
+        None => out is Err && out->Err_0@ == "missing batch object"@,
+        Some(id) => if id.spec_bytes().len() != width || !(kind matches Some(k) && k@ == "blob"@) {
+            out is Err && out->Err_0@ == "expected exact blob metadata"@
+        } else if !identifiers::oid(id.spec_bytes()) {
+            out is Err && out->Err_0@ == "expected full nonzero lowercase commit OID"@
+        } else {
+            match size {
+                None => out is Err && out->Err_0@ == "missing batch size"@,
+                Some(s) => exists|p: Option<(usize,String)>| #[trigger] parse.ensures((s,),p)
+                    && match p {
+                        None => out is Err && out->Err_0@ == "invalid blob length"@,
+                        Some((n,text)) => if extra || text@ != s@ {
+                            out is Err && out->Err_0@ == "noncanonical blob metadata"@
+                        } else { out is Ok && out->Ok_0.oid@ == id@ && out->Ok_0.length == n },
+                    },
+            }
+        },
+    },
+{
+    let id = match oid { None => return Err("missing batch object".to_string()), Some(s) => s };
+    if let Err(e) = identifiers::batch_blob_id(id, width, kind) { return Err(e); }
+    match identifiers::batch_blob_size(size,extra,parse) {
+        Ok(length) => Ok(BlobObject { oid: id.to_string(), length }),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn bound_read<T,L,B>(bound: bool, legacy: L, observed: B) -> (out: T)
+    where L: FnOnce() -> T, B: FnOnce() -> T,
+    requires if bound { observed.requires(()) } else { legacy.requires(()) },
+    ensures if bound { observed.ensures((),out) } else { legacy.ensures((),out) },
+{
+    if bound { observed() } else { legacy() }
+}
+
+pub(crate) fn registry_path<'a>(entry: &str, selection: Option<(&str,&'a str)>)
+    -> (out: Option<&'a str>)
+    ensures match selection {
+        None => out is None,
+        Some((path,target)) => if entry@ == path@ { out == Some(target) } else { out is None },
+    },
+{
+    match selection {
+        Some((path,target)) if identifiers::equal_text(entry,path) => Some(target),
+        _ => None,
+    }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl BlobObject {
+    // verus-boundary a15756f494459cf6adc2480bf0672266d884d338e3104884fa59567eca41c8db Split native header fields and provide decimal conversion to batch_object.
+    pub(crate) fn parse(header: &str, oid_length: usize) -> Result<Self, String> {
+        let mut fields = header.split(' ');
+        batch_object(
+            oid_length,
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next().is_some(),
+            |s| s.parse::<usize>().ok().map(|n| (n, n.to_string())),
+        )
+    }
+    // verus-boundary eaac1371356c0509447446609fb35b91096470a803f16868c1b1cb9c8f5a18e7 Render the Git batch header with native decimal formatting.
+    pub(crate) fn header(&self) -> String {
+        format!("{} blob {}\n", self.oid, self.length)
+    }
+    // verus-boundary e05a517ccab2944e5516ede27445ebfd4114c93470c08220e0cd8dd830fc105c Supply native SHA-1 and SHA-256 implementations to git_blob_matches.
+    pub(crate) fn matches(&self, bytes: &[u8]) -> bool {
+        crate::verified_status::git_blob_matches(
+            &self.oid,
+            self.length,
+            bytes,
+            |length, bytes| {
+                let header = format!("blob {length}\0");
+                use sha1::Digest;
+                let mut hash = sha1::Sha1::new();
+                hash.update(header.as_bytes());
+                hash.update(bytes);
+                crate::checkout::object_id_text(&hash.finalize())
+            },
+            |length, bytes| {
+                let header = format!("blob {length}\0");
+                use sha2::Digest;
+                let mut hash = sha2::Sha256::new();
+                hash.update(header.as_bytes());
+                hash.update(bytes);
+                crate::checkout::object_id_text(&hash.finalize())
+            },
+        )
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary c9bd3e1db87b044a6dae40d0984624efa79bd228824f0ec0559bfd23d048b68c Adapt the borrowed object name and bytes to BlobObject::matches.
+pub(crate) fn matches_blob_oid(oid: &str, bytes: &[u8]) -> bool {
+    BlobObject {
+        oid: oid.into(),
+        length: bytes.len(),
+    }
+    .matches(bytes)
+}
+
+/// Read one explicitly declared immutable input. Metadata remains diagnostic
+/// traffic; only the object's exact stdout receives the declared data bound.
+/// Both original processes are retained by the caller, including failures.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 1762396d559612b277d4ee504f5fae5450b5fa0cbbd0545b55f1d1c05ea591ba Supply Git transport, UTF-8 fields and decimal conversion to immutable_limit, immutable_fields, read_immutable and immutable_bytes.
+pub fn acquire_immutable_input(
+    oid: &str,
+    path: &str,
+    limit: usize,
+    mut git: impl FnMut(&[&str], &[u8], Option<usize>) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    identifiers::full_oid(oid)?;
+    crate::relative_path(path)?;
+    immutable_limit(limit)?;
+    let query = format!("{oid}:{path}\0");
+    let metadata = git(&["cat-file", "--batch-check", "-z"], query.as_bytes(), None)?;
+    let decoded = std::str::from_utf8(&metadata)
+        .ok()
+        .map(|text| text.strip_suffix('\n').map(|row| row.split(' ').collect()));
+    let (id, size) = immutable_fields(decoded, oid.len())?;
+    read_immutable(
+        size,
+        size.parse::<usize>().ok().map(|n| (n, n.to_string())),
+        limit,
+        |length| format!("immutable input {path} has {length} bytes; declared limit is {limit}"),
+        |length, bound| {
+            let object = BlobObject {
+                oid: id.into(),
+                length,
+            };
+            let bytes = git(&["cat-file", "blob", &object.oid], &[], Some(bound))?;
+            let matched = object.matches(&bytes);
+            Ok(immutable_bytes(bytes, matched)?)
+        },
+    )
+}

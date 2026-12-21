@@ -22,6 +22,53 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn object_reads_stop_before_forbidden_calls() {
+    use checkout::git_objects::*;
+    let oversized = |n: usize| -> (s: String) requires n == 7, ensures s@ == "large"@,
+        { "large".to_string() };
+    let never = |_: usize, _: usize| -> Result<u8,String> requires false, { panic!() };
+    let rejected = read_immutable("7", Some((7,"7".to_string())), 6, oversized, never);
+    assert(rejected is Err && rejected->Err_0@ == "large"@);
+    let unused = |_: usize| -> String requires false, { panic!() };
+    let read = |n: usize, cap: usize| -> (out: Result<u8,String>)
+        requires n == 0 && cap == 1, ensures out == Ok::<u8,String>(3), { Ok(3) };
+    let empty = read_immutable("0", Some((0,"0".to_string())), 1, unused, read);
+    assert(empty == Ok::<u8,String>(3));
+    let skip = || -> u8 requires false, { panic!() };
+    let observed = || -> (out: u8) ensures out == 5, { 5 };
+    let actual = bound_read(true, skip, observed);
+    assert(actual == 5);
+    let old = [6u8];
+    let other = [7u8];
+    let no_hash = |_: &[u8]| -> bool requires false, { panic!() };
+    let keep = retain_object("x","y",Some(old.as_slice()),other.as_slice(),no_hash);
+    assert(keep is Ok && keep->Ok_0 is Some && keep->Ok_0->Some_0@ == old@);
+}
+
+fn object_receipts_and_snapshot_budgets() {
+    use checkout::git_objects::*;
+    let frame = [88u8, 72u8, 0u8, 10u8];
+    let header = [72u8];
+    assert(frame@.subrange(1,2) =~= header@);
+    assert(frame@.subrange(2,3)[0] == 0);
+    let exact = batch_payload(frame.as_slice(),1,header.as_slice(),1);
+    assert(exact is Ok && exact->Ok_0.0 == 2 && exact->Ok_0.1 == 3 && exact->Ok_0.2@[0] == 0);
+    let short = batch_payload(frame.as_slice(),1,header.as_slice(),2);
+    assert(short is Err);
+    let fits = next_total(3,2,4,10);
+    let over = next_total(3,2,4,9);
+    let wrapped = next_total(0,1,usize::MAX,usize::MAX);
+    assert(fits == Some(10usize) && over is None && wrapped is None);
+    let exhausted = snapshot_allocation(4,4,"a","a",4,4);
+    assert(exhausted == Ok::<(u64,Option<usize>),&str>((0,Some(0))));
+    let external = snapshot_allocation(4,4,"a","a",4,3);
+    assert(external == Ok::<(u64,Option<usize>),&str>((0,None)));
+    let wrong = snapshot_allocation(4,4,"b","a",3,4);
+    assert(wrong == Err::<(u64,Option<usize>),&str>("snapshot object metadata differs from fixed tree"));
+    let too_large = snapshot_allocation(4,4,"a","a",3,4);
+    assert(too_large is Err);
+}
+
 fn require_observed(value: bool) requires value, { if !value { panic!(); } }
 
 fn checkout_rejects_stale_or_undeclared_children_without_reading() {
@@ -166,6 +213,94 @@ fn checkout_matches_known_git_blob_ids_in_both_object_formats() {
                 .is_empty()
         );
     }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn registered_objects_bind_exact_frames_and_reject_trailing_data() {
+    use chrono_harness::facts::acquire_registry_blobs;
+    let commit = "a".repeat(40);
+    let oid = "ce013625030ba8dba906f756967f9e9ca394464a";
+    let paths = ["one".to_string(), "two".to_string(), "three".to_string()];
+    let header = format!("{oid} blob 6\n");
+    let frame = format!("{header}hello\n\n");
+    let body = frame.repeat(3);
+    let read = |stream: &[u8]| {
+        let mut calls = 0;
+        let result = acquire_registry_blobs(
+            &commit,
+            &paths,
+            273,
+            |args, stdin| {
+                calls += 1;
+                match calls {
+                    1 => {
+                        assert_eq!(args, ["cat-file", "--batch-check"]);
+                        assert_eq!(
+                            stdin,
+                            format!("{commit}:one\n{commit}:two\n{commit}:three\n").as_bytes()
+                        );
+                        Ok((0, header.repeat(3).into_bytes()))
+                    }
+                    2 => {
+                        assert_eq!(args, ["cat-file", "--batch"]);
+                        assert_eq!(stdin, format!("{oid}\n").repeat(3).as_bytes());
+                        Ok((1, stream.to_vec()))
+                    }
+                    _ => panic!("unexpected extra read"),
+                }
+            },
+            str::to_owned,
+        );
+        assert_eq!(calls, 2);
+        result
+    };
+    let rows = read(body.as_bytes()).unwrap();
+    assert_eq!(rows.len(), paths.len());
+    for (row, path) in rows.iter().zip(&paths) {
+        assert_eq!(&row.path, path);
+        assert_eq!(row.bytes, b"hello\n");
+    }
+    for (bytes, expected) in [
+        (&body.as_bytes()[..body.len() - 2], "truncated batch blob"),
+        (
+            &body.as_bytes()[..body.len() - 1],
+            "batch blob bytes/terminator mismatch",
+        ),
+        (b"bad header".as_slice(), "batch blob header mismatch"),
+        (format!("{body}x").as_bytes(), "trailing batch blob output"),
+        (
+            body.replacen("hello", "HELLO", 1).as_bytes(),
+            "batch blob bytes/terminator mismatch",
+        ),
+    ] {
+        assert_eq!(read(bytes).err().as_deref(), Some(expected));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn immutable_input_rejects_bad_budgets_before_metadata_and_noncanonical_lengths_before_data() {
+    use chrono_harness::facts::acquire_immutable_input;
+    let commit = "a".repeat(40);
+    for limit in [0, 67108865] {
+        let err = acquire_immutable_input(&commit, "one", limit, |_, _, _| {
+            panic!("unexpected metadata read")
+        })
+        .unwrap_err();
+        assert_eq!(err, "invalid immutable input limit");
+    }
+    let mut calls = 0;
+    let err = acquire_immutable_input(&commit, "one", 1, |args, stdin, limit| {
+        calls += 1;
+        assert_eq!(args, ["cat-file", "--batch-check", "-z"]);
+        assert_eq!(stdin, format!("{commit}:one\0").as_bytes());
+        assert_eq!(limit, None);
+        Ok(format!("{commit} blob 02\n").into_bytes())
+    })
+    .unwrap_err();
+    assert_eq!(calls, 1);
+    assert_eq!(err, "noncanonical immutable input length");
 }
 
 #[cfg(not(verus_keep_ghost))]
