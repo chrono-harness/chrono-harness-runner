@@ -14,7 +14,9 @@
     "runner-core",
     "identifier-library",
     "maintenance-notice",
-    "maintenance-notice-tests"
+    "maintenance-notice-tests",
+    "cargo-root-bindings",
+    "cargo-root-bindings-tests"
   ],
   "projects": [
     {
@@ -177,28 +179,6 @@
             "crates/runner/src/verified_paths.rs",
             "-o",
             "{operation_state}/verify.report-paths.rlib",
-            "-Zchecksum-hash-algorithm=sha256"
-          ],
-          "output_contract": {
-            "version": "0.2026.12.06.d8ac11a",
-            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
-          }
-        },
-        "verify_cargo_root_bindings": {
-          "operation": "verify.cargo-root-bindings",
-          "tool": "verus",
-          "argv": [
-            "--crate-type=lib",
-            "--no-cheating",
-            "--no-external-by-default",
-            "--num-threads",
-            "2",
-            "--output-json",
-            "--compile",
-            "--emit=link={operation_state}/verify.cargo-root-bindings.rlib,dep-info={operation_state}/verify.cargo-root-bindings.rlib.d",
-            ".chrono-harness/ci/cargo-root-proof.rs",
-            "-o",
-            "{operation_state}/verify.cargo-root-bindings.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {
@@ -643,6 +623,53 @@
             "rust-contracts",
             ".chrono-harness/rust-contracts.json",
             "maintenance-notice"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cargo-root-bindings",
+      "kind": "production",
+      "path": ".chrono-harness/ci/cargo-root-proof.rs",
+      "test_project": "cargo-root-bindings-tests",
+      "actions": {
+        "verify": {
+          "operation": "verify.cargo-root-bindings",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.cargo-root-bindings.rlib,dep-info={operation_state}/verify.cargo-root-bindings.rlib.d",
+            ".chrono-harness/ci/cargo-root-proof.rs",
+            "-o",
+            "{operation_state}/verify.cargo-root-bindings.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "cargo-root-bindings-tests",
+      "kind": "test",
+      "path": "crates/runner-tests/tests/support/cargo_archive_case.rs",
+      "tests_for": "cargo-root-bindings",
+      "actions": {
+        "execute": {
+          "operation": "validate.rust-contracts.cargo-root-bindings",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "cargo-root-bindings"
           ]
         }
       }

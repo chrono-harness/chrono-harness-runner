@@ -175,6 +175,172 @@ pub fn cargo_bin<'a>(rows: &[CargoBinRow<'a>], manifest: &str, source: Option<&s
     }
 }
 
+pub fn original_matches(length: Option<u64>, bytes: usize, claimed: Option<&str>, digest: &str)
+    -> (matches: bool)
+    ensures matches == (length == Some(bytes as u64) && claimed is Some && claimed.unwrap()@ == digest@),
+{
+    length == Some(bytes as u64) && match claimed {
+        Some(hash) => str::eq(hash, digest), None => false,
+    }
+}
+
+/// A later record cannot replace the build chosen by the first record.
+pub fn bind_build<T, F>(first: Option<T>, same: bool, read: F) -> (out: Result<T, String>)
+    where F: FnOnce() -> Result<T, String>,
+    requires read.requires(()),
+    ensures match first {
+        None => read.ensures((), out),
+        Some(original) => if same { out == Ok::<T, String>(original) }
+            else { out is Err && out->Err_0@ == "Cargo proof roots were collected from different builds"@ },
+    },
+{
+    match first {
+        None => read(),
+        Some(original) => if same { Ok(original) }
+            else { Err("Cargo proof roots were collected from different builds".to_string()) },
+    }
+}
+
+pub fn check_registered(bounds: bool, count: usize, distinct: usize, canonical: bool)
+    -> (out: Result<(), String>)
+    ensures (out is Ok) == (bounds && count == distinct && canonical),
+        out is Err ==> out->Err_0@ == "invalid registered Cargo proof roots or output bound"@,
+{
+    if bounds && count == distinct && canonical { Ok(()) }
+    else { Err("invalid registered Cargo proof roots or output bound".to_string()) }
+}
+
+pub fn root_sources<S, T, C, O>(candidate: Option<Option<S>>, encode: C, original: O)
+    -> (out: Result<T, String>)
+    where C: FnOnce(S) -> Result<T, String>, O: FnOnce() -> Result<T, String>,
+    requires forall|t: S| encode.requires((t,)), original.requires(()),
+    ensures match candidate {
+        None => original.ensures((), out),
+        Some(None) => out is Err && out->Err_0@ == "Cargo root missing candidate source selection"@,
+        Some(Some(t)) => encode.ensures((t,), out),
+    },
+{
+    match candidate {
+        None => original(),
+        Some(None) => Err("Cargo root missing candidate source selection".to_string()),
+        Some(Some(t)) => encode(t),
+    }
+}
+
+/// Both maps arrive in key order. Compare the path as well as the reported identity.
+pub fn same_reports(expected: &[(&String, &String)], actual: &[(&String, &String)])
+    -> (same: bool)
+    ensures same == (expected.len() == actual.len()
+        && forall|i: int| 0 <= i < expected.len() ==> (
+            #[trigger] expected@[i].0@ == actual@[i].0@ && expected@[i].1@ == actual@[i].1@)),
+{
+    if expected.len() != actual.len() { return false; }
+    let mut i = 0usize;
+    while i < expected.len()
+        invariant expected.len() == actual.len(), i <= expected.len(),
+            forall|j: int| 0 <= j < i ==> (
+                #[trigger] expected@[j].0@ == actual@[j].0@ && expected@[j].1@ == actual@[j].1@),
+        decreases expected.len() - i,
+    {
+        if *expected[i].0 != *actual[i].0 || *expected[i].1 != *actual[i].1 { return false; }
+        assert forall|j: int| 0 <= j < i + 1 implies (
+            #[trigger] expected@[j].0@ == actual@[j].0@ && expected@[j].1@ == actual@[j].1@) by {
+            if j >= i { assert(j == i); }
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn bin_output<'a, W>(bin: CargoBin<'a>, write: W) -> (out: Result<(), (u8, String)>)
+    where W: FnOnce(&'a str) -> Result<(), (u8, String)>,
+    requires forall|path: &'a str| write.requires((path,)),
+    ensures match bin {
+        CargoBin::Executable(path) => write.ensures((path,), out),
+        CargoBin::Missing => out is Err && out->Err_0.0 == 5
+            && out->Err_0.1@ == "expected one Cargo bin artifact, found none"@,
+        CargoBin::Duplicate => out is Err && out->Err_0.0 == 5
+            && out->Err_0.1@ == "expected one Cargo bin artifact, found duplicates"@,
+        CargoBin::NoExecutable => out is Err && out->Err_0.0 == 1
+            && out->Err_0.1@ == "Cargo bin artifact has no executable"@,
+    },
+{
+    match bin {
+        CargoBin::Missing => Err((5, "expected one Cargo bin artifact, found none".to_string())),
+        CargoBin::Duplicate => Err((5, "expected one Cargo bin artifact, found duplicates".to_string())),
+        CargoBin::NoExecutable => Err((1, "Cargo bin artifact has no executable".to_string())),
+        CargoBin::Executable(path) => write(path),
+    }
+}
+
+pub fn compiler_check<R, C, D>(roots: Option<R>, success: bool, group: C, direct: D)
+    -> (out: Result<(), String>)
+    where C: FnOnce(R) -> Result<(), String>, D: FnOnce() -> Result<(), String>,
+    requires forall|r: R| group.requires((r,)), direct.requires(()),
+    ensures match roots {
+        None => direct.ensures((), out),
+        Some(r) => if success { group.ensures((r,), out) }
+            else { out is Err && out->Err_0@ == "Cargo proof operation did not return a successful group"@ },
+    },
+{
+    match roots {
+        None => direct(),
+        Some(r) => if success { group(r) }
+            else { Err("Cargo proof operation did not return a successful group".to_string()) },
+    }
+}
+
+pub fn direct_observations<D, A, F>(group: bool, observe: F) -> (out: (Option<D>, Option<A>))
+    where F: FnOnce() -> (Option<D>, Option<A>),
+    requires observe.requires(()),
+    ensures if group { out.0 is None && out.1 is None } else { observe.ensures((), out) },
+{
+    if group { (None, None) } else { observe() }
+}
+
+
+pub fn unpack_original<F>(ordered: bool, size: Option<usize>, unpack: F)
+    -> (out: Result<Vec<u8>, String>)
+    where F: FnOnce(usize) -> Result<Vec<u8>, String>,
+    requires forall|n: usize| unpack.requires((n,)),
+    ensures if !ordered {
+        out is Err && out->Err_0@ == "Cargo proof roots differ from the registered method"@
+    } else { match size {
+        None => out is Err && out->Err_0@ == "Cargo original exceeds the collector bound"@,
+        Some(n) => exists|raw: Result<Vec<u8>, String>| #[trigger] unpack.ensures((n,), raw)
+            && match raw {
+                Err(_) => out == raw,
+                Ok(bytes) => if bytes.len() == n { out == raw }
+                    else { out is Err && out->Err_0@ == "Cargo original length differs"@ },
+            },
+    } },
+{
+    if !ordered { return Err("Cargo proof roots differ from the registered method".to_string()); }
+    let n = match size {
+        None => return Err("Cargo original exceeds the collector bound".to_string()),
+        Some(n) => n,
+    };
+    let raw = unpack(n);
+    assert(unpack.ensures((n,), raw));
+    match raw {
+        Err(e) => Err(e),
+        Ok(bytes) => if bytes.len() == n { Ok(bytes) }
+            else { Err("Cargo original length differs".to_string()) },
+    }
+}
+
+pub fn collect_root<T>(rows: &mut Vec<T>, previous: Option<usize>, root: T)
+    -> (out: Result<(), String>)
+    ensures if previous is Some {
+        out is Err && out->Err_0@ == "duplicate collected Cargo source root"@
+            && final(rows)@ == old(rows)@
+    } else { out is Ok && final(rows)@ == old(rows)@.push(root) },
+{
+    if previous.is_some() { return Err("duplicate collected Cargo source root".to_string()); }
+    rows.push(root);
+    Ok(())
+}
+
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -280,6 +446,7 @@ struct CargoArchiveFormatter;
 
 #[cfg(not(verus_keep_ghost))]
 impl serde_json::ser::Formatter for CargoArchiveFormatter {
+    // verus-boundary 5222b010894895ff4b5826364d31294d0ddbb1277c32ae431e2c04390bb741f1 Serialize non-ASCII JSON fragments as UTF-16 escapes through the serde writer.
     fn write_string_fragment<W: Write + ?Sized>(
         &mut self,
         writer: &mut W,
@@ -300,6 +467,7 @@ impl serde_json::ser::Formatter for CargoArchiveFormatter {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b4e59f0a9fa82cd09ce96551d0abc8331200fcf77b99a758685fc483ef86251d Supply the platform path error formatter to the archive writer.
 pub fn pack_cargo_roots(
     records: &std::path::Path,
     requested: &[String],
@@ -310,6 +478,7 @@ pub fn pack_cargo_roots(
 
 /// The original Python command attaches both observed paths to relative_to failures.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d185107f30a3901a6a792c9fd70266dea6e244a2d4611480426551649b5dd134 Stream ordered JSON and canonical filesystem paths through bind_build, collect_root and collect_in_plan_order before zlib serialization.
 pub fn pack_cargo_roots_with_path_error(
     records: &std::path::Path,
     requested: &[String],
@@ -331,11 +500,15 @@ pub fn pack_cargo_roots_with_path_error(
             .ok_or_else(|| format!("invalid Cargo {name}"))
     };
     let matches = |bytes: &[u8], value: &Value, length: &str| {
-        value[length].as_u64() == Some(bytes.len() as u64)
-            && value["sha256"].as_str() == Some(crate::sha256(bytes).as_str())
+        original_matches(
+            value[length].as_u64(),
+            bytes.len(),
+            value["sha256"].as_str(),
+            &crate::sha256(bytes),
+        )
     };
     let selection_error = "Cargo proof root selection differs from its registration";
-    let mut receipt = None;
+    let mut receipt: Option<(Value, Ordered<'static>, PathBuf, Value)> = None;
     let mut rows = Vec::new();
     let mut indices = BTreeMap::new();
     let lines = read(records)?;
@@ -359,7 +532,10 @@ pub fn pack_cargo_roots_with_path_error(
             .ok_or("missing Cargo receipt")?;
         let (_, binding) = fields.remove(position);
         let observed = serde_json::to_value(binding).map_err(|e| e.to_string())?;
-        if receipt.is_none() {
+        let same = receipt
+            .as_ref()
+            .is_some_and(|(first, _, _, _)| first == &observed);
+        receipt = Some(bind_build(receipt, same, || {
             let raw = read(std::path::Path::new(&field(&observed, "path")?))?;
             if !matches(&raw, &observed, "length") {
                 return Err("Cargo build receipt changed after collection".into());
@@ -376,17 +552,9 @@ pub fn pack_cargo_roots_with_path_error(
                 stdout: Value,
             }
             let build: BuildReceipt = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-            receipt = Some((
-                observed.clone(),
-                original,
-                build.process.cwd,
-                build.process.stdout,
-            ));
-        }
-        let (first, _, cwd, _) = receipt.as_ref().ok_or(selection_error)?;
-        if first != &observed {
-            return Err("Cargo proof roots were collected from different builds".into());
-        }
+            Ok((observed, original, build.process.cwd, build.process.stdout))
+        })?);
+        let (_, _, cwd, _) = receipt.as_ref().ok_or(selection_error)?;
         let target = fields
             .iter()
             .find_map(|(key, value)| match key {
@@ -403,13 +571,15 @@ pub fn pack_cargo_roots_with_path_error(
             .strip_prefix(cwd)
             .map_err(|e| path_error(&source, cwd, e))?;
         let path = path.to_str().ok_or("non-UTF-8 Cargo root")?.to_owned();
-        if indices.insert(path.clone(), rows.len()).is_some() {
-            return Err("duplicate collected Cargo source root".into());
-        }
-        rows.push(ArchiveRoot {
-            path,
-            original: Ordered::Map(fields),
-        });
+        let previous = indices.insert(path.clone(), rows.len());
+        collect_root(
+            &mut rows,
+            previous,
+            ArchiveRoot {
+                path,
+                original: Ordered::Map(fields),
+            },
+        )?;
     }
     let (_, receipt, cwd, stdout) = receipt.ok_or(selection_error)?;
     let positions: Option<Vec<usize>> = requested
@@ -457,6 +627,7 @@ pub fn pack_cargo_roots_with_path_error(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 788d7f2039e08c83c5f0039c6047c093d80a8dbe33e660f30ff301bf13ced10e Bridge JSON, bounded decompression and bootstrap transport to unpack_original, root_sources and same_reports.
 pub(crate) fn validate_cargo(
     stdout: &[u8],
     roots: &[String],
@@ -465,33 +636,30 @@ pub(crate) fn validate_cargo(
     candidate: Option<&Bindings>,
     root: &std::path::Path,
 ) -> Result<(), String> {
-    if !within_group_bounds(roots, stdout.len(), limit)
-        || roots
+    check_registered(
+        within_group_bounds(roots, stdout.len(), limit),
+        roots.len(),
+        roots
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != roots.len()
-        || !roots
+            .len(),
+        roots
             .iter()
-            .all(|r| verifier::sources::canonical_source_name(r))
-    {
-        return Err("invalid registered Cargo proof roots or output bound".into());
-    }
-    let archive: CargoArchive = serde_json::from_slice(stdout).map_err(|e| e.to_string())?;
-    if !registered_order(&archive.roots, roots) {
-        return Err("Cargo proof roots differ from the registered method".into());
-    }
-    let size = collector_size(archive.receipt["process"]["stdout"]["size"].as_u64())
-        .ok_or("Cargo original exceeds the collector bound")?;
-    let compressed = crate::full::artifact_bytes(
-        &serde_json::json!({"cargo": archive.cargo_stdout_zlib_hex}),
-        "cargo",
+            .all(|r| verifier::sources::canonical_source_name(r)),
     )?;
-    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&compressed, size)
-        .map_err(|_| "invalid compressed Cargo original")?;
-    if raw.len() != size {
-        return Err("Cargo original length differs".into());
-    }
+    let archive: CargoArchive = serde_json::from_slice(stdout).map_err(|e| e.to_string())?;
+    let raw = unpack_original(
+        registered_order(&archive.roots, roots),
+        collector_size(archive.receipt["process"]["stdout"]["size"].as_u64()),
+        |size| {
+            let compressed = crate::full::artifact_bytes(
+                &serde_json::json!({"cargo": archive.cargo_stdout_zlib_hex}),
+                "cargo",
+            )?;
+            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&compressed, size)
+                .map_err(|_| "invalid compressed Cargo original".to_string())
+        },
+    )?;
     let mut selected = Vec::new();
     let mut expected = BTreeMap::new();
     for row in archive.roots {
@@ -500,21 +668,19 @@ pub(crate) fn validate_cargo(
             .as_str()
             .ok_or("missing original Verus result")?;
         expected.insert(path.clone(), report.to_owned());
-        let sources = if let Some(all) = candidate {
-            serde_json::to_value(
-                all.get(path)
-                    .ok_or("Cargo root missing candidate source selection")?,
-            )
-            .map_err(|e| e.to_string())?
-        } else {
-            let source = row.original["target"]["source"]
-                .as_str()
-                .ok_or("missing original Cargo root")?;
-            let id = archive.receipt["files"]
-                .get(source)
-                .ok_or("missing compiled Cargo root identity")?;
-            serde_json::json!({path:id})
-        };
+        let sources = root_sources(
+            candidate.map(|all| all.get(path)),
+            |bindings| serde_json::to_value(bindings).map_err(|e| e.to_string()),
+            || {
+                let source = row.original["target"]["source"]
+                    .as_str()
+                    .ok_or("missing original Cargo root")?;
+                let id = archive.receipt["files"]
+                    .get(source)
+                    .ok_or("missing compiled Cargo root identity")?;
+                Ok(serde_json::json!({path:id}))
+            },
+        )?;
         selected.push(serde_json::json!({"path":path,"original":row.original,"sources":sources}));
     }
     let input = serde_json::json!({"receipt":archive.receipt,"stdout":std::str::from_utf8(&raw).map_err(|e|e.to_string())?,"contract":contract,"roots":selected});
@@ -526,7 +692,10 @@ pub(crate) fn validate_cargo(
     )?;
     let verified: BTreeMap<String, String> =
         serde_json::from_slice(&result).map_err(|e| e.to_string())?;
-    if expected != verified {
+    if !same_reports(
+        &expected.iter().collect::<Vec<_>>(),
+        &verified.iter().collect::<Vec<_>>(),
+    ) {
         return Err("Cargo collector reply differs from requested root reports".into());
     }
     Ok(())
@@ -537,6 +706,7 @@ pub(crate) struct CompilerReportReader;
 
 #[cfg(not(verus_keep_ghost))]
 impl verifier::CompilerReportRead for CompilerReportReader {
+    // verus-boundary 17acef1de75bbf2431ba5e3cd360fa8cabb423c8fefe18f7e182d0f44c2b3f51 Deserialize Verus compiler JSON using serde.
     fn decode(&self, bytes: &[u8]) -> Option<verifier::CompilerReport> {
         serde_json::from_slice(bytes).ok()
     }
@@ -544,6 +714,7 @@ impl verifier::CompilerReportRead for CompilerReportReader {
 
 #[cfg(not(verus_keep_ghost))]
 impl verifier::CompilerRowRead for CompilerReportReader {
+    // verus-boundary 6584b30b47117a018e6edd6f32ace502a85fb135266b59a9284e803f376876d8 Pass a UTF-8 report row to the byte decoder.
     fn decode(&self, text: &str) -> Option<verifier::CompilerReport> {
         verifier::CompilerReportRead::decode(self, text.as_bytes())
     }
@@ -552,6 +723,7 @@ impl verifier::CompilerRowRead for CompilerReportReader {
 // Cargo stdout and JSON decoding are the wire boundary. Decode the entire stream before
 // reporting selection errors, including when a matching record precedes malformed input.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 564c16cac1d938339c91e70cfa03ddccd39014db217a137650f8a40270fc500f Decode the complete Cargo JSON stream and write the path selected by cargo_bin and bin_output.
 pub fn select_cargo_bin(
     input: impl Read,
     mut output: impl Write,
@@ -579,20 +751,15 @@ pub fn select_cargo_bin(
             }
         })
         .collect::<Vec<_>>();
-    match cargo_bin(&rows, manifest, source) {
-        CargoBin::Missing => Err((5, "expected one Cargo bin artifact, found none".into())),
-        CargoBin::Duplicate => Err((
-            5,
-            "expected one Cargo bin artifact, found duplicates".into(),
-        )),
-        CargoBin::NoExecutable => Err((1, "Cargo bin artifact has no executable".into())),
-        CargoBin::Executable(path) => output
+    bin_output(cargo_bin(&rows, manifest, source), |path| {
+        output
             .write_all(path.as_bytes())
-            .map_err(|error| (2, error.to_string())),
-    }
+            .map_err(|error| (2, error.to_string()))
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary fbed306c9c79555d3a51a611398032e95c5da778633bea4ff3f2bffc539aa34d Map tagged compiler JSON requests to verifier APIs, direct_observations and compiler_check and encode their replies.
 pub fn serve(operation: &str, input: impl Read, output: impl Write) -> Result<(), String> {
     match operation {
         "observed-tool-v1" => {
@@ -667,25 +834,27 @@ pub fn serve(operation: &str, input: impl Read, output: impl Write) -> Result<()
                     limit,
                 } => {
                     let root = std::env::current_dir().map_err(|e| e.to_string())?;
-                    if cargo_roots(&argv).is_some() {
-                        return serde_json::to_writer(
-                            output,
-                            &serde_json::json!({"dependency":null,"artifact":null}),
-                        )
-                        .map_err(|e| e.to_string());
-                    }
-                    let files = CompilerFiles(&root);
-                    let contract = Some(contract);
-                    let dependency = verifier::sources::observe_dependency(
-                        &contract,
-                        &argv,
-                        exit,
-                        process_failed,
-                        limit,
-                        &files,
-                    );
-                    let artifact =
-                        verifier::observe_artifact(&contract, &argv, exit, process_failed, &files);
+                    let (dependency, artifact) =
+                        direct_observations(cargo_roots(&argv).is_some(), || {
+                            let files = CompilerFiles(&root);
+                            let contract = Some(contract);
+                            let dependency = verifier::sources::observe_dependency(
+                                &contract,
+                                &argv,
+                                exit,
+                                process_failed,
+                                limit,
+                                &files,
+                            );
+                            let artifact = verifier::observe_artifact(
+                                &contract,
+                                &argv,
+                                exit,
+                                process_failed,
+                                &files,
+                            );
+                            (dependency, artifact)
+                        });
                     serde_json::to_writer(
                         output,
                         &serde_json::json!({"dependency":dependency,"artifact":artifact}),
@@ -706,38 +875,39 @@ pub fn serve(operation: &str, input: impl Read, output: impl Write) -> Result<()
                     limit,
                     artifact,
                 } => {
-                    if let Some(roots) = cargo_roots(&argv) {
-                        if !successful_group(
+                    compiler_check(
+                        cargo_roots(&argv),
+                        successful_group(
                             exit,
                             process_failed,
                             dependency.is_some(),
                             artifact.is_some(),
-                        ) {
-                            return Err(
-                                "Cargo proof operation did not return a successful group".into()
-                            );
-                        }
-                        let root = std::env::current_dir().map_err(|e| e.to_string())?;
-                        validate_cargo(
-                            &stdout,
-                            roots,
-                            contract.as_ref().ok_or("missing Cargo proof contract")?,
-                            limit,
-                            None,
-                            &root,
-                        )?;
-                        return serde_json::to_writer(output, &()).map_err(|e| e.to_string());
-                    }
-                    verifier::admit_original_output(
-                        &contract,
-                        &stdout,
-                        &CompilerReportReader,
-                        &argv,
-                        exit,
-                        process_failed,
-                        &dependency,
-                        limit,
-                        &artifact,
+                        ),
+                        |roots| {
+                            let root = std::env::current_dir().map_err(|e| e.to_string())?;
+                            validate_cargo(
+                                &stdout,
+                                roots,
+                                contract.as_ref().ok_or("missing Cargo proof contract")?,
+                                limit,
+                                None,
+                                &root,
+                            )
+                        },
+                        || {
+                            verifier::admit_original_output(
+                                &contract,
+                                &stdout,
+                                &CompilerReportReader,
+                                &argv,
+                                exit,
+                                process_failed,
+                                &dependency,
+                                limit,
+                                &artifact,
+                            )
+                            .map(|_| ())
+                        },
                     )?;
                     serde_json::to_writer(output, &()).map_err(|e| e.to_string())
                 }
@@ -751,6 +921,7 @@ pub fn serve(operation: &str, input: impl Read, output: impl Write) -> Result<()
 struct CompilerFiles<'a>(&'a std::path::Path);
 #[cfg(not(verus_keep_ghost))]
 impl verifier::sources::DependencyRead for CompilerFiles<'_> {
+    // verus-boundary bb8118ab81ea1e7022186919ab0c7c33326965b64630fcc2ca6f44fa970d27fc Read at most the supplied limit from the native dependency file.
     fn read(&self, path: &[u8], limit: u64) -> Result<Vec<u8>, String> {
         std::str::from_utf8(path)
             .map_err(|e| e.to_string())
@@ -767,6 +938,7 @@ impl verifier::sources::DependencyRead for CompilerFiles<'_> {
 
 #[cfg(not(verus_keep_ghost))]
 impl verifier::ArtifactRead for CompilerFiles<'_> {
+    // verus-boundary 9f6dad4a1a596665420baec8fd3375522fa979fc920d5fc07d2dd59a6c82242a Resolve the native artifact path with the host symlink guard and read its identity.
     fn identity(&self, path: &[u8]) -> Result<(Vec<u8>, u64), String> {
         std::str::from_utf8(path)
             .map_err(|e| e.to_string())

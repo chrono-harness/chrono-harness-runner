@@ -101,6 +101,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -149,6 +153,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -197,6 +205,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -245,6 +257,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -293,6 +309,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -346,6 +366,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -628,6 +652,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -732,6 +760,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -784,6 +816,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -836,6 +872,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -888,6 +928,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -940,6 +984,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -992,6 +1040,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -1044,6 +1096,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -1096,6 +1152,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -1186,6 +1246,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -1450,13 +1514,17 @@
     },
     {
       "path": "crates/runner-tests/tests/support/cargo_archive_case.rs",
-      "owner": "runner",
+      "owner": "cargo-root-bindings-tests",
       "surface": "test",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -1856,6 +1924,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -2856,6 +2928,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -3027,7 +3103,7 @@
     },
     {
       "path": "crates/runner/src/git_facts_output.rs",
-      "owner": "runner-core",
+      "owner": "cargo-root-bindings",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -3038,6 +3114,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -3310,13 +3390,17 @@
     },
     {
       "path": "crates/runner/src/installed_query.rs",
-      "owner": "runner-core",
+      "owner": "cargo-root-bindings",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -3412,6 +3496,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -4123,7 +4211,7 @@
     },
     {
       "path": "crates/runner/src/route_evidence.rs",
-      "owner": "runner-core",
+      "owner": "cargo-root-bindings",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -4134,6 +4222,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -4743,6 +4835,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -4815,17 +4911,21 @@
     },
     {
       "path": ".chrono-harness/ci/cargo-root-proof.rs",
-      "owner": "runner-core",
+      "owner": "cargo-root-bindings",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
-        "role": "specification",
+        "role": "program",
         "roots": [
           {
             "path": ".chrono-harness/ci/cargo-root-proof.rs",
@@ -4871,6 +4971,10 @@
         {
           "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
         }
       ],
       "verification": {
@@ -5041,6 +5145,10 @@
     {
       "test": "maintenance-notice-tests",
       "cost": "unmeasured"
+    },
+    {
+      "test": "cargo-root-bindings-tests",
+      "cost": "unmeasured"
     }
   ],
   "execution_plans": {
@@ -5131,6 +5239,14 @@
         "verify.maintenance-notice",
         "verify.maintenance-notice-tests",
         "validate.rust-contracts.maintenance-notice"
+      ],
+      "timeout_seconds": 1800,
+      "output_limit_bytes": 1048576
+    },
+    "test:cargo-root-bindings-tests": {
+      "operations": [
+        "verify.cargo-root-bindings",
+        "validate.rust-contracts.cargo-root-bindings"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
