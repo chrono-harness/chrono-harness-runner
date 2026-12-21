@@ -1,0 +1,684 @@
+//! Bounded writes through an existing publication capability.
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
+
+verus! {
+
+pub(crate) fn checked_length(stable: Result<(),String>, bytes: u64, limit: u64)
+    -> (out: Result<(),String>)
+    ensures match stable {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(()) => if bytes > limit {
+            out is Err && out->Err_0@ == "output byte capacity exceeded before writing"@
+        } else { out is Ok },
+    },
+{
+    stable?;
+    if bytes > limit { return Err("output byte capacity exceeded before writing".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn charge<F>(written: u64, length: u64, nodes: usize, max_nodes: usize,
+    limit: u64, lease: F) -> (out: Result<(u64,usize),String>)
+    where F: FnOnce() -> Result<(),String>,
+    requires written + length <= u64::MAX ==> lease.requires(()),
+    ensures if written + length > u64::MAX {
+        out is Err && out->Err_0@ == "output byte overflow"@
+    } else {
+        exists|status: Result<(),String>| #[trigger] lease.ensures((),status) && match status {
+            Err(e) => out == Err::<(u64,usize),String>(e),
+            Ok(()) => if written + length > limit {
+                out is Err && out->Err_0@ == "output byte capacity exceeded before writing"@
+            } else if nodes >= max_nodes {
+                out is Err && out->Err_0@ == "output node capacity exceeded before writing"@
+            } else {
+                out is Ok && out->Ok_0.0 == written + length && out->Ok_0.1 == nodes + 1
+            },
+        }
+    },
+{
+    let Some(total) = written.checked_add(length) else {
+        return Err("output byte overflow".to_string());
+    };
+    let stable = lease();
+    assert(lease.ensures((),stable));
+    checked_length(stable, total, limit)?;
+    if nodes >= max_nodes { return Err("output node capacity exceeded before writing".to_string()); }
+    Ok((total,nodes + 1))
+}
+
+pub(crate) fn inside(tree: bool, owner: &[u8], path: &[u8]) -> (ok: bool)
+    ensures ok == (path@ == owner@ || (tree && path.len() > owner.len()
+        && path@.take(owner.len() as int) == owner@ && path@[owner.len() as int] == b'/')),
+{
+    if path.len() < owner.len() { return false; }
+    if path.len() > owner.len() && (!tree || path[owner.len()] != b'/') { return false; }
+    let mut i = 0;
+    while i < owner.len()
+        invariant i <= owner.len() <= path.len(),
+            path@.take(i as int) == owner@.take(i as int),
+        decreases owner.len() - i,
+    {
+        if path[i] != owner[i] {
+            assert(path@.take(owner.len() as int)[i as int] != owner@[i as int]);
+            return false;
+        }
+        assert(path@.take(i + 1) =~= owner@.take(i + 1));
+        i += 1;
+    }
+    assert(owner@.take(i as int) =~= owner@);
+    if i == path.len() { assert(path@.take(i as int) =~= path@); }
+    true
+}
+
+pub(crate) fn destination<T,I,W>(tree: bool, owner: &str, path: &str, identity: I, commit: W)
+    -> (out: Result<T,String>)
+    where I: FnOnce() -> Result<bool,String>, W: FnOnce() -> Result<T,String>,
+    requires identity.requires(()), identity.ensures((),Ok::<bool,String>(true)) ==> commit.requires(()),
+    ensures ({
+        let name = owner.spec_bytes();
+        let target = path.spec_bytes();
+        if target == name || (tree && target.len() > name.len()
+            && target.take(name.len() as int) == name && target[name.len() as int] == b'/') {
+            exists|id:Result<bool,String>| #[trigger] identity.ensures((),id) && match id {
+                Err(e) => out == Err::<T,String>(e),
+                Ok(false) => out is Err && out->Err_0@ == "publication output identity changed"@,
+                Ok(true) => commit.ensures((),out),
+            }
+        } else { out is Err && out->Err_0@ == "write outside exact output"@ }
+    }),
+{
+    if !inside(tree,owner.as_bytes(),path.as_bytes()) {
+        return Err("write outside exact output".to_string());
+    }
+    let same = identity();
+    assert(identity.ensures((),same));
+    if !same? { return Err("publication output identity changed".to_string()); }
+    commit()
+}
+
+pub(crate) fn authorize<T,S,C>(budget: Result<(u64,usize),String>, stable: S, resolve: C)
+    -> (out: Result<T,String>)
+    where S: FnOnce() -> Result<bool,String>, C: FnOnce((u64,usize)) -> Result<T,String>,
+    requires budget is Ok ==> stable.requires(()),
+        budget is Ok && stable.ensures((),Ok::<bool,String>(true)) ==> resolve.requires((budget->Ok_0,)),
+    ensures match budget {
+        Err(e) => out == Err::<T,String>(e),
+        Ok(next) => exists|ready: Result<bool,String>| #[trigger] stable.ensures((),ready)
+            && match ready {
+                Err(e) => out == Err::<T,String>(e),
+                Ok(false) => out is Err && out->Err_0@ == "output is not materialized"@,
+                Ok(true) => resolve.ensures((next,),out),
+            },
+    },
+{
+    let next = budget?;
+    let ready = stable();
+    assert(stable.ensures((),ready));
+    if !ready? { return Err("output is not materialized".to_string()); }
+    resolve(next)
+}
+
+pub(crate) fn regular<F>(file: bool, link: bool, reserve: F) -> (out: Result<(),String>)
+    where F: FnOnce() -> Result<(),String>,
+    requires file ==> reserve.requires(()),
+    ensures if file { reserve.ensures((),out) } else {
+        out is Err && out->Err_0@ == if link { "hard-link input must be a physical regular file"@ }
+            else { "fixture input must be a regular file"@ }
+    },
+{
+    if !file {
+        return Err(if link { "hard-link input must be a physical regular file" }
+                   else { "fixture input must be a regular file" }.to_string());
+    }
+    reserve()
+}
+
+pub(crate) fn exact_copy<R>(copied: Result<u64,String>, length: u64, read_extra: R)
+    -> (out: Result<(),String>)
+    where R: FnOnce() -> Result<usize,String>,
+    requires copied == Ok::<u64,String>(length) ==> read_extra.requires(()),
+    ensures match copied {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(n) => if n != length {
+            out is Err && out->Err_0@ == "fixture input length changed during bounded copy"@
+        } else {
+            exists|tail:Result<usize,String>| #[trigger] read_extra.ensures((),tail) && match tail {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(k) => if k == 0 { out is Ok } else {
+                    out is Err && out->Err_0@ == "fixture input length changed during bounded copy"@
+                },
+            }
+        },
+    },
+{
+    if copied? != length {
+        return Err("fixture input length changed during bounded copy".to_string());
+    }
+    let tail = read_extra();
+    assert(read_extra.ensures((),tail));
+    if tail? != 0 { return Err("fixture input length changed during bounded copy".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn sync_after<F>(written: Result<(),String>, sync: F) -> (out: Result<(),String>)
+    where F: FnOnce() -> Result<(),String>,
+    requires written is Ok ==> sync.requires(()),
+    ensures match written { Err(e) => out == Err::<(),String>(e), Ok(()) => sync.ensures((),out) },
+{
+    written?;
+    sync()
+}
+
+pub(crate) fn ensure_directory<F>(probe: Result<bool,(bool,String)>, create: F)
+    -> (out: Result<(),String>)
+    where F: FnOnce() -> Result<(),String>,
+    requires probe is Err && probe->Err_0.0 ==> create.requires(()),
+    ensures match probe {
+        Ok(true) => out is Ok,
+        Ok(false) => out is Err && out->Err_0@ == "fixture directory identity/type changed"@,
+        Err((missing,e)) => if missing { create.ensures((),out) } else { out == Err::<(),String>(e) },
+    },
+{
+    match probe {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("fixture directory identity/type changed".to_string()),
+        Err((true,_)) => create(),
+        Err((false,e)) => Err(e),
+    }
+}
+
+pub(crate) fn adopted<T,A,L>(publication: Option<T>, bounded: A, legacy: L)
+    -> (out: Result<(),String>)
+    where A: FnOnce(T) -> Result<(),String>, L: FnOnce() -> Result<(),String>,
+    requires publication is Some ==> bounded.requires((publication->Some_0,)),
+        publication is None ==> legacy.requires(()),
+    ensures match publication {
+        Some(p) => bounded.ensures((p,),out),
+        None => legacy.ensures((),out),
+    },
+{
+    match publication { Some(p) => bounded(p), None => legacy() }
+}
+
+/// Open only the admitted destination. Failed writes cannot reach sync.
+pub(crate) fn write_reserved<P,F,O,W,S>(path: Result<P,String>, open: O, write: W, sync: S)
+    -> (out: Result<(),String>)
+    where O: FnOnce(P) -> Result<F,String>, W: FnOnce(F) -> Result<F,String>,
+        S: FnOnce(F) -> Result<(),String>,
+    requires path is Ok ==> open.requires((path->Ok_0,)),
+        forall|file:F| path is Ok && #[trigger] open.ensures((path->Ok_0,),Ok::<F,String>(file))
+            ==> write.requires((file,)),
+        forall|file:F, data:F| path is Ok && #[trigger] open.ensures((path->Ok_0,),Ok::<F,String>(file))
+            && #[trigger] write.ensures((file,),Ok::<F,String>(data)) ==> sync.requires((data,)),
+    ensures match path {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(p) => exists|opened:Result<F,String>| #[trigger] open.ensures((p,),opened)
+            && match opened {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(file) => exists|written:Result<F,String>| #[trigger] write.ensures((file,),written)
+                    && match written {
+                        Err(e) => out == Err::<(),String>(e),
+                        Ok(data) => sync.ensures((data,),out),
+                    },
+            },
+    },
+{
+    let p = path?;
+    let opened = open(p);
+    assert(open.ensures((p,),opened));
+    let file = opened?;
+    let written = write(file);
+    assert(write.ensures((file,),written));
+    sync(written?)
+}
+
+/// Keep the capability alive through both transfers, including failed accounting.
+pub(crate) fn handoff<P,R,A,D,N>(publication: P, remembered: Result<(),String>, account: A, release: D, notify: N)
+    -> (out: Result<(),String>)
+    where A: FnOnce(&P) -> Result<(u64,usize),String>, D: FnOnce(P) -> R, N: FnOnce(R),
+    requires remembered is Ok ==> account.requires((&publication,)),
+        forall|stats:(u64,usize)| remembered is Ok &&
+            #[trigger] account.ensures((&publication,),Ok::<(u64,usize),String>(stats))
+            ==> release.requires((publication,)),
+        forall|root:R| #[trigger] release.ensures((publication,),root) ==> notify.requires((root,)),
+    ensures match remembered {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(()) => exists|record:Result<(u64,usize),String>|
+            #[trigger] account.ensures((&publication,),record) && match record {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(_) => out is Ok && exists|root:R| #[trigger] release.ensures((publication,),root)
+                    && notify.ensures((root,),()),
+            },
+    },
+{
+    remembered?;
+    let record = account(&publication);
+    assert(account.ensures((&publication,),record));
+    record?;
+    let root = release(publication);
+    assert(release.ensures((publication,),root));
+    notify(root);
+    Ok(())
+}
+
+pub(crate) fn keep_seconds(ordinary: u64, diagnostic: bool, minimum: u64) -> (keep: u64)
+    ensures keep == if diagnostic && minimum > ordinary { minimum } else { ordinary },
+{
+    if diagnostic { ordinary.max(minimum) } else { ordinary }
+}
+
+pub(crate) fn deadline(elapsed_millis: u128, limit_millis: u64) -> (exhausted: bool)
+    ensures exhausted == (elapsed_millis >= limit_millis),
+{
+    elapsed_millis >= limit_millis as u128
+}
+
+pub enum Finish<'a> {
+    Ordinary, Diagnostic, Sealed, Release(&'a str),
+}
+
+pub(crate) fn completion<'a>(mode: Finish<'a>, ordinary: u64, diagnostic: u64)
+    -> (out: (u64,Option<&'a str>,bool))
+    ensures match mode {
+        Finish::Ordinary => out == (ordinary,None::<&str>,false),
+        Finish::Diagnostic => out == (if ordinary < diagnostic { diagnostic } else { ordinary },None::<&str>,false),
+        Finish::Sealed => out == (ordinary,None::<&str>,true),
+        Finish::Release(name) => out == (ordinary,Some(name),false),
+    },
+{
+    let keep = keep_seconds(ordinary, matches!(mode, Finish::Diagnostic), diagnostic);
+    match mode {
+        Finish::Release(name) => (keep,Some(name),false),
+        Finish::Sealed => (keep,None,true),
+        _ => (keep,None,false),
+    }
+}
+
+pub(crate) fn transfer<T,M,F>(stable: Result<(),String>, snapshot: M, protect: F)
+    -> (out: Result<T,String>)
+    where M: FnOnce() -> T, F: FnOnce(&T) -> Result<(),String>,
+    requires stable is Ok ==> snapshot.requires(()),
+        forall|item:T| #[trigger] snapshot.ensures((),item) ==> protect.requires((&item,)),
+    ensures match stable {
+        Err(e) => out == Err::<T,String>(e),
+        Ok(()) => exists|item:T, result:Result<(),String>|
+            #[trigger] snapshot.ensures((),item) && #[trigger] protect.ensures((&item,),result)
+            && match result {
+                Err(e) => out == Err::<T,String>(e),
+                Ok(()) => out == Ok::<T,String>(item),
+            },
+    },
+{
+    stable?;
+    let item = snapshot();
+    assert(snapshot.ensures((),item));
+    let result = protect(&item);
+    assert(protect.ensures((&item,),result));
+    result?;
+    Ok(item)
+}
+
+pub(crate) fn create_after_parent<P,R,C>(parent: Result<(),String>, reserve: R, create: C)
+    -> (out: Result<(),String>)
+    where R: FnOnce() -> Result<P,String>, C: FnOnce(P) -> Result<(),String>,
+    requires parent is Ok ==> reserve.requires(()),
+        forall|p:P| create.requires((p,)),
+    ensures match parent {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(()) => exists|p:Result<P,String>| #[trigger] reserve.ensures((),p) && match p {
+            Err(e) => out == Err::<(),String>(e),
+            Ok(path) => create.ensures((path,),out),
+        },
+    },
+{
+    parent?;
+    let path = reserve();
+    assert(reserve.ensures((),path));
+    create(path?)
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+use super::{Consumer, OriginalIdentity, Publication, Value, identity, no_symlink_parents};
+#[cfg(not(verus_keep_ghost))]
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+#[cfg(not(verus_keep_ghost))]
+impl Publication {
+    // verus-boundary 9c8ae5f032636a1d5ed734bd474003db0ca5322b0d17baaf92a7a989364c6822 OS path resolution, live lease and Cell access for charge, authorize and destination. Canonicalization and identity observations are trusted.
+    pub(crate) fn write_destination(&self, path: &Path, length: u64) -> Result<PathBuf, String> {
+        let next = charge(
+            self.written.get(),
+            length,
+            self.written_nodes.get(),
+            self.inventory.policy.max_manifest_nodes,
+            self.byte_limit(),
+            || self.lease.stable(),
+        );
+        authorize(
+            next,
+            || {
+                self.inventory
+                    .stable(&self.lease)
+                    .map(|()| !self.identity.borrow().is_empty())
+            },
+            |(total, nodes)| {
+                let physical = fs::canonicalize(path.parent().ok_or("write parent")?)
+                    .map_err(|e| e.to_string())?
+                    .join(path.file_name().ok_or("write name")?);
+                let relative = physical
+                    .strip_prefix(&self.inventory.root)
+                    .map_err(|_| "write outside adopted output")?
+                    .to_str()
+                    .ok_or("write path UTF8")?;
+                destination(
+                    self.tree,
+                    &self.path,
+                    relative,
+                    || {
+                        identity(&self.inventory.root.join(&self.path))
+                            .map(|id| id == *self.identity.borrow())
+                    },
+                    || {
+                        self.written.set(total);
+                        self.written_nodes.set(nodes);
+                        no_symlink_parents(&self.inventory.root, relative)
+                    },
+                )
+            },
+        )
+    }
+    /// Reserve bounded bytes before the process engine writes its output.
+    // verus-boundary 8bd032a19a1f32fb7407c69234ab4ec8081666c0efafcc7a01622037fa12e59f Process engine adapter discards the admitted OS path from write_destination.
+    pub fn reserve_external_file(&self, path: &Path, limit: u64) -> Result<(), String> {
+        self.write_destination(path, limit).map(|_| ())
+    }
+    // verus-boundary 73bc760973432e4b154511d8a8f6b9f104fa841198af3dc9395836428000b354 Converts symlink_metadata and invokes filesystem calls. ensure_directory and create_after_parent gate recursion, reservation and creation.
+    pub fn create_directory(&self, path: &Path) -> Result<(), String> {
+        let probe = fs::symlink_metadata(path)
+            .map(|m| m.is_dir())
+            .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e.to_string()));
+        ensure_directory(probe, || {
+            create_after_parent(
+                self.create_directory(path.parent().ok_or("fixture directory parent")?),
+                || self.write_destination(path, 0),
+                |path| fs::create_dir(path).map_err(|e| e.to_string()),
+            )
+        })
+    }
+    // verus-boundary 9b0b0c42c4afc9c9927a7f3e46764879adb0771f9f68da0552c4ec317e08ad31 Connects create_new, write_all and sync_all to write_reserved on a native handle.
+    pub fn write_file(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        write_reserved(
+            self.write_destination(path, bytes.len() as u64),
+            |p| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(p)
+                    .map_err(|e| e.to_string())
+            },
+            |mut file| {
+                file.write_all(bytes)
+                    .map(|()| file)
+                    .map_err(|e| e.to_string())
+            },
+            |file| file.sync_all().map_err(|e| e.to_string()),
+        )
+    }
+    // verus-boundary 1ea477f85f42de219c1e1db312c08d6c21c8d57f220e02a51697170b65abec98 Provides the platform no-follow open flags and file operations for write_reserved.
+    pub fn replace_file(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        write_reserved(
+            self.write_destination(path, bytes.len() as u64),
+            |p| {
+                let mut options = fs::OpenOptions::new();
+                options.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+                }
+                options.open(p).map_err(|e| e.to_string())
+            },
+            |mut file| {
+                file.write_all(bytes)
+                    .map(|()| file)
+                    .map_err(|e| e.to_string())
+            },
+            |file| file.sync_all().map_err(|e| e.to_string()),
+        )
+    }
+    // verus-boundary 1c9b347c5b56eac6ebdbdf612fc778dfa420c6e5a9526437995edb8b709e33c6 Native source metadata, bounded stream and permission callbacks for regular, write_reserved, exact_copy and sync_after.
+    pub fn copy_file(&self, input: &Path, destination: &Path) -> Result<(), String> {
+        let mut input = fs::File::open(input).map_err(|e| e.to_string())?;
+        let metadata = input.metadata().map_err(|e| e.to_string())?;
+        let length = metadata.len();
+        regular(metadata.is_file(), false, || {
+            write_reserved(
+                self.write_destination(destination, length),
+                |p| {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(p)
+                        .map_err(|e| e.to_string())
+                },
+                |mut file| {
+                    let copied = std::io::copy(&mut (&mut input).take(length), &mut file)
+                        .map_err(|e| e.to_string());
+                    exact_copy(copied, length, || {
+                        input.read(&mut [0]).map_err(|e| e.to_string())
+                    })
+                    .map(|()| file)
+                },
+                |file| {
+                    sync_after(
+                        file.set_permissions(metadata.permissions())
+                            .map_err(|e| e.to_string()),
+                        || file.sync_all().map_err(|e| e.to_string()),
+                    )
+                },
+            )
+        })
+    }
+    /// Charge the directory entry and logical length before creating the link.
+    // verus-boundary 78060a0c88cf066b348408af7dae0eb517ccd9ac668011e113eae5ce53d31864 Passes physical metadata to regular and the reserved OS destination to hard_link.
+    pub fn hard_link_file(&self, input: &Path, destination: &Path) -> Result<(), String> {
+        let metadata = fs::symlink_metadata(input).map_err(|e| e.to_string())?;
+        regular(metadata.is_file(), true, || {
+            let path = self.write_destination(destination, metadata.len())?;
+            fs::hard_link(input, path).map_err(|e| e.to_string())
+        })
+    }
+    /// An adopted producer checks this reservation before writing new output bytes.
+    // verus-boundary 0bad63c3831423a08e8f7d6074a1d1b0f99754b61b88860cd775cd3c5bb3505c Reads the byte ceiling from the live publication capability.
+    pub fn byte_limit(&self) -> u64 {
+        self.byte_limit
+    }
+    // verus-boundary 6c388903fa4f0a4f5b972420b742625fbb3ca7079ac1c443d567735895593e3c Supplies the native lease result and ceiling to checked_length.
+    pub fn check_length(&self, bytes: u64) -> Result<(), String> {
+        checked_length(self.lease.stable(), bytes, self.byte_limit())
+    }
+    // verus-boundary d1b5bf0a50a2f9703b439311d3fbccc39dfc7375d4eaf2e398493a32bcd3f91d Borrows the inventory-assigned identifier from the native publication.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    /// Transfer an explicitly named consumer before the producer capability ends.
+    // verus-boundary d0d32dd9067e8c32ce16f05e7c3950d000ddd1b7f31bfec6ae996ae38fb6261e Provides the live lease, RefCell snapshot and inventory callback to transfer.
+    pub fn protect_consumer(&self, consumer: &str) -> Result<OriginalIdentity, String> {
+        let snapshot = || OriginalIdentity {
+            id: self.id.clone(),
+            path: self.path.clone(),
+            identity: self.identity.borrow().clone(),
+        };
+        transfer(self.lease.stable(), snapshot, |item| {
+            self.inventory
+                .protect_consumer(consumer, std::slice::from_ref(item))
+        })
+    }
+    /// A live producer accepts the caller's exact originals as dependencies.
+    /// Its real capability protects the destination without a durable root
+    /// that would otherwise survive an interrupted producer indefinitely.
+    // verus-boundary 4cee1f16330f6c515ba1253cb8a1ab5ec201c715432aa7ea2dee373dce9fb1fe Binds transfer to the caller's native consumer and the live inventory destination.
+    pub fn accept_consumer(&self, consumer: &Consumer) -> Result<(), String> {
+        transfer(
+            self.lease.stable(),
+            || (),
+            |_| {
+                self.inventory
+                    .transfer_consumer_to(consumer, &self.path, Some(self))
+            },
+        )
+    }
+    /// Keep producer status distinct from storage status; no synthetic success on interruption.
+    // verus-boundary 6a70a1909e2fec95142a07e90941331f614247939416e593bf0848b66d3231ab Ordinary terminal API forwards the native JSON outcome to completion via complete_mode.
+    pub fn complete(self, outcome: Value) -> Result<(), String> {
+        self.complete_mode(outcome, Finish::Ordinary, || {})
+    }
+    /// Record the terminal outcome and its diagnostic expiry in the same publication.
+    // verus-boundary ded9f8d8ffda0026382a9e311d0b6668ec72033d157d3b17e60a7aa718be28ec Diagnostic API passes its JSON outcome and Diagnostic tag to complete_mode.
+    pub fn complete_diagnostic(self, outcome: Value) -> Result<(), String> {
+        self.complete_mode(outcome, Finish::Diagnostic, || {})
+    }
+    /// Finish the caller's exact publication before a synchronous domain handoff.
+    /// Persist each bounded sealing round under the original capability; do not
+    /// poll maintenance, drop protection, or start a replacement publication.
+    // verus-boundary c64d11b0ab9ade3550d8f4cde359e9d37d9f008dbad19a17fcdcaf086bec14ef Synchronous API passes the Sealed tag and native outcome to complete_mode.
+    pub fn complete_sealed(self, outcome: Value) -> Result<(), String> {
+        self.complete_mode(outcome, Finish::Sealed, || {})
+    }
+    /// Deterministic round exhaustion for the dedicated regression consumer.
+    #[cfg(feature = "retention-test")]
+    #[doc(hidden)]
+    // verus-boundary 358b2dcb177579146feb686b3d4afcf62eba86a70ffb318a032e1d0c1e04ff6d Test feature injects the caller's round clock into real completion accounting.
+    pub fn complete_sealed_with_round_budget(
+        self,
+        outcome: Value,
+        mut exhausted: impl FnMut(usize) -> bool,
+    ) -> Result<(), String> {
+        let keep = self.inventory.keep_seconds(&self.initial.producer);
+        self.complete_rounds(
+            outcome,
+            keep,
+            None,
+            true,
+            || {},
+            |_, steps| exhausted(steps),
+        )
+    }
+    /// A joined producer can release its own publication consumer after the
+    /// actual caller has taken custody. Unsettled or interrupted publication
+    /// uses complete and preserves the repair handoff.
+    // verus-boundary 82be7e28b563eec8f0ea0f4e0b4ad61731f3db4cef3b1922f9112d57c2885e0e Binds the caller's consumer name to the Release tag for complete_mode.
+    pub fn complete_releasing_consumer(self, outcome: Value, consumer: &str) -> Result<(), String> {
+        self.complete_mode(outcome, Finish::Release(consumer), || {})
+    }
+    /// Deterministic observation at the content-IO boundary for the dedicated
+    /// regression consumer; it does not change the publication method.
+    #[cfg(feature = "retention-test")]
+    #[doc(hidden)]
+    // verus-boundary bbd0998e0e66fa84c1fd9c067e968e17c89f446e44be41f726f7c4020f235fe3 Test feature supplies an I/O observer to ordinary completion.
+    pub fn complete_observed(self, outcome: Value, observe: impl FnOnce()) -> Result<(), String> {
+        self.complete_mode(outcome, Finish::Ordinary, observe)
+    }
+    // verus-boundary bb687b8872ca771060d297227aa77834053c11cb15d85317d9b6d63388d3faa1 Supplies inventory limits and a native monotonic clock to completion and deadline.
+    fn complete_mode(
+        self,
+        outcome: Value,
+        mode: Finish<'_>,
+        observe: impl FnOnce(),
+    ) -> Result<(), String> {
+        let millis = self.inventory.policy.max_millis_per_round;
+        let ordinary = self.inventory.keep_seconds(&self.initial.producer);
+        let (keep, consumer, seal_all) = completion(
+            mode,
+            ordinary,
+            self.inventory.policy.diagnostic_keep_seconds,
+        );
+        self.complete_rounds(outcome, keep, consumer, seal_all, observe, |began, _| {
+            deadline(began.elapsed().as_millis(), millis)
+        })
+    }
+    // verus-boundary eea0786cd361175bf7e0ed2998a70e05c075f8dfb94ef9bbd050d58c5bfc2bd1 Inventory, capability drop and maintenance signal callbacks for handoff. account_rounds remains a separate native operation.
+    fn complete_rounds(
+        self,
+        outcome: Value,
+        keep: u64,
+        consumer: Option<&str>,
+        seal_all: bool,
+        observe: impl FnOnce(),
+        exhausted: impl FnMut(Instant, usize) -> bool,
+    ) -> Result<(), String> {
+        // Returning a completed original hands its capability to any enclosing
+        // caller before the producer closes. A nested caller may have no durable
+        // root left after success, while its parent still needs its exact result.
+        let remembered = self.inventory.remember_output(&self.lease, &self.id);
+        handoff(
+            self,
+            remembered,
+            |publication| {
+                publication.account_rounds(
+                    Some((outcome, keep)),
+                    consumer,
+                    seal_all,
+                    observe,
+                    exhausted,
+                )
+            },
+            |publication| {
+                let root = publication.inventory.root.clone();
+                drop(publication);
+                root
+            },
+            |root| crate::maintenance_signal::announce_adopted(&root, "retention-complete"),
+        )
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 4a30eb0e87e0449d681a1a0e56e5513aa8d019edc7f9bb2cc53f4ecd48ede054 Supplies publication copy and legacy OS copy callbacks to adopted.
+pub fn copy_adopted(
+    publication: Option<&Publication>,
+    input: &Path,
+    output: &Path,
+) -> Result<(), String> {
+    adopted(
+        publication,
+        |p| p.copy_file(input, output),
+        || {
+            fs::copy(input, output)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+    )
+}
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary afdc0ed3522affdb9f89a1f3ffb59734473715bf1875f9c684a81678105ee4f9 Supplies publication write and legacy OS write callbacks to adopted.
+pub fn write_adopted(
+    publication: Option<&Publication>,
+    output: &Path,
+    bytes: &[u8],
+) -> Result<(), String> {
+    adopted(
+        publication,
+        |p| p.write_file(output, bytes),
+        || fs::write(output, bytes).map_err(|e| e.to_string()),
+    )
+}
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 00a28bf3476165803e8581ccb770053eaf355552ccfb7e8517757b5c6528e08d Supplies publication directory and legacy filesystem callbacks to adopted.
+pub fn directory_adopted(publication: Option<&Publication>, output: &Path) -> Result<(), String> {
+    adopted(
+        publication,
+        |p| p.create_directory(output),
+        || fs::create_dir_all(output).map_err(|e| e.to_string()),
+    )
+}
