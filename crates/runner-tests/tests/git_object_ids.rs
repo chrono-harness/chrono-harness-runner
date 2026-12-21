@@ -22,6 +22,64 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn checkout_reads_skip_unavailable_sources() {
+    use checkout::checkout_reads::*;
+    let unopened = || -> Option<u8> requires false, { panic!() };
+    let link = checkout_source("blob","120000",unopened);
+    assert(link is None);
+    let over = |_: u64| -> Option<Vec<u8>> requires false, { panic!() };
+    let mismatch = |_: &Vec<u8>| -> (ok:bool) ensures !ok, { false };
+    let rejected = checked_file(true,3,2,over,mismatch);
+    assert(rejected is None);
+    let grew = |cap:u64| -> (out:Option<Vec<u8>>)
+        requires cap == 2, ensures out is Some && out->Some_0.len() == 2,
+        { Some(vec![1u8,2u8]) };
+    let never_hash = |b:&Vec<u8>| -> bool requires b.len() == 1, { b.len() == 1 };
+    let changed = checked_file(true,1,1,grew,never_hash);
+    assert(changed is None);
+    let never_fetch = || -> Result<u8,u8> requires false, { panic!() };
+    let kept = cached_or_git(Some(7u8),never_fetch);
+    assert(kept == Ok::<u8,u8>(7));
+    let never_index = || -> Result<u8,u8> requires false, { panic!() };
+    let compare = |_:u8,_:u8| -> Result<u8,u8> { Ok(9) };
+    let tree_error = tracked(Err::<u8,u8>(4),never_index,compare);
+    assert(tree_error == Err::<u8,u8>(4));
+    let no_git = || -> Result<u8,u8> requires false, { panic!() };
+    let invalid = check_parent_source(Err::<(),u8>(5),no_git);
+    assert(invalid == Err::<u8,u8>(5));
+}
+
+fn checkout_prefetch_charges_hits_and_preserves_miss_order() {
+    use checkout::checkout_reads::*;
+    let paths = vec!["hit".to_string(),"miss".to_string(),"large".to_string()];
+    let read = |path:&String, _n:u64| -> (out: Option<Vec<u8>>)
+        ensures if path@ == "miss"@ { out is None }
+            else { out is Some && out->Some_0.len() == 1 && out->Some_0@[0] == 8 },
+        { if path.as_str() == "miss" { None } else { Some(vec![8u8]) } };
+    let save = |_:bool, path:String, bytes:Vec<u8>| -> (saved:bool)
+        ensures saved == (path@ == "hit"@ && bytes.len() == 1 && bytes@[0] == 8),
+        { path.as_str() == "hit" && bytes.len() == 1 && bytes[0] == 8 };
+    let result = prefetch(false,paths.as_slice(),1,read,save);
+    assert(exists|h:Seq<Step<bool>>| #[trigger] prefetch_prefix(paths@,h,read,save)
+        && h.len() == paths.len()+1 && h[0] == (false,1u64,Seq::empty())
+        && h.last() == (result.0,result.1,result.2@));
+    let ghost h = choose|h:Seq<Step<bool>>| #[trigger] prefetch_prefix(paths@,h,read,save)
+        && h.len() == paths.len()+1 && h[0] == (false,1u64,Seq::empty())
+        && h.last() == (result.0,result.1,result.2@);
+    assert(prefetch_prefix(paths@,h,read,save));
+    assert(h.len() == 4);
+    assert forall|j:int| 0 <= j < 3 implies
+        prefetch_step(&paths@[j],#[trigger] h[j],h[j+1],read,save) by {
+        assert(prefetch_step(&paths@[j],h[j],h[j+1],read,save));
+    }
+    assert(prefetch_step(&paths@[0],h[0],h[1],read,save));
+    assert(h[1] == (true,0u64,Seq::<String>::empty()));
+    assert(prefetch_step(&paths@[1],h[1],h[2],read,save));
+    assert(prefetch_step(&paths@[2],h[2],h[3],read,save));
+    assert(result.0 && result.1 == 0 && result.2.len() == 2);
+    assert(result.2@[0]@ == "miss"@ && result.2@[1]@ == "large"@);
+}
+
 fn object_reads_stop_before_forbidden_calls() {
     use checkout::git_objects::*;
     let oversized = |n: usize| -> (s: String) requires n == 7, ensures s@ == "large"@,

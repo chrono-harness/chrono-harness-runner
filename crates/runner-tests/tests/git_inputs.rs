@@ -1802,6 +1802,8 @@ fn snapshot_export_batches_literal_blobs_and_preserves_original_bytes() {
     // must still be fetched from the fixed Git revision.
     fs::write(h.root.join("objects/01 café\t:key"), b"changed").unwrap();
     fs::remove_file(h.root.join("objects/02 café\t:key")).unwrap();
+    // Same length as the committed bytes. Only the object identity distinguishes it.
+    fs::write(h.root.join("objects/03 café\t:key"), b"fake").unwrap();
     let before = processes(&reader);
     let dest = tempfile::tempdir().unwrap();
     reader
