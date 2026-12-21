@@ -3,14 +3,120 @@
 #[cfg(verus_keep_ghost)]
 #[path = "../../runner/src/retained_artifacts/manifest.rs"]
 mod accounting;
+#[cfg(verus_keep_ghost)]
+use accounting::{SealError, seal_policy::*};
 #[cfg(not(verus_keep_ghost))]
 use chrono_harness::retained_artifacts::retention as accounting;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use vstd::{prelude::*, vpanic as panic};
 
 verus! {
+#[cfg(verus_keep_ghost)]
+fn fixture(directory:bool, bytes:u64) -> (out: Entry)
+    ensures out.directory == directory, out.bytes == bytes, out.identity@ == "id"@,
+        out.stamp@ == "time"@, out.path@ == "dir"@,
+{
+    Entry {path:"dir".to_string(),identity:"id".to_string(),stamp:"time".to_string(),
+        bytes,directory,allocated_bytes:None}
+}
+
+#[cfg(verus_keep_ghost)]
+fn sealed_manifest_does_not_access_the_filesystem() {
+    let mut tree = Manifest { entries: Vec::new(), pending: Vec::new(), sealed:true, bytes:9 };
+    let result = advance(&mut tree,"dir",1,
+        |_:&str| -> Result<Entry,String> requires false, { panic!(); },
+        |_:&String,_:usize| -> Result<Vec<String>,SealError> requires false, { panic!(); },
+        |_:&String,_:&String| -> Result<Entry,String> requires false, { panic!(); });
+    assert(result is Ok && tree.sealed && tree.entries.len() == 0 && tree.bytes == 9);
+}
+
+#[cfg(verus_keep_ghost)]
+fn initial_regular_file_is_sealed_at_the_observed_size() {
+    let mut tree = Manifest { entries: Vec::new(), pending: Vec::new(), sealed:false, bytes:0 };
+    let result = advance(&mut tree,"file",1,
+        |_:&str| -> (r:Result<Entry,String>) ensures r is Ok && !(r->Ok_0.directory) && r->Ok_0.bytes == 12,
+            { Ok(fixture(false,12)) },
+        |_:&String,_:usize| -> Result<Vec<String>,SealError> { Err(SealError::DirectoryCapacity) },
+        |_:&String,_:&String| -> Result<Entry,String> { Err("unexpected".to_string()) });
+    assert(result is Ok && tree.sealed && tree.bytes == 12);
+    assert(tree.entries.len() == 1 && tree.entries@[0].bytes == 12 && tree.pending.len() == 0);
+}
+
+#[cfg(verus_keep_ghost)]
+fn directory_capacity_precedes_an_invalid_name() {
+    let next = |s:u8| -> (r:(u8,Option<u8>)) ensures r.1 == Some(1u8), { (s,Some(1)) };
+    let invalid = |_:u8| -> (r:Result<String,String>) ensures r is Err && r->Err_0@ == "encoding"@,
+        { Err("encoding".to_string()) };
+    let full = snapshot(0u8,0,next,invalid);
+    let bad = snapshot(0u8,1,next,invalid);
+    assert(full is Err && full->Err_0 is DirectoryCapacity);
+    assert(bad is Err && bad->Err_0 is Observation && bad->Err_0->Observation_0@ == "encoding"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn cached_names_and_stale_observations_never_enumerate_again() {
+    let mut cursor = Cursor {entry:fixture(true,0),offset:1,children:Some(vec!["a".to_string()])};
+    let never = |_:&String,_:usize| -> Result<Vec<String>,SealError> requires false, { panic!(); };
+    let stable = prepare(&mut cursor,Ok(fixture(true,0)),2,never);
+    assert(stable is Ok && cursor.offset == 1 && cursor.children is Some);
+    let mut replaced = fixture(true,0);
+    replaced.identity = "other".to_string();
+    let stale = prepare(&mut cursor,Ok(replaced),2,never);
+    assert(stale is Err && stale->Err_0 is Observation && cursor.offset == 1);
+    let mut bytes = 5u64;
+    let end = visit(&mut cursor,&mut bytes,2,2,|_:&String,_:&String| -> Result<Entry,String> { Ok(fixture(false,1)) });
+    assert(end is Ok && end->Ok_0 is End && bytes == 5 && cursor.offset == 1);
+}
+
+#[cfg(verus_keep_ghost)]
+fn skip_full_and_overflow_keep_the_unconsumed_name() {
+    let mut cursor = Cursor {entry:fixture(true,0),offset:0,children:Some(vec!["..".to_string(),"child".to_string()])};
+    let mut bytes = u64::MAX;
+    let file = |_:&String,_:&String| -> (r:Result<Entry,String>)
+        ensures r is Ok && r->Ok_0.bytes == 1, { Ok(fixture(false,1)) };
+    let skip = visit(&mut cursor,&mut bytes,1,1,file);
+    assert(skip is Ok && skip->Ok_0 is Skip && cursor.offset == 1);
+    let full = visit(&mut cursor,&mut bytes,1,1,file);
+    assert(full is Err && full->Err_0 is TreeCapacity && cursor.offset == 1);
+    let overflow = visit(&mut cursor,&mut bytes,1,2,file);
+    assert(overflow is Err && overflow->Err_0 is Observation);
+    assert(overflow->Err_0->Observation_0@ == "tree byte overflow"@);
+    assert(cursor.offset == 1 && bytes == u64::MAX);
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_child_retains_the_fresh_snapshot_and_offset() {
+    let mut tree = Manifest {
+        entries:vec![fixture(true,0)], sealed:false, bytes:0,
+        pending:vec![Cursor {entry:fixture(true,0),offset:0,children:None}],
+    };
+    let result = advance(&mut tree,"dir",2,
+        |_:&str| -> (r:Result<Entry,String>) ensures r is Ok && r->Ok_0.identity@ == "id"@ && r->Ok_0.stamp@ == "time"@,
+            { Ok(fixture(true,0)) },
+        |_:&String,_:usize| -> (r:Result<Vec<String>,SealError>)
+            ensures r is Ok && r->Ok_0.len() == 1 && r->Ok_0@[0]@ == "child"@, { Ok(vec!["child".to_string()]) },
+        |_:&String,_:&String| -> (r:Result<Entry,String>) ensures r is Err && r->Err_0@ == "read"@,
+            { Err("read".to_string()) });
+    assert(result is Err && result->Err_0 is Observation && result->Err_0->Observation_0@ == "read"@);
+    assert(!tree.sealed && tree.entries.len() == 1 && tree.bytes == 0);
+    assert(tree.pending.len() == 1 && tree.pending@[0].offset == 0);
+    assert(tree.pending@[0].children is Some && tree.pending@[0].children->Some_0@[0]@ == "child"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn special_files_and_allocation_overflow_do_not_supply_sizes() {
+    let special = observed_bytes(false,false,false,8);
+    let link = observed_bytes(false,false,true,8);
+    let exact = allocation(2);
+    let overflow = allocation(u64::MAX);
+    assert(special is Err && link == Ok::<u64,String>(8u64));
+    assert(exact == Some(1024u64) && overflow is None);
+    let failed = validate_observed(&fixture(false,8),Err("disappeared".to_string()),true);
+    assert(failed is Err && failed->Err_0@ == "disappeared"@);
+}
+
 #[cfg(verus_keep_ghost)]
 fn overflow_preserves_both_byte_total_and_the_next_unconsumed_name() {
     use accounting::seal_policy::{account_child, directory_slot};
