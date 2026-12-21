@@ -64,6 +64,10 @@ path = "tests/verified_git_binding.rs"
 
 
 [[test]]
+name = "process_control"
+path = "../runner/src/process_control.rs"
+
+[[test]]
 name = "process_fds"
 path = "tests/process_fds.rs"
 

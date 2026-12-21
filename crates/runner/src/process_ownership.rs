@@ -1,61 +1,9 @@
 //! Unix runner-owned launch tree. Anonymous inherited descriptors carry ownership,
 //! never argv/environment policy. Each launcher reaps its own children on cancellation.
-#[cfg(all(not(verus_keep_ghost), any(target_os = "macos", target_os = "linux")))]
-use verus_builtin_macros::verus;
-#[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
-
-#[cfg(any(target_os = "linux", verus_keep_ghost))]
-verus! {
-// An even cookie identifies a child. After exit, keep its descriptor
-// for the hangup notification without requesting further reads.
-fn pidfd_transition(cookie: usize, terminal: bool, reaped: bool, interests: i16)
-    -> (next: (bool, i16))
-    ensures
-        next.0 == (if cookie % 2 == 0 { !reaped } else { !terminal }),
-        next.1 == (if cookie % 2 == 0 && terminal { 0i16 } else { interests }),
-{
-    if cookie % 2 != 0 {
-        (!terminal, interests)
-    } else {
-        (!reaped, if terminal { 0i16 } else { interests })
-    }
-}
-}
-
-#[cfg(any(target_os = "macos", verus_keep_ghost))]
-verus! {
-/// The Darwin <sys/event.h> ABI emits EXIT before a child can be waited on;
-/// proc_reap later emits REAP to non-parent observers as well.
-const DARWIN_NOTE_REAP: u32 = 0x1000_0000;
-
-fn darwin_interest(child: bool, exit: u32) -> (interest: u32)
-    ensures interest == (if child { exit | 0x1000_0000u32 } else { exit }),
-{
-    if child { exit | DARWIN_NOTE_REAP } else { exit }
-}
-
-fn darwin_observation(flags: u32, exit: u32) -> (observed: (bool, bool))
-    ensures observed.0 == ((flags & exit) != 0),
-        observed.1 == ((flags & 0x1000_0000u32) != 0),
-{
-    ((flags & exit) != 0, (flags & DARWIN_NOTE_REAP) != 0)
-}
-
-#[cfg(verus_keep_ghost)]
-fn distinct_kernel_transitions() {
-    let exit = darwin_observation(0x8000_0000, 0x8000_0000);
-    let reap = darwin_observation(0x1000_0000, 0x8000_0000);
-    let both = darwin_observation(0x9000_0000, 0x8000_0000);
-    assert((0x8000_0000u32 & 0x1000_0000u32) == 0) by(bit_vector);
-    assert((0x8000_0000u32 & 0x8000_0000u32) != 0) by(bit_vector);
-    assert((0x1000_0000u32 & 0x8000_0000u32) == 0) by(bit_vector);
-    assert((0x1000_0000u32 & 0x1000_0000u32) != 0) by(bit_vector);
-    assert((0x9000_0000u32 & 0x8000_0000u32) != 0) by(bit_vector);
-    assert((0x9000_0000u32 & 0x1000_0000u32) != 0) by(bit_vector);
-    assert(exit == (true, false) && reap == (false, true) && both == (true, true));
-}
-}
+#[path = "process_control.rs"]
+mod control;
+#[cfg(not(verus_keep_ghost))]
+use self::control::*;
 
 #[cfg(not(verus_keep_ghost))]
 use crate::ProcessFailure;
@@ -75,17 +23,11 @@ use std::{
 const TREE_FD: i32 = 198;
 #[cfg(not(verus_keep_ghost))]
 const CONTEXT_FD: i32 = 199;
-// V6 distinguishes kernel exit from reaping. Coupled nested engines must
-// agree on completion before an interrupted launcher can release its slot.
-#[cfg(not(verus_keep_ghost))]
-const MAGIC: u64 = 0x4348524f4e4f5036;
 #[cfg(not(verus_keep_ghost))]
 const OBSERVER_FD: i32 = 200;
 // Private copies must not alias the fixed inherited transport descriptors.
 #[cfg(not(verus_keep_ghost))]
 pub(crate) const PRIVATE_FD_MIN: i32 = 202;
-#[cfg(not(verus_keep_ghost))]
-const CAPACITY: usize = 4096;
 
 #[repr(i32)]
 #[cfg(not(verus_keep_ghost))]
@@ -126,11 +68,13 @@ struct LaunchFailure {
 pub(crate) struct Wake(Arc<File>);
 #[cfg(not(verus_keep_ghost))]
 impl Wake {
+    // verus-boundary cd4f08de228aa60a06d81db6a20b92b4d3cc6dd24c38530a94f6f282f3bbf87c Borrow the Unix wake descriptor from its Arc.
     pub(crate) fn notify(&self) {
         notify(self.0.as_raw_fd());
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0bd9e9646f554386be2c5848ccbd24e641aa9dde424b39ba08a512f0766935a3 Send the advisory byte through libc without blocking.
 fn notify(fd: i32) {
     let hint = 1u8;
     unsafe {
@@ -144,6 +88,7 @@ fn notify(fd: i32) {
 }
 #[cfg(not(verus_keep_ghost))]
 impl LaunchFailure {
+    // verus-boundary 2249e16f7827268f833b798d074d0d709b90a2b58ec913267a725877aa65079b Construct a stack record carrying the OS error number.
     fn os(stage: LaunchStage, errno: i32) -> Self {
         Self {
             stage,
@@ -151,6 +96,7 @@ impl LaunchFailure {
             errno,
         }
     }
+    // verus-boundary aa899f98301bd89435d38912f46b71bc87bb8a63cca0333721525bddea28dd9e Read thread-local errno immediately after a failed syscall.
     fn last_os(stage: LaunchStage) -> Self {
         Self::os(
             stage,
@@ -159,6 +105,7 @@ impl LaunchFailure {
                 .unwrap_or(libc::EINVAL),
         )
     }
+    // verus-boundary c92b6cc11799ee2cad7d18081420c0e6032e94e412db3c900eec84bcc296de9c Construct a stack record for the native launch failure channel.
     fn owner(stage: LaunchStage, reason: LaunchReason) -> Self {
         Self {
             stage,
@@ -166,15 +113,14 @@ impl LaunchFailure {
             errno: 0,
         }
     }
+    // verus-boundary fe3d9f87ba371bbb15db523c5e456df74f32ad4e2154eb87b9f4f6aee1579c9e Supply pwrite and errno observations to diagnostic_write and diagnostic_errno on the stack.
     fn publish(self, fd: i32) -> std::io::Error {
         let record = [self.stage as i32, self.reason as i32, self.errno];
         let bytes = unsafe {
             std::slice::from_raw_parts(record.as_ptr().cast::<u8>(), std::mem::size_of_val(&record))
         };
-        let mut written = 0;
-        // Bound retries, including EINTR. Partial/unavailable diagnostics never
-        // change the original errno transported by Command's exec error pipe.
-        for _ in 0..bytes.len() {
+        // Partial diagnostics must not replace the original exec error.
+        diagnostic_write(bytes.len(), |written| {
             let n = unsafe {
                 libc::pwrite(
                     fd,
@@ -183,25 +129,17 @@ impl LaunchFailure {
                     16 + written as libc::off_t,
                 )
             };
-            if n > 0 {
-                written += n as usize;
-                if written == bytes.len() {
-                    break;
-                }
-            } else if n == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
-            {
-                break;
-            }
-        }
-        std::io::Error::from_raw_os_error(if self.errno == 0 {
-            libc::EINVAL
-        } else {
-            self.errno
-        })
+            (
+                n,
+                n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR),
+            )
+        });
+        std::io::Error::from_raw_os_error(diagnostic_errno(self.errno, libc::EINVAL))
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 877db4fa54cd6a26ae2e3ad44e61cd58efb3af9d6113fd8fbf3bf9593ebb08ea Sample CLOCK_MONOTONIC and translate the OS timespec to the handoff clock.
 fn handoff_clock() -> Result<u128, LaunchFailure> {
     let mut now: libc::timespec = unsafe { std::mem::zeroed() };
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } < 0 {
@@ -212,6 +150,7 @@ fn handoff_clock() -> Result<u128, LaunchFailure> {
         .saturating_add(now.tv_nsec as u128))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f67fa02c83fbe2423173ea304b75fb08fdced41140c7e7b1d3d64d1a9a7146b1 Read the platform clock and pass the native timespec to time_ns.
 fn monotonic_ns() -> Option<u64> {
     // Match std::time::Instant, including Apple's suspend behavior. The
     // process-local representation of Instant itself cannot cross this mapping.
@@ -223,15 +162,14 @@ fn monotonic_ns() -> Option<u64> {
     if unsafe { libc::clock_gettime(clock, &mut now) } < 0 {
         return None;
     }
-    let seconds = u64::try_from(now.tv_sec).ok()?;
-    let nanoseconds = u64::try_from(now.tv_nsec).ok()?;
-    seconds.checked_mul(1_000_000_000)?.checked_add(nanoseconds)
+    time_ns(now.tv_sec, now.tv_nsec)
 }
 // The shared observer can run in a different process. Use the same monotonic
 // clock domain; an unavailable or unrepresentable reading supplies no evidence.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d04ae1afd123bb4ebcc5650f15286c7edc44b345b55f1f16091c9514722fa9da Pass the native Duration and process clock sample to deadline_ns.
 pub(crate) fn terminal_deadline(timeout: Duration) -> Option<u64> {
-    monotonic_ns()?.checked_add(timeout.as_nanos().try_into().ok()?)
+    deadline_ns(monotonic_ns(), timeout.as_nanos())
 }
 #[repr(C)]
 #[cfg(not(verus_keep_ghost))]
@@ -258,12 +196,10 @@ struct Shared {
 // One observer writes each packed counter/detail observation. Readers obtain
 // both in one load; a later receive failure cannot replace only the detail.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 08266abe84c4843a97f574c7c87c5e66470cf5f6d3530c8b007e1abb6d4a2b82 Pack next_count and the native detail into one atomic release store.
 fn observe_receive_failure(observation: &AtomicU64, detail: i32) {
-    let count = (observation.load(Ordering::Relaxed) >> 32).saturating_add(1);
-    observation.store(
-        (count.min(u32::MAX as u64) << 32) | detail as u32 as u64,
-        Ordering::Release,
-    );
+    let count = next_count(observation.load(Ordering::Relaxed));
+    observation.store((count << 32) | detail as u32 as u64, Ordering::Release);
 }
 #[derive(Clone, Copy)]
 #[cfg(not(verus_keep_ghost))]
@@ -273,26 +209,27 @@ struct ReceiveSnapshot {
 }
 #[cfg(not(verus_keep_ghost))]
 impl ReceiveSnapshot {
+    // verus-boundary 4da0bf019040107e77ac68ab56468aaae0c8dd7175a1da31a6ed2fe65fdfc17d Acquire the shared observer counters from the mapping.
     fn read(shared: &Shared) -> Self {
         Self {
             errors: shared.receive_errors.load(Ordering::Acquire),
             incomplete: shared.incomplete_handoffs.load(Ordering::Acquire),
         }
     }
+    // verus-boundary e1cbd037a55919c679f7eaac4d72f05b34d8076ca261a8a62b7b8df3cfc66d58 Render native error strings and observation_delta results.
     fn describe_since(self, before: Self) -> String {
         let mut details = Vec::new();
-        if self.errors != before.errors {
+        if let Some(count) = observation_delta(before.errors, self.errors) {
             details.push(format!(
                 "observer receive failures during launch: {}; last recvmsg error: {}",
-                (self.errors >> 32).saturating_sub(before.errors >> 32),
+                count,
                 std::io::Error::from_raw_os_error(self.errors as i32)
             ));
         }
-        if self.incomplete != before.incomplete {
+        if let Some(count) = observation_delta(before.incomplete, self.incomplete) {
             details.push(format!(
                 "observer incomplete handoffs during launch: {}; last msg_flags: {}",
-                (self.incomplete >> 32).saturating_sub(before.incomplete >> 32),
-                self.incomplete as i32
+                count, self.incomplete as i32
             ));
         }
         if details.is_empty() {
@@ -319,6 +256,7 @@ unsafe impl Send for Tree {}
 unsafe impl Sync for Tree {}
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Tree {
+    // verus-boundary 2dac942cee2a3b3542581fc6703fdaed0de1a95a279576adab8447e63133830f Join the observer handle before unmapping the shared allocation.
     fn drop(&mut self) {
         if let Some(mut observer) = self.observer.take() {
             observer.join();
@@ -330,12 +268,15 @@ impl Drop for Tree {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Tree {
+    // verus-boundary 9bd97b5332855e8fe6f1d5212691ead1d5a01e8f1ab848cfbbc5317c8560dedf Borrow the live mmap through its non-null address.
     fn memory(&self) -> &Shared {
         unsafe { self.memory.as_ref() }
     }
+    // verus-boundary bfa7d695aacf869b92f0e93d6db425b8e8d8d9c1ab6679972818a1baeb8510fa Borrow the slot array for the mapping lifetime.
     fn slots(&self) -> &[Slot; CAPACITY] {
         unsafe { &self.memory.as_ref().slots }
     }
+    // verus-boundary 66ea12a8ae2ad51c20aabd43996fb641969659003b7462db5bee34b8b01aee05 Check the native mapping size and obtain the shared memory address from mmap.
     fn map(file: File, registration: File) -> Result<Arc<Self>, ProcessFailure> {
         if file.metadata().map_err(ProcessFailure::from)?.len()
             != std::mem::size_of::<Shared>() as u64
@@ -367,6 +308,7 @@ impl Tree {
             observer: None,
         }))
     }
+    // verus-boundary 491ee0b52ff0c0cf9eb476b338cae4d44c84c7f40aca9ec0a208632088d68e3b Create the backing file and Unix datagram pair and initialize atomics before starting the observer.
     fn create() -> Result<Arc<Self>, ProcessFailure> {
         let file = high_descriptor(tempfile::tempfile().map_err(ProcessFailure::from)?)?;
         file.set_len(std::mem::size_of::<Shared>() as u64)
@@ -404,38 +346,35 @@ impl Tree {
         Arc::get_mut(&mut tree).unwrap().observer = Some(observer);
         Ok(tree)
     }
-    fn cancelled(&self, mut index: usize) -> bool {
-        for _ in 0..CAPACITY {
-            if index == CAPACITY {
-                return false;
-            }
-            let slot = &self.slots()[index];
-            if slot.cancelled.load(Ordering::Acquire) {
-                return true;
-            }
-            index = slot.parent.load(Ordering::Acquire);
-        }
-        true
+    // verus-boundary 0d21ddcdc72e3fee451f25a77689d36a777e815ccf87256a413ad0ba928cb7e7 Apply ancestry to the mapping and accept only a root termination.
+    fn cancelled(&self, index: usize) -> bool {
+        cancellation(self.slots(), index) != Ancestry::Root
     }
+    // verus-boundary 9e06cfd7f4a6e20fd8329c787ce6ec4b6293921bcef715e9bd4fdf694a5fd1b1 Borrow the mapped slots for descendant.
     fn descendant(&self, index: usize, ancestor: usize) -> bool {
         descendant(self.slots(), index, ancestor)
     }
 }
 #[cfg(not(verus_keep_ghost))]
-fn descendant(slots: &[Slot; CAPACITY], mut index: usize, ancestor: usize) -> bool {
-    for _ in 0..CAPACITY {
-        if index == CAPACITY {
-            return false;
+// verus-boundary 13a4d2b9d9c3ceb649b9e022bcd78722ddfcaf46a35be675b699973cd2f51e83 Pass atomic cancellation and parent reads to ancestry in acquisition order.
+fn cancellation(slots: &[Slot; CAPACITY], index: usize) -> Ancestry {
+    ancestry(index, |i| {
+        let slot = &slots[i];
+        if slot.cancelled.load(Ordering::Acquire) {
+            None
+        } else {
+            Some(slot.parent.load(Ordering::Acquire))
         }
-        index = slots[index].parent.load(Ordering::Acquire);
-        if index == ancestor {
-            return true;
-        }
-    }
-    false
+    })
+}
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary d4048872fe90a0ff3bbd269419afe113917490548c3e7a745908ce8109e02b45 Supply mapped parent loads to descends.
+fn descendant(slots: &[Slot; CAPACITY], index: usize, ancestor: usize) -> bool {
+    descends(index, ancestor, |i| slots[i].parent.load(Ordering::Acquire))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary fe46594b61777931098d367e596672a9a36c312cb42be3dc1b0770c0b89d4c6a Duplicate the Unix descriptor with F_DUPFD_CLOEXEC.
 fn high_descriptor(file: File) -> Result<File, ProcessFailure> {
     let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, PRIVATE_FD_MIN) };
     if fd < 0 {
@@ -444,6 +383,7 @@ fn high_descriptor(file: File) -> Result<File, ProcessFailure> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3e0c5b98136adc2551982a05765e3310dc7ab2e16846fe83d3f0f9a7ce52ba40 Cache inherited descriptors in OnceLock and pass pread results to ownership_header and context_slot.
 fn inherited() -> Result<Option<(Arc<Tree>, usize, usize)>, ProcessFailure> {
     static INHERITED: OnceLock<Result<Option<(Arc<Tree>, usize, usize)>, Arc<ProcessFailure>>> =
         OnceLock::new();
@@ -454,24 +394,29 @@ fn inherited() -> Result<Option<(Arc<Tree>, usize, usize)>, ProcessFailure> {
                 // this number was opened by this process, possibly before its
                 // first engine call; it is not an inherited ownership tree.
                 let flags = unsafe { libc::fcntl(TREE_FD, libc::F_GETFD) };
-                if flags >= 0 && flags & libc::FD_CLOEXEC != 0 {
+                if !inherited_fd(flags, libc::FD_CLOEXEC) {
                     return Ok(None);
                 }
                 let mut magic = 0u64;
                 let n = unsafe { libc::pread(TREE_FD, (&mut magic as *mut u64).cast(), 8, 0) };
-                if n < 0 {
-                    let error = std::io::Error::last_os_error();
-                    if error.raw_os_error() == Some(libc::EBADF) {
-                        return Ok(None);
+                let error = (n < 0).then(std::io::Error::last_os_error);
+                match ownership_header(
+                    n,
+                    error.as_ref().and_then(|e| e.raw_os_error()) == Some(libc::EBADF),
+                    magic,
+                ) {
+                    Header::Absent => return Ok(None),
+                    Header::Error => {
+                        return Err(ProcessFailure::native(
+                            "E_PROCESS_OWNERSHIP_READ",
+                            "process ownership descriptor read",
+                            error.unwrap(),
+                        ));
                     }
-                    return Err(ProcessFailure::native(
-                        "E_PROCESS_OWNERSHIP_READ",
-                        "process ownership descriptor read",
-                        error,
-                    ));
-                }
-                if n != 8 || magic != MAGIC {
-                    return Err("process ownership descriptor collision".into());
+                    Header::Collision => {
+                        return Err("process ownership descriptor collision".into());
+                    }
+                    Header::Context => {}
                 }
                 let mut context = [CAPACITY as u64, 0];
                 let n = unsafe { libc::pread(CONTEXT_FD, context.as_mut_ptr().cast(), 16, 0) };
@@ -482,9 +427,8 @@ fn inherited() -> Result<Option<(Arc<Tree>, usize, usize)>, ProcessFailure> {
                         std::io::Error::last_os_error(),
                     ));
                 }
-                if n != 16 || context[0] >= CAPACITY as u64 {
-                    return Err("process ownership context missing".into());
-                }
+                let index =
+                    context_slot(n, context[0]).ok_or("process ownership context missing")?;
                 let fd = unsafe { libc::fcntl(TREE_FD, libc::F_DUPFD_CLOEXEC, PRIVATE_FD_MIN) };
                 if fd < 0 {
                     return Err(std::io::Error::last_os_error().into());
@@ -502,7 +446,7 @@ fn inherited() -> Result<Option<(Arc<Tree>, usize, usize)>, ProcessFailure> {
                 let tree = Tree::map(unsafe { File::from_raw_fd(fd) }, unsafe {
                     File::from_raw_fd(observer_fd)
                 })?;
-                Ok(Some((tree, context[0] as usize, context[1] as usize)))
+                Ok(Some((tree, index, context[1] as usize)))
             })()
             .map_err(Arc::new)
         })
@@ -521,14 +465,15 @@ pub(crate) struct Launch {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Launch {
+    // verus-boundary 410451c720163fffc208a776b0c44941572d5ef27b039ce6f1b8e07266b10c12 Publish release_request by atomic store and wake the observer.
     fn drop(&mut self) {
         let slot = &self.tree.slots()[self.index];
         // A crashed nested owner must not let its ancestry slot be reused by
         // an unrelated launch while retained descendants still reference it.
         // Only the observer releases acknowledged slots for reuse, after its
         // current batch of identity events has finished writing their markers.
-        if self.acknowledged.load(Ordering::Acquire) {
-            slot.state.store(3, Ordering::Release);
+        if let Some(state) = release_request(self.acknowledged.load(Ordering::Acquire)) {
+            slot.state.store(state, Ordering::Release);
             notify(self.tree.registration.as_raw_fd());
         }
     }
@@ -537,6 +482,7 @@ impl Drop for Launch {
 impl Launch {
     /// Read only this already registered launch identity; no process discovery
     /// or additional ownership/terminal observation is performed.
+    // verus-boundary 6f7a5f4eb8429388cbdbd868cd452cb007cebd4fa11bffc6ea4c17a58f4a6742 Trace atomic identity observations.
     pub(crate) fn log_identity(&self) {
         let slot = &self.tree.slots()[self.index];
         tracing::debug!(
@@ -547,15 +493,18 @@ impl Launch {
             "registered launch identity; parent sentinel means root"
         );
     }
+    // verus-boundary 7389fe17979b595686319e86230a2a5c961c38735265a05733ffa0a3f82172d3 Acquire Unix handles, supply atomics to parent_live, reserve and may_launch, and write the context file.
     pub(crate) fn prepare() -> Result<Self, ProcessFailure> {
         let (tree, parent, parent_generation) = match inherited()? {
             Some(v) => v,
             None => (Tree::create()?, CAPACITY, 0),
         };
-        if parent != CAPACITY
-            && (tree.slots()[parent].state.load(Ordering::Acquire) != 2
-                || tree.slots()[parent].generation.load(Ordering::Acquire) != parent_generation)
-        {
+        if !parent_live(
+            parent,
+            parent_generation,
+            || tree.slots()[parent].state.load(Ordering::Acquire),
+            || tree.slots()[parent].generation.load(Ordering::Acquire),
+        ) {
             return Err("process ownership inherited launch identity retired".into());
         }
         // Acquire fallible resources before publishing a reservation. A failed
@@ -568,15 +517,13 @@ impl Launch {
         let acknowledgement_sender = high_descriptor(File::from(std::os::fd::OwnedFd::from(
             acknowledgement_sender,
         )))?;
-        let index = tree
-            .slots()
-            .iter()
-            .position(|s| {
-                s.state
-                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            })
-            .ok_or("process ownership capacity exhausted")?;
+        let index = reserve(|i| {
+            tree.slots()[i]
+                .state
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        })
+        .ok_or("process ownership capacity exhausted")?;
         let slot = &tree.slots()[index];
         slot.pid.store(0, Ordering::Release);
         slot.generation.store(
@@ -614,17 +561,16 @@ impl Launch {
                 8,
             )
             .map_err(ProcessFailure::from)?;
-        if launch.cancelled()
-            || (parent != CAPACITY
-                && launch.tree.slots()[parent]
-                    .generation
-                    .load(Ordering::Acquire)
-                    != parent_generation)
-        {
+        if !may_launch(launch.cancelled(), parent, parent_generation, || {
+            launch.tree.slots()[parent]
+                .generation
+                .load(Ordering::Acquire)
+        }) {
             return Err("process cancelled by enclosing owner before launch".into());
         }
         Ok(launch)
     }
+    // verus-boundary 617f51c791b50d7f18400b5078eff3edab7df2ddfc8bc435942f194a070c810f Bind pre_exec, dup2 and fcntl to configure_three and the mapped ancestry walk.
     pub(crate) fn configure(&self, command: &mut std::process::Command) {
         use std::os::unix::process::CommandExt;
         let tree_fd = self.tree.file.as_raw_fd();
@@ -648,40 +594,37 @@ impl Launch {
                         index,
                         shared.slots[index].generation.load(Ordering::Acquire),
                     )?;
-                    if libc::dup2(tree_fd, TREE_FD) < 0
-                        || libc::dup2(context_fd, CONTEXT_FD) < 0
-                        || libc::dup2(observer_fd, OBSERVER_FD) < 0
-                    {
+                    if !configure_three(
+                        || libc::dup2(tree_fd, TREE_FD),
+                        || libc::dup2(context_fd, CONTEXT_FD),
+                        || libc::dup2(observer_fd, OBSERVER_FD),
+                    ) {
                         return Err(LaunchFailure::last_os(LaunchStage::Descriptors));
                     }
-                    if libc::fcntl(TREE_FD, libc::F_SETFD, 0) < 0
-                        || libc::fcntl(CONTEXT_FD, libc::F_SETFD, 0) < 0
-                        || libc::fcntl(OBSERVER_FD, libc::F_SETFD, 0) < 0
-                    {
+                    if !configure_three(
+                        || libc::fcntl(TREE_FD, libc::F_SETFD, 0),
+                        || libc::fcntl(CONTEXT_FD, libc::F_SETFD, 0),
+                        || libc::fcntl(OBSERVER_FD, libc::F_SETFD, 0),
+                    ) {
                         return Err(LaunchFailure::last_os(LaunchStage::DescriptorFlags));
                     }
-                    let mut at = index;
-                    for _ in 0..CAPACITY {
-                        if at == CAPACITY {
-                            return Ok(());
-                        }
-                        if shared.slots[at].cancelled.load(Ordering::Acquire) {
-                            return Err(LaunchFailure::owner(
-                                LaunchStage::Ancestry,
-                                LaunchReason::Cancelled,
-                            ));
-                        }
-                        at = shared.slots[at].parent.load(Ordering::Acquire);
+                    match cancellation(&shared.slots, index) {
+                        Ancestry::Root => Ok(()),
+                        Ancestry::Cancelled => Err(LaunchFailure::owner(
+                            LaunchStage::Ancestry,
+                            LaunchReason::Cancelled,
+                        )),
+                        Ancestry::Invalid => Err(LaunchFailure::owner(
+                            LaunchStage::Ancestry,
+                            LaunchReason::InvalidAncestry,
+                        )),
                     }
-                    Err(LaunchFailure::owner(
-                        LaunchStage::Ancestry,
-                        LaunchReason::InvalidAncestry,
-                    ))
                 })();
                 result.map_err(|failure| failure.publish(context_fd))
             });
         }
     }
+    // verus-boundary 8299f7f47c691acf782752119faa7896ec7b7aa524a9b4147cd716257ff6c36e Read and render the native diagnostic record using failure_detail.
     pub(crate) fn spawn_error(&self, error: &std::io::Error) -> String {
         use std::os::unix::fs::FileExt;
         let observations =
@@ -696,21 +639,8 @@ impl Launch {
         // Render only in the parent, after spawn has returned and reaped a
         // failed pre-exec child. Incomplete or unknown records are diagnostic
         // absence, never evidence of a process exit or successful registration.
-        let detail = match (stage, reason) {
-            (1, 1) => "process ownership exit handoff send",
-            (2, 1) => "process ownership live exit handoff poll",
-            (3, 1) => "process ownership live exit handoff read",
-            (2, 2) => "process ownership live exit handoff failed (poll timeout)",
-            (3, 2) => "process ownership live exit handoff failed (short read)",
-            (4, 1) => "process ownership live exit registration",
-            (4, 3) => "process ownership live exit handoff identity retired",
-            (4, 4) => "process ownership live exit registration failed without OS errno",
-            (5, 1) => "process ownership descriptor duplication",
-            (6, 1) => "process ownership descriptor flags",
-            (7, 5) => "process cancelled by enclosing owner before exec",
-            (7, 6) => "invalid process ownership ancestry",
-            (8, 1) => "process ownership live exit handoff clock",
-            _ => return format!("{error}{observations}"),
+        let Some(detail) = failure_detail(stage, reason) else {
+            return format!("{error}{observations}");
         };
         if errno == 0 {
             format!("{error}; {detail}{observations}")
@@ -723,6 +653,7 @@ impl Launch {
     }
     /// The parent records raw observations separately from the spawn cause.
     /// Shared receive counters cannot establish attribution to this child.
+    // verus-boundary ef0f609dc7e77563935031866a5f2788b29f86cea9dbb39eed168e38392f07ba Serialize pre-exec bytes and observation_delta into native JSON.
     pub(crate) fn spawn_observation(&self) -> serde_json::Value {
         use std::os::unix::fs::FileExt;
         let now = ReceiveSnapshot::read(self.tree.memory());
@@ -747,22 +678,25 @@ impl Launch {
                 "attributed_to_child": false,
                 "receive_errors_before": self.receive_before.errors >> 32,
                 "receive_errors_after": now.errors >> 32,
-                "last_receive_errno": if now.errors != self.receive_before.errors { Some(now.errors as i32) } else { None },
+                "last_receive_errno": observation_delta(self.receive_before.errors, now.errors).map(|_| now.errors as i32),
                 "incomplete_handoffs_before": self.receive_before.incomplete >> 32,
                 "incomplete_handoffs_after": now.incomplete >> 32,
-                "last_msg_flags": if now.incomplete != self.receive_before.incomplete { Some(now.incomplete as i32) } else { None },
+                "last_msg_flags": observation_delta(self.receive_before.incomplete, now.incomplete).map(|_| now.incomplete as i32),
             }
         })
     }
+    // verus-boundary be06b6ffcf90efd027f8f7e7089f3458fd5bff7e6901daa211171997a99d8ca0 Borrow the launch mapping for the bounded cancellation walk.
     pub(crate) fn cancelled(&self) -> bool {
         self.tree.cancelled(self.index)
     }
+    // verus-boundary e2b882eba2ce8fa5690bbd84f96796e4cfa9317954177c5f0d5fec387589bdca Acquire the recorded monotonic timestamp for timely.
     pub(crate) fn observed_exit_before(&self, deadline: Option<u64>) -> bool {
         let observed = self.tree.slots()[self.index]
             .terminal_observed_ns
             .load(Ordering::Acquire);
-        deadline.is_some_and(|deadline| observed != 0 && observed < deadline)
+        timely(observed, deadline)
     }
+    // verus-boundary db86eea6eef1f9ddf08df12ab4df08c4659893f84b0ae959dd7a57b59cfdb6a2 Serialize independent atomic loads and slot_report buckets into JSON.
     pub(crate) fn monitor_observation(&self) -> serde_json::Value {
         let slots = self.tree.slots();
         let slot = &slots[self.index];
@@ -770,8 +704,9 @@ impl Launch {
         let mut launches = Vec::new();
         for (index, slot) in slots.iter().enumerate() {
             let state = slot.state.load(Ordering::Acquire);
-            states[usize::from(state).min(4)] += 1;
-            if state != 0 {
+            let (bucket, visible) = slot_report(state);
+            states[bucket] += 1;
+            if visible {
                 let parent = slot.parent.load(Ordering::Acquire);
                 launches.push(serde_json::json!({
                     "slot":index,
@@ -816,16 +751,18 @@ impl Launch {
             "launches":launches,
         })
     }
+    // verus-boundary 7abdfc03b97ae2fc8039ef84e3a11133c968fe3ceb3882c5342df67642458f43 Clone an Arc for the live acknowledgement endpoint.
     pub(crate) fn wake(&self) -> Wake {
         Wake(self.acknowledgement_sender.clone())
     }
+    // verus-boundary 0444fecc228ad4a21e9e0e8e8076f368701548d7fae0b6eba4256acfd4003fab Poll with poll_ms and consume only advisory bytes.
     pub(crate) fn wait_for_wake(&self, interval: Duration) {
         let mut pending = libc::pollfd {
             fd: self.acknowledgement.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
-        let timeout = interval.as_millis().min(i32::MAX as u128) as i32;
+        let timeout = poll_ms(interval.as_millis());
         if unsafe { libc::poll(&mut pending, 1, timeout) } > 0 {
             // Consume only an advisory notification. The process monitor must
             // still probe Child::try_wait and enforce cancellation/output bounds.
@@ -843,6 +780,7 @@ impl Launch {
     /// Cancellation is scoped to this launch. Allow nested engines to kill and
     /// reap their children before terminating the enclosing group. If an owner
     /// crashed, terminate only its explicitly recorded groups and report failure.
+    // verus-boundary dc97468bb9cfe04f77f6de6a1c88b4fc991abe5f108e3b8ac753bf0d558cd7f3 Drive drain_step and drain_until with Instant, live_child observations and signals to verified groups.
     pub(crate) fn drain(&self) -> bool {
         self.tree.slots()[self.index]
             .cancelled
@@ -859,9 +797,12 @@ impl Launch {
                 .iter()
                 .enumerate()
                 .filter(|(i, s)| {
-                    *i != self.index
-                        && s.state.load(Ordering::Acquire) == 2
-                        && self.tree.descendant(*i, self.index)
+                    live_child(
+                        *i,
+                        self.index,
+                        || s.state.load(Ordering::Acquire),
+                        || self.tree.descendant(*i, self.index),
+                    )
                 })
                 .map(|(_, s)| s.pid.load(Ordering::Acquire))
                 .collect();
@@ -870,42 +811,35 @@ impl Launch {
                 .slots()
                 .iter()
                 .any(|s| s.state.load(Ordering::Acquire) == 1);
-            if descendants.is_empty() && !initializing {
-                return !forced;
-            }
-            // Leave the second half of the existing one-second allowance for
-            // kernel completion. A suspended launcher cannot reap its child;
-            // terminate the known launch groups together so its child can be
-            // reparented and reaped. Forced cleanup remains a failure.
-            if !forced && !descendants.is_empty() && start.elapsed() >= Duration::from_millis(500) {
-                forced = true;
-                let slot = &self.tree.slots()[self.index];
-                if !slot.terminal.load(Ordering::Acquire) {
-                    let pid = slot.pid.load(Ordering::Acquire);
-                    if pid > 0 {
+            match drain_step(descendants.is_empty(), initializing, forced, || {
+                start.elapsed().as_millis()
+            }) {
+                Drain::Done(success) => return success,
+                Drain::Wait => {}
+                Drain::Force => {
+                    // Leave half the original allowance for kernel completion.
+                    forced = true;
+                    let slot = &self.tree.slots()[self.index];
+                    if let Some(group) = owner_group(slot.terminal.load(Ordering::Acquire), || {
+                        slot.pid.load(Ordering::Acquire)
+                    }) {
                         unsafe {
-                            libc::kill(-pid, libc::SIGKILL);
+                            libc::kill(group, libc::SIGKILL);
                         }
                     }
-                }
-                for pid in &descendants {
-                    if *pid > 0 {
+                    for group in descendants.into_iter().filter_map(killed_group) {
                         unsafe {
-                            libc::kill(-*pid, libc::SIGKILL);
+                            libc::kill(group, libc::SIGKILL);
                         }
                     }
                 }
             }
-            if start.elapsed() >= Duration::from_secs(1) {
+            let Some(ms) = drain_until(start.elapsed().as_millis(), || start.elapsed().as_millis())
+            else {
                 self.acknowledged.store(false, Ordering::Release);
                 return false;
-            }
-            let next = if start.elapsed() < Duration::from_millis(500) {
-                Duration::from_millis(500)
-            } else {
-                Duration::from_secs(1)
             };
-            self.wait_for_wake(next.saturating_sub(start.elapsed()));
+            self.wait_for_wake(Duration::from_millis(ms).saturating_sub(start.elapsed()));
         }
     }
 }
@@ -921,6 +855,7 @@ struct ExitObserver {
 }
 #[cfg(not(verus_keep_ghost))]
 impl ExitObserver {
+    // verus-boundary 98c390e6ab34e00b29f9cf24817a08816b0bcb5dc3fc06114de111cf20b4445d Wake and join the OS observer thread and trace its returned status.
     fn join(&mut self) {
         self.stop.store(true, Ordering::Release);
         notify(self.wake.as_raw_fd());
@@ -937,6 +872,7 @@ impl ExitObserver {
             );
         }
     }
+    // verus-boundary 2c773896d5f77d4b4868b79031805f3c6551eb7fc7fc4ff0374c81d967d6a11d Drive the Unix recvmsg and kernel wait loop with packet, register_cookie, active, completion and recycle decisions.
     fn start(receiver: File, wake: Arc<File>, memory: usize) -> Result<Self, ProcessFailure> {
         let flags = unsafe { libc::fcntl(receiver.as_raw_fd(), libc::F_GETFL) };
         if flags < 0
@@ -979,47 +915,48 @@ impl ExitObserver {
                             let errno = std::io::Error::last_os_error()
                                 .raw_os_error()
                                 .unwrap_or(libc::EINVAL);
-                            if !matches!(errno, libc::EAGAIN | libc::EINTR) {
+                            if receive_error(errno, libc::EAGAIN, libc::EINTR) {
                                 observe_receive_failure(&shared.receive_errors, errno);
                             }
                             break;
                         }
                         let header = unsafe { libc::CMSG_FIRSTHDR(&msg) };
-                        if n == 1 && header.is_null() {
-                            // A lifecycle transition or observer shutdown, on
-                            // the same channel as launch handoffs. This hint
-                            // carries no task identity or terminal verdict.
-                            changed = true;
-                            continue;
-                        }
-                        if n as usize != std::mem::size_of_val(&data) || header.is_null() {
-                            observe_receive_failure(&shared.incomplete_handoffs, msg.msg_flags);
-                            continue;
+                        match packet(n, std::mem::size_of_val(&data), !header.is_null()) {
+                            Packet::Hint => {
+                                changed = true;
+                                continue;
+                            }
+                            Packet::Incomplete => {
+                                observe_receive_failure(&shared.incomplete_handoffs, msg.msg_flags);
+                                continue;
+                            }
+                            Packet::Handoff => {}
                         }
                         let reply =
                             unsafe { File::from_raw_fd(*(libc::CMSG_DATA(header).cast::<i32>())) };
                         let [index, generation, pid, launcher] = data;
                         // The observer retains this endpoint until exit. It is
                         // private notification state, not a child capability.
-                        let ack: i32 = if unsafe {
+                        let (ack, registered) = if unsafe {
                             libc::fcntl(reply.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC)
                         } < 0
                         {
-                            std::io::Error::last_os_error().raw_os_error().unwrap_or(-2)
-                        } else if index < CAPACITY
-                            && shared.slots[index].generation.load(Ordering::Acquire) == generation
-                        {
-                            let cookie = generation * CAPACITY * 2 + index * 2;
-                            if wake.contains_key(&cookie) {
-                                0
-                            } else {
-                                identities
-                                    .register(pid as i32, launcher as i32, cookie)
-                                    .err()
-                                    .map_or(0, |e| e.raw_os_error().unwrap_or(-2))
-                            }
+                            (
+                                std::io::Error::last_os_error().raw_os_error().unwrap_or(-2),
+                                None,
+                            )
                         } else {
-                            -1
+                            let cookie = cookie_for(index, generation, || {
+                                shared.slots[index].generation.load(Ordering::Acquire)
+                            });
+                            register_cookie(cookie, |id| {
+                                register_once(wake.contains_key(&id), || {
+                                    identities
+                                        .register(pid as i32, launcher as i32, id)
+                                        .err()
+                                        .map_or(0, |e| e.raw_os_error().unwrap_or(-2))
+                                })
+                            })
                         };
                         unsafe {
                             libc::send(
@@ -1029,75 +966,67 @@ impl ExitObserver {
                                 libc::MSG_NOSIGNAL,
                             );
                         }
-                        if ack == 0 {
+                        if let Some(id) = registered {
                             changed = true;
-                            wake.entry(generation * CAPACITY * 2 + index * 2)
-                                .or_insert(reply);
+                            wake.entry(id).or_insert(reply);
                         }
                     }
-                    identities.retain(|cookie| {
-                        let slot = &shared.slots[(cookie / 2) % CAPACITY];
-                        slot.state.load(Ordering::Acquire) != 0
-                            && slot.generation.load(Ordering::Acquire) == cookie / (CAPACITY * 2)
-                    });
-                    wake.retain(|cookie, _| {
-                        let slot = &shared.slots[(*cookie / 2) % CAPACITY];
-                        slot.state.load(Ordering::Acquire) != 0
-                            && slot.generation.load(Ordering::Acquire) == *cookie / (CAPACITY * 2)
-                    });
+                    let keep = |cookie| {
+                        let slot = &shared.slots[cookie_slot(cookie)];
+                        active(cookie, slot.state.load(Ordering::Acquire), || {
+                            slot.generation.load(Ordering::Acquire)
+                        })
+                    };
+                    identities.retain(keep);
+                    wake.retain(|cookie, _| keep(*cookie));
                     identities.completed(|cookie, reaped| {
-                        let index = (cookie / 2) % CAPACITY;
-                        let generation = cookie / (CAPACITY * 2);
-                        if shared.slots[index].generation.load(Ordering::Acquire) == generation {
-                            changed = true;
-                            if cookie % 2 == 0 && reaped {
-                                shared.slots[index].reaped.store(true, Ordering::Release);
-                            } else if cookie % 2 == 0 {
+                        let slot = &shared.slots[cookie_slot(cookie)];
+                        match completion(cookie, slot.generation.load(Ordering::Acquire), reaped) {
+                            Completion::Stale => return,
+                            Completion::Reaped => slot.reaped.store(true, Ordering::Release),
+                            Completion::Exited => {
                                 if let Some(observed) = monotonic_ns() {
-                                    shared.slots[index]
-                                        .terminal_observed_ns
-                                        .store(observed, Ordering::Release);
+                                    slot.terminal_observed_ns.store(observed, Ordering::Release);
                                 }
-                                shared.slots[index].terminal.store(true, Ordering::Release);
-                            } else {
-                                shared.slots[index]
-                                    .launcher_terminal
-                                    .store(true, Ordering::Release);
+                                slot.terminal.store(true, Ordering::Release);
+                            }
+                            Completion::Launcher => {
+                                slot.launcher_terminal.store(true, Ordering::Release)
                             }
                         }
+                        changed = true;
                     });
                     // This thread is the sole slot recycler. Complete the event
                     // batch before freeing any slot: a delayed event cannot pass
                     // a generation check and then write into a reused slot.
                     // Retire newly eligible ancestors in this event batch too:
                     // there may be no later kernel event to wake another pass.
-                    for _ in 0..CAPACITY {
+                    changed |= recycle(|| {
                         let mut released = false;
                         for (index, slot) in shared.slots.iter().enumerate() {
-                            if slot.state.load(Ordering::Acquire) == 3 {
-                                slot.state.store(0, Ordering::Release);
-                                released = true;
-                                continue;
-                            }
-                            if slot.state.load(Ordering::Acquire) == 2
-                                && slot.terminal.load(Ordering::Acquire)
-                                && slot.reaped.load(Ordering::Acquire)
-                                && slot.launcher_terminal.load(Ordering::Acquire)
-                                && !shared.slots.iter().enumerate().any(|(child, child_slot)| {
-                                    child != index
-                                        && child_slot.state.load(Ordering::Acquire) == 2
-                                        && descendant(&shared.slots, child, index)
-                                })
-                            {
+                            if releasable(
+                                slot.state.load(Ordering::Acquire),
+                                || slot.state.load(Ordering::Acquire),
+                                || slot.terminal.load(Ordering::Acquire),
+                                || slot.reaped.load(Ordering::Acquire),
+                                || slot.launcher_terminal.load(Ordering::Acquire),
+                                || {
+                                    shared.slots.iter().enumerate().any(|(child, s)| {
+                                        live_child(
+                                            child,
+                                            index,
+                                            || s.state.load(Ordering::Acquire),
+                                            || descendant(&shared.slots, child, index),
+                                        )
+                                    })
+                                },
+                            ) {
                                 slot.state.store(0, Ordering::Release);
                                 released = true;
                             }
                         }
-                        if !released {
-                            break;
-                        }
-                        changed = true;
-                    }
+                        released
+                    });
                     if changed {
                         // Retain endpoints through terminal observation until
                         // slot release. An enclosing join also needs child and
@@ -1121,6 +1050,7 @@ impl ExitObserver {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b72974a5a26dddb69c933d8ac02d26db620648a309694c50f4dc63b0dcfa3b76 Issue sendmsg, poll and read with send_retry, handoff_wait, poll_result and acknowledgement on the stack.
 fn register_exit(
     observer: i32,
     acknowledgement: i32,
@@ -1157,9 +1087,14 @@ fn register_exit(
                     break;
                 }
                 let failure = LaunchFailure::last_os(LaunchStage::HandoffSend);
-                if !matches!(failure.errno, libc::EAGAIN | libc::EINTR | libc::ENOBUFS)
-                    || handoff_clock()?.saturating_sub(start) >= 1_000_000_000
-                {
+                if !send_retry(
+                    failure.errno,
+                    libc::EAGAIN,
+                    libc::EINTR,
+                    libc::ENOBUFS,
+                    start,
+                    handoff_clock,
+                )? {
                     return Err(failure);
                 }
                 // ENOBUFS may succeed once kernel buffers become available, just as
@@ -1178,60 +1113,47 @@ fn register_exit(
                 revents: 0,
             };
             let mut ack = 0i32;
-            let polled = libc::poll(
-                &mut poll,
-                1,
-                (1000u128.saturating_sub(handoff_clock()?.saturating_sub(start) / 1_000_000))
-                    .min(10) as i32,
-            );
-            if polled < 0 {
-                return Err(LaunchFailure::last_os(LaunchStage::HandoffPoll));
-            }
-            if polled != 1 {
-                // Descriptor delivery can fail at the receiver after sendmsg succeeds.
-                // Retry the same identity and reply endpoint within the original bound;
-                // the observer acknowledges already registered identities idempotently.
-                if handoff_clock()?.saturating_sub(start) < 1_000_000_000 {
-                    continue;
+            let polled = libc::poll(&mut poll, 1, handoff_wait(handoff_clock()?, start));
+            // Retry the same identity and endpoint within the original budget.
+            match poll_result(polled, start, handoff_clock)? {
+                Poll::Failed => return Err(LaunchFailure::last_os(LaunchStage::HandoffPoll)),
+                Poll::Read => {}
+                Poll::Retry => continue,
+                Poll::Expired => {
+                    return Err(LaunchFailure::owner(
+                        LaunchStage::HandoffPoll,
+                        LaunchReason::Unavailable,
+                    ));
                 }
-                return Err(LaunchFailure::owner(
-                    LaunchStage::HandoffPoll,
-                    LaunchReason::Unavailable,
-                ));
             }
             let received = libc::read(
                 acknowledgement,
                 (&mut ack as *mut i32).cast(),
                 std::mem::size_of_val(&ack),
             );
-            if received < 0 {
-                return Err(LaunchFailure::last_os(LaunchStage::HandoffRead));
-            }
-            if received != std::mem::size_of_val(&ack) as isize {
-                return Err(LaunchFailure::owner(
+            return match control::acknowledgement(
+                received,
+                std::mem::size_of_val(&ack) as isize,
+                ack,
+            ) {
+                Ack::ReadError => Err(LaunchFailure::last_os(LaunchStage::HandoffRead)),
+                Ack::Short => Err(LaunchFailure::owner(
                     LaunchStage::HandoffRead,
                     LaunchReason::Unavailable,
-                ));
-            }
-            if ack == -1 {
-                return Err(LaunchFailure::owner(
+                )),
+                Ack::Retired => Err(LaunchFailure::owner(
                     LaunchStage::Registration,
                     LaunchReason::IdentityRetired,
-                ));
-            }
-            if ack == -2 {
-                return Err(LaunchFailure::owner(
+                )),
+                Ack::Missing => Err(LaunchFailure::owner(
                     LaunchStage::Registration,
                     LaunchReason::MissingErrno,
-                ));
-            }
-            if ack != 0 {
-                return Err(LaunchFailure::os(LaunchStage::Registration, ack));
-            }
-            break;
+                )),
+                Ack::Os(errno) => Err(LaunchFailure::os(LaunchStage::Registration, errno)),
+                Ack::Accepted => Ok(()),
+            };
         }
     }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -1243,6 +1165,7 @@ type ExitIdentities = KqueueIdentities;
 #[cfg(target_os = "macos")]
 #[cfg(not(verus_keep_ghost))]
 impl KqueueIdentities {
+    // verus-boundary 793fc51762b47004749e512daa300f01dc1fb55b168a85b6eb17863fbe37326a Install kevent filters selected by darwin_flags and darwin_interest.
     fn register(&mut self, pid: i32, launcher: i32, cookie: usize) -> std::io::Result<()> {
         let fd = unsafe { libc::kqueue() };
         if fd < 0 {
@@ -1255,11 +1178,7 @@ impl KqueueIdentities {
         let events = [(pid, cookie), (launcher, cookie + 1)].map(|(pid, cookie)| libc::kevent {
             ident: pid as _,
             filter: libc::EVFILT_PROC,
-            flags: if cookie % 2 == 0 {
-                libc::EV_ADD
-            } else {
-                libc::EV_ADD | libc::EV_ONESHOT
-            },
+            flags: darwin_flags(cookie, libc::EV_ADD, libc::EV_ONESHOT),
             fflags: darwin_interest(cookie % 2 == 0, libc::NOTE_EXIT),
             data: 0,
             udata: cookie as *mut libc::c_void,
@@ -1280,6 +1199,7 @@ impl KqueueIdentities {
         self.0.push((queue, cookie, libc::POLLIN));
         Ok(())
     }
+    // verus-boundary 4c61abdacce46a72b794a749ff76ea674d49783fac61f4b08d0b00b372e4a566 Read ready kqueues and dispatch darwin_event observations.
     fn completed(&mut self, mut accept: impl FnMut(usize, bool)) {
         // One kernel readiness query for the declared handles; do not repeatedly
         // query every empty queue while unrelated fixture owners are running.
@@ -1315,10 +1235,8 @@ impl KqueueIdentities {
                 )
             };
             for event in events.iter().take(n.max(0) as usize) {
-                if event.flags & libc::EV_ERROR != 0 {
-                    continue;
-                }
-                let (exited, reaped) = darwin_observation(event.fflags, libc::NOTE_EXIT);
+                let (exited, reaped) =
+                    darwin_event(event.flags, libc::EV_ERROR, event.fflags, libc::NOTE_EXIT);
                 if exited {
                     accept(event.udata as usize, false);
                 }
@@ -1338,12 +1256,15 @@ type ExitIdentities = PidfdIdentities;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cfg(not(verus_keep_ghost))]
 impl ExitIdentities {
+    // verus-boundary de200bfe65c118c564f3dc4dbf65c991979520b933d75c058e8cf56daed5273f Own native kernel descriptors in a process-local vector.
     fn new() -> Result<Self, ProcessFailure> {
         Ok(Self(Vec::new()))
     }
+    // verus-boundary 8718e6764ca3321a79b8c9d315dec59c17554523843a190e837b283400dbd089 Retain owned File handles according to the active callback.
     fn retain(&mut self, mut active: impl FnMut(usize) -> bool) {
         self.0.retain(|(_, cookie, _)| active(*cookie));
     }
+    // verus-boundary 682d4c0d1f6a24a108a2751cee12e9bf77937866e0037f1beb96404e3d9fc2ee Block in poll on the registered Unix and kernel descriptors.
     fn wait(&self, registration: i32) {
         let mut pending: Vec<_> = std::iter::once(libc::pollfd {
             fd: registration,
@@ -1366,6 +1287,7 @@ impl ExitIdentities {
 #[cfg(target_os = "linux")]
 #[cfg(not(verus_keep_ghost))]
 impl PidfdIdentities {
+    // verus-boundary 6d3dee01a6b604f37f88dea29b07d237d4c73fd93e6561e9a6de93f0b38c508c Open pidfds for the child and launcher and keep their File lifetimes.
     fn register(&mut self, pid: i32, launcher: i32, cookie: usize) -> std::io::Result<()> {
         let open = |pid: libc::pid_t| {
             let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
@@ -1383,6 +1305,7 @@ impl PidfdIdentities {
         ]);
         Ok(())
     }
+    // verus-boundary e4eaf194fbacf860545177c72f3bc299f1239ad3d99d7a59905d22d0db5a0dc7 Pass poll bits to pidfd_event and apply pidfd_transition to the live handles.
     fn completed(&mut self, mut accept: impl FnMut(usize, bool)) {
         let mut ready: Vec<_> = self
             .0
@@ -1400,8 +1323,7 @@ impl PidfdIdentities {
         self.0.retain_mut(|(_, cookie, interests)| {
             let events = ready[index].revents;
             index += 1;
-            let terminal = events & libc::POLLIN != 0;
-            let reaped = events & libc::POLLHUP != 0;
+            let (terminal, reaped) = pidfd_event(events, libc::POLLIN, libc::POLLHUP);
             if terminal {
                 accept(*cookie, false);
             }

@@ -109,6 +109,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -165,6 +169,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -221,6 +229,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -277,6 +289,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -333,6 +349,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -394,6 +414,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -684,6 +708,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -796,6 +824,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -856,6 +888,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -916,6 +952,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -976,6 +1016,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -1036,6 +1080,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -1096,6 +1144,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -1156,6 +1208,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -1216,6 +1272,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -1322,6 +1382,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -2004,6 +2068,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -3012,6 +3080,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -3905,13 +3977,17 @@
     },
     {
       "path": "crates/runner/src/process_ownership.rs",
-      "owner": "runner-core",
+      "owner": "process-ownership-exit",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -4923,6 +4999,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -5071,6 +5151,10 @@
         {
           "kind": "test-execution",
           "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
         }
       ],
       "verification": {
@@ -5214,6 +5298,56 @@
           }
         ]
       }
+    },
+    {
+      "path": "crates/runner-tests/tests/process_control.rs",
+      "owner": "process-ownership-exit-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
+        }
+      ],
+      "verification": {
+        "role": "specification",
+        "roots": [
+          {
+            "path": "crates/runner/src/process_ownership.rs",
+            "operation": "verify.process-ownership-exit"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/runner/src/process_control.rs",
+      "owner": "process-ownership-exit",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/process_ownership.rs",
+            "operation": "verify.process-ownership-exit"
+          }
+        ]
+      }
     }
   ],
   "project_edges": [],
@@ -5273,6 +5407,10 @@
     },
     {
       "test": "roadmap-adapters-tests",
+      "cost": "unmeasured"
+    },
+    {
+      "test": "process-ownership-exit-tests",
       "cost": "unmeasured"
     }
   ],
@@ -5380,6 +5518,14 @@
       "operations": [
         "verify.roadmap-adapters",
         "validate.rust-contracts.roadmap-adapters"
+      ],
+      "timeout_seconds": 1800,
+      "output_limit_bytes": 1048576
+    },
+    "test:process-ownership-exit-tests": {
+      "operations": [
+        "verify.process-ownership-exit",
+        "validate.rust-contracts.process-ownership-exit"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
