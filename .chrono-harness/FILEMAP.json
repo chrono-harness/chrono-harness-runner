@@ -105,6 +105,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -157,6 +161,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -209,6 +217,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -261,6 +273,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -313,6 +329,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -370,6 +390,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -656,6 +680,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -764,6 +792,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -820,6 +852,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -876,6 +912,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -932,6 +972,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -988,6 +1032,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -1044,6 +1092,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -1100,6 +1152,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -1156,6 +1212,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -1172,6 +1232,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -1193,6 +1257,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -1250,6 +1318,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -1928,6 +2000,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -2932,6 +3008,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -4839,6 +4919,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -4848,13 +4932,17 @@
     },
     {
       "path": ".chrono-harness/ci/host_adapters.rs",
-      "owner": "runner-core",
+      "owner": "roadmap-adapters",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -4876,6 +4964,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -4975,6 +5067,10 @@
         {
           "kind": "test-execution",
           "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
         }
       ],
       "verification": {
@@ -5093,6 +5189,31 @@
           }
         ]
       }
+    },
+    {
+      "path": "crates/runner-tests/tests/roadmap_adapters.rs",
+      "owner": "roadmap-adapters-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
+        }
+      ],
+      "verification": {
+        "role": "specification",
+        "roots": [
+          {
+            "path": ".chrono-harness/ci/host_adapters.rs",
+            "operation": "verify.roadmap-adapters"
+          }
+        ]
+      }
     }
   ],
   "project_edges": [],
@@ -5148,6 +5269,10 @@
     },
     {
       "test": "cargo-root-bindings-tests",
+      "cost": "unmeasured"
+    },
+    {
+      "test": "roadmap-adapters-tests",
       "cost": "unmeasured"
     }
   ],
@@ -5247,6 +5372,14 @@
       "operations": [
         "verify.cargo-root-bindings",
         "validate.rust-contracts.cargo-root-bindings"
+      ],
+      "timeout_seconds": 1800,
+      "output_limit_bytes": 1048576
+    },
+    "test:roadmap-adapters-tests": {
+      "operations": [
+        "verify.roadmap-adapters",
+        "validate.rust-contracts.roadmap-adapters"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
