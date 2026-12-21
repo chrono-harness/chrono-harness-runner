@@ -8846,8 +8846,13 @@ fn preserved_original_release_requires_exact_archive_roles_and_closed_users() {
     assert_eq!(output["outcome"], json!({"completion":"unknown"}));
     assert_eq!(output["phase"], "publishing");
     assert_eq!(output["expires"], before["outputs"][0]["expires"]);
-    assert!(ledger(h.path())["roots"].as_object().unwrap().is_empty());
+    let released = ledger(h.path());
+    assert!(released["roots"].as_object().unwrap().is_empty());
+    let mut changed = declaration.clone();
+    changed["reason"] = json!("A different release cannot reuse the saved receipt");
+    assert_eq!(consumer_call(h.path(), changed).exit_code, 2);
     assert_eq!(consumer_call(h.path(), declaration.clone()).exit_code, 0);
+    assert_eq!(ledger(h.path())["summaries"], released["summaries"]);
     assert_eq!(maintain_fixture_to(h.path(), 0), 0);
     assert_eq!(
         fs::read(survivor.path().join("original.json")).unwrap(),
@@ -9421,6 +9426,21 @@ fn check_slot_release(local_case: Option<&str>) {
     fs::write(survivor.join(&member), b"wrong bytes").unwrap();
     reject(&request);
     fs::copy(root.join(&member), survivor.join(&member)).unwrap();
+    let mut foreign: Value = serde_json::from_slice(pointer).unwrap();
+    foreign["original"]["path"] = json!(".chrono-harness/state/fixtures/another.json");
+    fs::write(survivor.join(slot), serde_json::to_vec(&foreign).unwrap()).unwrap();
+    let different = consumer_call(root, request.clone());
+    assert_eq!(different.exit_code, 2);
+    assert!(
+        different
+            .stderr
+            .contains("archived pointer belongs to another report"),
+        "{}",
+        different.stderr
+    );
+    assert_eq!(ledger(root)["roots"], roots);
+    assert_eq!(fs::read(root.join(slot)).unwrap(), pointer);
+    fs::write(survivor.join(slot), pointer).unwrap();
     fs::write(root.join(slot), b"new publication").unwrap();
     reject(&request);
     fs::write(root.join(slot), &pointer).unwrap();

@@ -2324,6 +2324,7 @@ impl Inventory {
     /// A terminal caller preserves an exact original outside the retired host.
     /// This ends only its explicitly named roots; maintenance still owns disposal.
     #[allow(clippy::too_many_arguments)]
+    // verus-boundary 8a27a527ea50e52212d05221db9a290f25e734a935a4340e3d5a4b1d46b13e09 Supplies JSON receipt equality, locked ledger projections, file observations and durable IO to preserved_release, archived_or_local and retire_pointer.
     pub(super) fn release_preserved(
         &self,
         original: &OriginalIdentity,
@@ -2337,8 +2338,12 @@ impl Inventory {
         reason: &str,
     ) -> Result<Value, String> {
         use manifest::seal_policy::{
-            archive_location, archive_migration, archived_generation, check_rows, current_pointer,
-            membership_update, physical_original, preserved_bytes, release_request, summary_excess,
+            archive_location, archive_migration, archived_generation, archived_or_local,
+            check_rows, current_pointer, current_roots, first_match, guard_slot, membership_update,
+            ordinary_release, physical_original, preserved_bytes, preserved_path,
+            preserved_release, protect_known, release_request, require_archive_slot,
+            retire_pointer, run_pointer, sealed_file, summary_excess, survivor_binding,
+            survivor_location,
         };
         let valid = crate::verified_release::valid_request(
             roles,
@@ -2356,9 +2361,7 @@ impl Inventory {
         )?;
         crate::relative_path(&original.path)?;
         let survivor = no_symlink_parents(survivor_root, survivor_path)?;
-        if survivor.starts_with(&self.root) {
-            return Err("preserved original must survive outside the retired host".into());
-        }
+
         let verify = |path: &Path| -> Result<String, String> {
             let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
             physical_original(
@@ -2386,10 +2389,12 @@ impl Inventory {
             )?;
             Ok(signature)
         };
-        let survivor_identity = verify(&survivor)?;
-        if !crate::verified_release::independent_original(&original.identity, &survivor_identity) {
-            return Err("preserved original must have an independent physical identity; hard links are not a transfer".into());
-        }
+        let survivor_identity = survivor_location(survivor.starts_with(&self.root), || {
+            let id = verify(&survivor)?;
+            let independent =
+                crate::verified_release::independent_original(&original.identity, &id);
+            Ok((id, independent))
+        })?;
         let mut receipt = json!({"schema":"chrono-preserved-original-release/v1","id":original.id,
             "original":original,"roles":roles,"survivor_root":survivor_root,
             "survivor_path":survivor_path,"survivor_identity":survivor_identity,
@@ -2399,7 +2404,7 @@ impl Inventory {
         // Use the same lock order as the publisher. Keep the fixed generation
         // excluded through directory synchronization and the durable role update.
         let run_report = format!("{}/report.json", original.path);
-        let slot_guard = if let Some(slot) = archived_slot {
+        let slot_guard = guard_slot(archived_slot, |slot| {
             crate::units::artifact_path(&slot.path)?;
             archive_location(
                 roles,
@@ -2412,10 +2417,8 @@ impl Inventory {
             )?;
             receipt["archived_slot"] = json!(slot);
             receipt["effects"] = json!("fixed-slot-retirement-and-consumer-root-release");
-            Some(self.address_gate("slot", &slot.path)?)
-        } else {
-            None
-        };
+            self.address_gate("slot", &slot.path)
+        })?;
         let gate = self.addressed_gate(
             &[original.id.clone()],
             &[original.path.clone()],
@@ -2424,168 +2427,173 @@ impl Inventory {
             false,
             true,
         )?;
-        let mut ledger = self.load(&gate)?;
-        if ledger.summaries.iter().any(|s| s == &receipt) {
-            self.stable(&gate)?;
-            return Ok(receipt);
-        }
-        let index = ledger
-            .outputs
-            .iter()
-            .position(|o| o.id == original.id)
-            .ok_or("preserved original is unavailable")?;
-        let output = &mut ledger.outputs[index];
-        // Older installations recorded a finite diagnostic window in policy
-        // and a terminal expiry on the run, but no creation deadline.
-        let migrate = archive_migration(
-            archived_slot.is_some(),
-            output.lifetime.is_some(),
-            self.policy.max_lifetime_seconds.is_some(),
-            &output.phase,
-            output.expires,
-            now,
-        )?;
-        membership_update(migrate, || {
-            output.lifetime =
-                self.lifetime_for_existing(output, Some(self.policy.diagnostic_keep_seconds))?;
-            Ok(())
-        })?;
-        let output = &ledger.outputs[index];
-        if output.tree && archived_slot.is_none() {
-            return Err("preserved report directory requires its archived slot".into());
-        }
-        let actual: Vec<_> = ledger
-            .roots
-            .iter()
-            .filter(|(_, ids)| crate::verified_release::contains(ids, &original.id))
-            .map(|(role, _)| role.clone())
-            .collect();
-        if !crate::verified_release::same_members(&actual, roles) {
-            return Err(
-                "preserved release roots differ from the current original consumers".into(),
-            );
-        }
-        let originals = if archived_slot.is_some() {
-            let observed = now()?;
-            archived_generation(
-                &output.producer,
-                &ledger.roots[&roles[0]],
-                &original.id,
-                output.lifetime.as_ref().map(|life| life.deadline),
-                observed,
-                &output.path,
-                &original.path,
-                &output.identity,
-                &original.identity,
-                crate::verified_release::archived_report_binding(
-                    output.tree,
-                    survivor_path == run_report,
-                    output.references.is_empty(),
-                    survivor_path == original.path
-                        && output.sha256.as_deref() == Some(digest)
-                        && output.length == Some(length),
-                ),
-            )?;
-            ledger
-                .outputs
-                .iter()
-                .map(|o| OriginalIdentity {
-                    id: o.id.clone(),
-                    path: o.path.clone(),
-                    identity: o.identity.clone(),
-                })
-                .collect()
-        } else {
-            if output.producer == "check-original"
-                && roles.iter().any(|r| r.starts_with("current-report:"))
-            {
-                return Err(
-                    "current check report requires its archived slot and sealed inputs".into(),
-                );
-            }
-            vec![original.clone()]
-        };
-        let leases = self.original_leases(&ledger, &originals, true)?;
-        let source_path = if output.tree {
-            &run_report
-        } else {
-            &original.path
-        };
-        let source = no_symlink_parents(&self.root, source_path)?;
-        let source_identity = verify(&source)?;
-        if (!output.tree && source_identity != original.identity)
-            || !crate::verified_release::independent_original(&source_identity, &survivor_identity)
-            || verify(&survivor)? != survivor_identity
-        {
-            return Err("preserved release original identity changed".into());
-        }
-        if let (Some(slot), Some(guard)) = (archived_slot, &slot_guard) {
-            let path = no_symlink_parents(&self.root, &slot.path)?;
-            let slot_owner = self.removal_gate(std::slice::from_ref(&slot.path))?;
-            let pointer_digest = if output.tree {
-                let archived_slot = no_symlink_parents(survivor_root, &slot.path)?;
-                if verify(&archived_slot)? == slot.identity
-                    || !self
-                        .verified_archive_members(&ledger, slot, survivor_root)?
-                        .contains(run_report.as_str())
-                {
-                    return Err("archived report must include the sealed run and an independent copy of its slot".into());
-                }
-                (digest.to_owned(), length)
-            } else {
-                self.verify_check_archive(&ledger, output, slot, survivor_root, digest)?
-            };
-            match fs::symlink_metadata(&path) {
-                Ok(meta) => {
-                    current_pointer(
-                        meta.is_file(),
-                        &slot.identity,
-                        &pointer_digest.0,
-                        pointer_digest.1,
-                        || identity(&path),
-                        || crate::file_identity(&path),
-                    )?;
-                    crate::artifact_disposal::source_safe(&self.root, &slot.path)?;
-                    crate::artifact_disposal::dispose_entry(
-                        &self.root,
-                        &slot.path,
-                        &slot.identity,
+        let ledger = self.load(&gate)?;
+        let replay = first_match(&ledger.summaries, |s| s == &receipt);
+        preserved_release(
+            replay,
+            ledger,
+            |mut ledger| {
+                let index = first_match(&ledger.outputs, |o| o.id == original.id)
+                    .ok_or("preserved original is unavailable")?;
+                let output = &mut ledger.outputs[index];
+                // Older installations recorded a finite diagnostic window in policy
+                // and a terminal expiry on the run, but no creation deadline.
+                let migrate = archive_migration(
+                    archived_slot.is_some(),
+                    output.lifetime.is_some(),
+                    self.policy.max_lifetime_seconds.is_some(),
+                    &output.phase,
+                    output.expires,
+                    now,
+                )?;
+                membership_update(migrate, || {
+                    output.lifetime = self
+                        .lifetime_for_existing(output, Some(self.policy.diagnostic_keep_seconds))?;
+                    Ok(())
+                })?;
+                let output = &ledger.outputs[index];
+                require_archive_slot(output.tree, archived_slot.is_some())?;
+                let roots: Vec<_> = ledger.roots.iter().collect();
+                let actual = check_rows(&roots, Vec::new(), |mut actual, (role, ids)| {
+                    membership_update(
+                        crate::verified_release::contains(ids, &original.id),
                         || {
-                            guard.stable()?;
-                            self.stable(&slot_owner)?;
-                            self.stable(&gate)
+                            actual.push((*role).clone());
+                            Ok(())
                         },
                     )?;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e.to_string()),
-            }
-            fs::File::open(path.parent().ok_or("report slot parent")?)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|e| e.to_string())?;
-            self.expire_archived_slot_address(
-                &slot_owner,
-                &slot.path,
-                output
-                    .lifetime
-                    .as_ref()
-                    .ok_or("archived slot deadline missing")?
-                    .deadline,
-            )?;
-        }
-        check_rows(roles, &mut ledger, |ledger, role| {
-            let remaining = crate::verified_release::without(&ledger.roots[role], &original.id);
-            self.reference_locked(ledger, role, &remaining)?;
-            Ok(ledger)
-        })?;
-        check_rows(&leases, (), |(), lease| lease.stable())?;
-        self.stable(&gate)?;
-        ledger.summaries.push(receipt.clone());
-        let excess = summary_excess(ledger.summaries.len(), self.policy.max_summaries);
-        ledger.summaries.drain(..excess);
-        self.save(&ledger, &gate)?;
+                    Ok(actual)
+                })?;
+                current_roots(crate::verified_release::same_members(&actual, roles))?;
+                let originals: Vec<_> = archived_or_local(
+                    archived_slot.is_some(),
+                    || {
+                        let observed = now()?;
+                        archived_generation(
+                            &output.producer,
+                            &ledger.roots[&roles[0]],
+                            &original.id,
+                            output.lifetime.as_ref().map(|life| life.deadline),
+                            observed,
+                            &output.path,
+                            &original.path,
+                            &output.identity,
+                            &original.identity,
+                            crate::verified_release::archived_report_binding(
+                                output.tree,
+                                survivor_path == run_report,
+                                output.references.is_empty(),
+                                sealed_file(
+                                    survivor_path,
+                                    &original.path,
+                                    output.sha256.as_deref(),
+                                    digest,
+                                    output.length,
+                                    length,
+                                ),
+                            ),
+                        )?;
+                        Ok(ledger
+                            .outputs
+                            .iter()
+                            .map(|o| OriginalIdentity {
+                                id: o.id.clone(),
+                                path: o.path.clone(),
+                                identity: o.identity.clone(),
+                            })
+                            .collect())
+                    },
+                    || {
+                        ordinary_release(
+                            &output.producer,
+                            first_match(roles, |r| r.starts_with("current-report:")).is_some(),
+                        )?;
+                        Ok(vec![original.clone()])
+                    },
+                )?;
+                let leases = self.original_leases(&ledger, &originals, true)?;
+                let source_path = preserved_path(output.tree, &original.path, &run_report);
+                let source = no_symlink_parents(&self.root, source_path)?;
+                let source_identity = verify(&source)?;
+                survivor_binding(
+                    output.tree,
+                    &source_identity,
+                    &original.identity,
+                    &survivor_identity,
+                    || verify(&survivor),
+                )?;
+                protect_known(slot_guard.as_ref(), |(slot, guard)| {
+                    let path = no_symlink_parents(&self.root, &slot.path)?;
+                    let slot_owner = self.removal_gate(std::slice::from_ref(&slot.path))?;
+                    let pointer_digest = archived_or_local(
+                        output.tree,
+                        || {
+                            let archived_slot = no_symlink_parents(survivor_root, &slot.path)?;
+                            run_pointer(&slot.identity, &verify(&archived_slot)?, || {
+                                Ok(self
+                                    .verified_archive_members(&ledger, slot, survivor_root)?
+                                    .contains(run_report.as_str()))
+                            })?;
+                            Ok((digest.to_owned(), length))
+                        },
+                        || self.verify_check_archive(&ledger, output, slot, survivor_root, digest),
+                    )?;
+                    let metadata = fs::symlink_metadata(&path)
+                        .map(|meta| meta.is_file())
+                        .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e.to_string()));
+                    retire_pointer(metadata, |file| {
+                        current_pointer(
+                            file,
+                            &slot.identity,
+                            &pointer_digest.0,
+                            pointer_digest.1,
+                            || identity(&path),
+                            || crate::file_identity(&path),
+                        )?;
+                        crate::artifact_disposal::source_safe(&self.root, &slot.path)?;
+                        crate::artifact_disposal::dispose_entry(
+                            &self.root,
+                            &slot.path,
+                            &slot.identity,
+                            || {
+                                guard.stable()?;
+                                self.stable(&slot_owner)?;
+                                self.stable(&gate)
+                            },
+                        )?;
+                        Ok(())
+                    })?;
+                    fs::File::open(path.parent().ok_or("report slot parent")?)
+                        .and_then(|dir| dir.sync_all())
+                        .map_err(|e| e.to_string())?;
+                    self.expire_archived_slot_address(
+                        &slot_owner,
+                        &slot.path,
+                        output
+                            .lifetime
+                            .as_ref()
+                            .ok_or("archived slot deadline missing")?
+                            .deadline,
+                    )
+                })?;
+                check_rows(roles, &mut ledger, |ledger, role| {
+                    let remaining =
+                        crate::verified_release::without(&ledger.roots[role], &original.id);
+                    self.reference_locked(ledger, role, &remaining)?;
+                    Ok(ledger)
+                })?;
+                check_rows(&leases, (), |(), lease| lease.stable())?;
+                self.stable(&gate)?;
+                ledger.summaries.push(receipt.clone());
+                let excess = summary_excess(ledger.summaries.len(), self.policy.max_summaries);
+                ledger.summaries.drain(..excess);
+                self.save(&ledger, &gate)
+            },
+            |_| self.stable(&gate),
+        )?;
         Ok(receipt)
     }
+    // verus-boundary f022a3a4a9df495d42e3563d9b783c94ec5fa2ded60bd53a26d0c66b45b0c72e Supplies bounded JSON reads, host and request comparisons, and observed input membership to pointer_reference, local_publication and require_targets.
     fn verify_check_archive(
         &self,
         ledger: &Ledger,
@@ -2594,18 +2602,21 @@ impl Inventory {
         archive: &Path,
         digest: &str,
     ) -> Result<(String, u64), String> {
+        use manifest::seal_policy::{
+            local_publication, pointer_copy, pointer_reference, require_targets,
+        };
         let pointer = no_symlink_parents(archive, &slot.path)?;
-        if identity(&pointer)? == slot.identity {
-            return Err("archived check pointer must be an independent file".into());
-        }
+        pointer_copy(&identity(&pointer)?, &slot.identity)?;
         let pointer_raw = crate::units::read_bounded(archive, &slot.path, 65536)?;
         let reference: crate::units::ReportReference = decode(&pointer_raw)?;
-        if reference.schema != crate::units::REPORT_REFERENCE
-            || reference.original.path != output.path
-            || reference.original.sha256 != digest
-        {
-            return Err("archived pointer belongs to another report".into());
-        }
+        pointer_reference(
+            &reference.schema,
+            crate::units::REPORT_REFERENCE,
+            &reference.original.path,
+            &output.path,
+            &reference.original.sha256,
+            digest,
+        )?;
         let raw = crate::units::read_bounded(archive, &output.path, 64 * 1024 * 1024)?;
         let report: Value = decode(&raw)?;
         let request: crate::Request = serde_json::from_value(report["request"].clone())
@@ -2615,81 +2626,85 @@ impl Inventory {
             .ok_or("archived check exit code")?;
         let originals =
             crate::scoped_report::archived_inputs(&report["publication"], &slot.path, exit_code)?;
-        if sha256(&raw) != digest
-            || report["schema"] != crate::scoped_report::SCHEMA
-            || report["retained_report"] != output.path
-            || request.scope.is_some()
-            || request.host_root != self.root
-            || output.outcome["request_id"] != request.request_id
-        {
-            return Err(
-                "archived report has a different local publication or unresolved obligations"
-                    .into(),
-            );
-        }
+        local_publication(
+            &sha256(&raw),
+            digest,
+            report["schema"] == crate::scoped_report::SCHEMA,
+            report["retained_report"] == output.path,
+            request.scope.is_some(),
+            request.host_root == self.root,
+            output.outcome["request_id"] == request.request_id,
+        )?;
         let members = self.verified_archive_members(ledger, slot, archive)?;
-        if originals
-            .iter()
-            .any(|path| !members.contains(path.as_str()))
-        {
-            return Err("archived check does not cover its published inputs".into());
-        }
+        require_targets(
+            &originals,
+            |path| members.contains(path.as_str()),
+            |_| "archived check does not cover its published inputs".into(),
+        )?;
         Ok((sha256(&pointer_raw), pointer_raw.len() as u64))
     }
 
+    // verus-boundary 2f37d06c54e5c4eae4ba3ba7b92b824a72ca8e63baf165c69cc3c392b3440fc5 Feeds observed entries, file identities and BTree set operations into nested check_rows, archived_entry, archive_payload and independent_archive.
     fn verified_archive_members<'a>(
         &self,
         ledger: &'a Ledger,
         slot: &ArchivedSlot,
         archive: &Path,
     ) -> Result<BTreeSet<&'a str>, String> {
-        let mut members = BTreeSet::new();
-        let mut source_ids = BTreeSet::from([slot.identity.clone()]);
-        let mut archived_ids =
-            BTreeSet::from([identity(&no_symlink_parents(archive, &slot.path)?)?]);
-        for member in &ledger.outputs {
-            if member.phase != "released"
-                || !member.manifest.sealed
-                || member.manifest.entries.is_empty()
-            {
-                return Err(format!("unsealed report input: {}", member.path));
-            }
-            for entry in &member.manifest.entries {
-                let source = manifest::observe(&self.root, &entry.path)?;
-                let copy = manifest::observe(archive, &entry.path)?;
-                if source.identity != entry.identity
-                    || source.stamp != entry.stamp
-                    || source.identity == copy.identity
-                    || source.directory != copy.directory
-                    || (!source.directory
-                        && (!source.identity.ends_with(":file")
-                            || !copy.identity.ends_with(":file")))
-                    || source.bytes != copy.bytes
-                    || entry.path == slot.path
-                    || !members.insert(entry.path.as_str())
-                {
-                    return Err(format!(
-                        "archived entry identity/type differs: {}",
-                        entry.path
-                    ));
-                }
-                if !entry.directory {
-                    let path = no_symlink_parents(&self.root, &entry.path)?;
-                    let archived = no_symlink_parents(archive, &entry.path)?;
-                    if crate::file_identity(&path)? != crate::file_identity(&archived)?
-                        || manifest::observe(&self.root, &entry.path)?.stamp != source.stamp
-                        || manifest::observe(archive, &entry.path)?.stamp != copy.stamp
-                    {
-                        return Err(format!("archived file content changed: {}", entry.path));
-                    }
-                    source_ids.insert(source.identity);
-                    archived_ids.insert(copy.identity);
-                }
-            }
-        }
-        if !source_ids.is_disjoint(&archived_ids) {
-            return Err("archive contains a hard link to an original report member".into());
-        }
+        use manifest::seal_policy::{
+            archive_payload, archived_content, archived_entry, check_rows, independent_archive,
+            sealed_input,
+        };
+        let initial = (
+            BTreeSet::new(),
+            BTreeSet::from([slot.identity.clone()]),
+            BTreeSet::from([identity(&no_symlink_parents(archive, &slot.path)?)?]),
+        );
+        let (members, source_ids, archived_ids) =
+            check_rows(&ledger.outputs, initial, |sets, member| {
+                sealed_input(
+                    &member.phase,
+                    member.manifest.sealed,
+                    member.manifest.entries.len(),
+                    || format!("unsealed report input: {}", member.path),
+                )?;
+                check_rows(
+                    &member.manifest.entries,
+                    sets,
+                    |(mut members, mut source_ids, mut archived_ids), entry| {
+                        let source = manifest::observe(&self.root, &entry.path)?;
+                        let copy = manifest::observe(archive, &entry.path)?;
+                        archived_entry(
+                            entry,
+                            &source,
+                            &copy,
+                            &slot.path,
+                            source.identity.ends_with(":file"),
+                            copy.identity.ends_with(":file"),
+                            || members.insert(entry.path.as_str()),
+                            || format!("archived entry identity/type differs: {}", entry.path),
+                        )?;
+                        archive_payload(entry, || {
+                            let path = no_symlink_parents(&self.root, &entry.path)?;
+                            let archived = no_symlink_parents(archive, &entry.path)?;
+                            archived_content(
+                                crate::file_identity(&path)?,
+                                crate::file_identity(&archived)?,
+                                &source.stamp,
+                                &copy.stamp,
+                                || Ok(manifest::observe(&self.root, &entry.path)?.stamp),
+                                || Ok(manifest::observe(archive, &entry.path)?.stamp),
+                                || format!("archived file content changed: {}", entry.path),
+                            )?;
+                            source_ids.insert(source.identity);
+                            archived_ids.insert(copy.identity);
+                            Ok(())
+                        })?;
+                        Ok((members, source_ids, archived_ids))
+                    },
+                )
+            })?;
+        independent_archive(source_ids.is_disjoint(&archived_ids))?;
         Ok(members)
     }
     /// Edges are not roots. Released historical cycles can be reclaimed.

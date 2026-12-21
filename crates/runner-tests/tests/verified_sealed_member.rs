@@ -247,6 +247,105 @@ fn archived_slot_must_be_independent() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn exact_receipt_uses_first_match() {
+    let rows = [2u8,4u8,4u8];
+    let first = first_match(&rows,|v:&u8| -> (r:bool) ensures r == (*v == 4), { *v == 4 });
+    let absent = first_match(&rows,|v:&u8| -> (r:bool) ensures r == (*v == 8), { *v == 8 });
+    assert(first == Some(1) && absent is None);
+}
+
+#[cfg(verus_keep_ghost)]
+fn publication_requires_local_complete_request() {
+    let linked = pointer_copy("id","id");
+    let wrong = pointer_reference("ref","ref","report","other","d","d");
+    let scoped = local_publication("d","d",true,true,true,true,true);
+    let foreign = local_publication("d","d",true,true,false,false,true);
+    let exact = local_publication("d","d",true,true,false,true,true);
+    assert(linked is Err && wrong is Err && scoped is Err && foreign is Err && exact is Ok);
+    let missing = sealed_file("p","p",Some("d"),"d",None,0);
+    let zero = sealed_file("p","p",Some("d"),"d",Some(0),0);
+    assert(!missing && zero);
+}
+
+#[cfg(verus_keep_ghost)]
+fn unsealed_or_aliased_inputs_are_not_covered() {
+    let error = || -> (s:String) ensures s@ == "bad"@, { "bad".to_string() };
+    let empty = sealed_input("released",true,0,error);
+    let active = sealed_input("publishing",true,1,error);
+    let linked = independent_archive(false);
+    assert(empty is Err && active is Err && linked is Err);
+    let item = fixture(false,2);
+    let alias = archived_entry(&item,&item,&item,"slot",true,true,
+        || -> bool requires false, { panic!(); },error);
+    assert(alias is Err && alias->Err_0@ == "bad"@);
+    let mut copy = fixture(false,2);
+    copy.identity = "copy".to_string();
+    let duplicate = archived_entry(&item,&item,&copy,"slot",true,true,
+        || -> (fresh:bool) ensures !fresh, { false },error);
+    let present = archived_entry(&item,&item,&copy,"slot",true,true,
+        || -> (fresh:bool) ensures fresh, { true },error);
+    assert(duplicate is Err && present is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn content_mismatch_precedes_stamp_checks() {
+    let error = || -> (s:String) ensures s@ == "changed"@, { "changed".to_string() };
+    let later = || -> (r:Result<String,String>) ensures r is Err && r->Err_0@ == "copy"@,
+        { Err("copy".to_string()) };
+    let short = archived_content(("d".to_string(),1),("d".to_string(),0),"t","t",
+        || -> Result<String,String> requires false, { panic!(); },later,error);
+    let moved = archived_content(("d".to_string(),1),("d".to_string(),1),"t","t",
+        || -> (r:Result<String,String>) ensures r is Ok && r->Ok_0@ == "old"@, { Ok("old".to_string()) },later,error);
+    assert(short is Err && short->Err_0@ == "changed"@);
+    assert(moved is Err && moved->Err_0@ == "changed"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn protected_report_requires_slot_and_exact_roots() {
+    let directory = require_archive_slot(true,false);
+    let wrong = current_roots(false);
+    let ordinary = ordinary_release("check-original",true);
+    let allowed = ordinary_release("check-original",false);
+    assert(directory is Err && wrong is Err && ordinary is Err && allowed is Ok);
+    let source = preserved_path(true,"run","run/report");
+    assert(source@ == "run/report"@);
+    let denied = survivor_location(true,|| -> Result<(String,bool),String> requires false, { panic!(); });
+    let replaced = survivor_binding(false,"new","old","copy",
+        || -> Result<String,String> requires false, { panic!(); });
+    assert(denied is Err && replaced is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn pointer_absence_can_resume_but_errors_stop() {
+    let skip = |_:bool| -> Result<(),String> requires false, { panic!(); };
+    let gone = retire_pointer(Err((true,"absent".to_string())),skip);
+    let denied = retire_pointer(Err((false,"denied".to_string())),skip);
+    let alias = run_pointer("i","i",|| -> Result<bool,String> requires false, { panic!(); });
+    let no_guard = guard_slot(None::<u8>,|_:&u8| -> Result<u8,String> requires false, { panic!(); });
+    assert(gone is Ok && denied is Err && denied->Err_0@ == "denied"@);
+    assert(alias is Err && no_guard == Ok::<Option<(u8,u8)>,String>(None));
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_archive_never_uses_local_fallback() {
+    let rejected = archived_or_local(true,
+        || -> (r:Result<u8,String>) ensures r is Err && r->Err_0@ == "archive"@,
+            { Err("archive".to_string()) },
+        || -> Result<u8,String> requires false, { panic!(); });
+    assert(rejected is Err && rejected->Err_0@ == "archive"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn replay_and_directory_skip_writes() {
+    let skip = |_:()| -> Result<(),String> requires false, { panic!(); };
+    let result = preserved_release(Some(0),(),skip,
+        |_:()| -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "unstable"@, { Err("unstable".to_string()) });
+    let directory = fixture(true,0);
+    let skipped = archive_payload(&directory,|| -> Result<(),String> requires false, { panic!(); });
+    assert(skipped is Ok && result is Err && result->Err_0@ == "unstable"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn full_roots_allow_replace_and_clear_only() {
     let replace = root_capacity(2,true,2,2);
     let clear = root_capacity(0,false,2,2);
