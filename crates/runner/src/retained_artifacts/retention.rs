@@ -1866,12 +1866,14 @@ impl Inventory {
     }
 
     /// Explicit original addresses supplied by the actual consumer, never inferred from JSON or names.
+    // verus-boundary 73211d38b0d4e26c58ee27d3bedcef6725bb82c74b2b02b4dabfb5c366418455 Forwards an ordinary membership request to partition_reference_paths with installation enabled.
     pub fn reference_paths(&self, consumer: &str, paths: &[String]) -> Result<(), String> {
         self.partition_reference_paths(consumer, paths, false)
     }
     /// Release only memberships absent from the consumer's durable declaration.
     /// The caller owns that declaration through this transition and has already
     /// published its shrink. This never admits any newly requested member.
+    // verus-boundary 5c41756ed68c3c10e3ce7b4391c4d3e12287e9b16856dc9bcbca750813bd75af Forwards the already committed declaration to partition_reference_paths in shrink-only mode.
     pub fn prune_reference_paths(&self, consumer: &str, paths: &[String]) -> Result<(), String> {
         self.partition_reference_paths(consumer, paths, true)
     }
@@ -2334,7 +2336,11 @@ impl Inventory {
         current_consumers_released: bool,
         reason: &str,
     ) -> Result<Value, String> {
-        if !crate::verified_release::valid_request(
+        use manifest::seal_policy::{
+            archive_location, archive_migration, archived_generation, check_rows, current_pointer,
+            membership_update, physical_original, preserved_bytes, release_request, summary_excess,
+        };
+        let valid = crate::verified_release::valid_request(
             roles,
             self.policy.max_related_outputs,
             reason.trim(),
@@ -2342,12 +2348,12 @@ impl Inventory {
             current_consumers_released,
             length,
             self.policy.max_output_bytes,
-        ) || !crate::wire::is_digest(digest)
-            || !survivor_root.is_absolute()
-            || fs::canonicalize(survivor_root).map_err(|e| e.to_string())? != survivor_root
-        {
-            return Err("preserved release requires exact roots, external original and explicit current consumer release".into());
-        }
+        );
+        release_request(
+            valid && crate::wire::is_digest(digest),
+            survivor_root.is_absolute(),
+            || Ok(fs::canonicalize(survivor_root).map_err(|e| e.to_string())? == survivor_root),
+        )?;
         crate::relative_path(&original.path)?;
         let survivor = no_symlink_parents(survivor_root, survivor_path)?;
         if survivor.starts_with(&self.root) {
@@ -2355,24 +2361,29 @@ impl Inventory {
         }
         let verify = |path: &Path| -> Result<String, String> {
             let before = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-            if !before.is_file() || before.file_type().is_symlink() || before.len() != length {
-                return Err(
-                    "preserved release requires a physical file with the declared length".into(),
-                );
-            }
+            physical_original(
+                before.is_file(),
+                before.file_type().is_symlink(),
+                before.len(),
+                length,
+            )?;
             let signature = identity(path)?;
             let file = fs::File::open(path).map_err(|e| e.to_string())?;
-            if identity(path)? != signature
-                || crate::copy_hashed(&file, std::io::sink())? != (digest.into(), length)
-                || identity(path)? != signature
-                || before.modified().map_err(|e| e.to_string())?
-                    != fs::symlink_metadata(path)
-                        .map_err(|e| e.to_string())?
-                        .modified()
-                        .map_err(|e| e.to_string())?
-            {
-                return Err("preserved original bytes or identity changed".into());
-            }
+            preserved_bytes(
+                &signature,
+                &identity(path)?,
+                digest,
+                length,
+                || crate::copy_hashed(&file, std::io::sink()),
+                || identity(path),
+                || {
+                    Ok(before.modified().map_err(|e| e.to_string())?
+                        == fs::symlink_metadata(path)
+                            .map_err(|e| e.to_string())?
+                            .modified()
+                            .map_err(|e| e.to_string())?)
+                },
+            )?;
             Ok(signature)
         };
         let survivor_identity = verify(&survivor)?;
@@ -2390,15 +2401,15 @@ impl Inventory {
         let run_report = format!("{}/report.json", original.path);
         let slot_guard = if let Some(slot) = archived_slot {
             crate::units::artifact_path(&slot.path)?;
-            if roles != [current_report_role(&slot.path)]
-                || (survivor_path != original.path && survivor_path != run_report)
-                || survivor_root.starts_with(&self.root)
-                || self.root.starts_with(survivor_root)
-            {
-                return Err(
-                    "archived report requires its exact slot, role and independent mirror".into(),
-                );
-            }
+            archive_location(
+                roles,
+                &current_report_role(&slot.path),
+                survivor_path,
+                &original.path,
+                &run_report,
+                survivor_root.starts_with(&self.root),
+                self.root.starts_with(survivor_root),
+            )?;
             receipt["archived_slot"] = json!(slot);
             receipt["effects"] = json!("fixed-slot-retirement-and-consumer-root-release");
             Some(self.address_gate("slot", &slot.path)?)
@@ -2426,15 +2437,19 @@ impl Inventory {
         let output = &mut ledger.outputs[index];
         // Older installations recorded a finite diagnostic window in policy
         // and a terminal expiry on the run, but no creation deadline.
-        if archived_slot.is_some()
-            && output.lifetime.is_none()
-            && self.policy.max_lifetime_seconds.is_none()
-            && output.phase == "released"
-            && output.expires <= now()?
-        {
+        let migrate = archive_migration(
+            archived_slot.is_some(),
+            output.lifetime.is_some(),
+            self.policy.max_lifetime_seconds.is_some(),
+            &output.phase,
+            output.expires,
+            now,
+        )?;
+        membership_update(migrate, || {
             output.lifetime =
                 self.lifetime_for_existing(output, Some(self.policy.diagnostic_keep_seconds))?;
-        }
+            Ok(())
+        })?;
         let output = &ledger.outputs[index];
         if output.tree && archived_slot.is_none() {
             return Err("preserved report directory requires its archived slot".into());
@@ -2452,25 +2467,25 @@ impl Inventory {
         }
         let originals = if archived_slot.is_some() {
             let observed = now()?;
-            if output.producer != "check-original"
-                || ledger.roots[&roles[0]] != [original.id.clone()]
-                || !output
-                    .lifetime
-                    .as_ref()
-                    .is_some_and(|life| life.deadline <= observed)
-                || output.path != original.path
-                || output.identity != original.identity
-                || !crate::verified_release::archived_report_binding(
+            archived_generation(
+                &output.producer,
+                &ledger.roots[&roles[0]],
+                &original.id,
+                output.lifetime.as_ref().map(|life| life.deadline),
+                observed,
+                &output.path,
+                &original.path,
+                &output.identity,
+                &original.identity,
+                crate::verified_release::archived_report_binding(
                     output.tree,
                     survivor_path == run_report,
                     output.references.is_empty(),
                     survivor_path == original.path
                         && output.sha256.as_deref() == Some(digest)
                         && output.length == Some(length),
-                )
-            {
-                return Err("archived slot requires one exact expired report generation".into());
-            }
+                ),
+            )?;
             ledger
                 .outputs
                 .iter()
@@ -2522,15 +2537,14 @@ impl Inventory {
             };
             match fs::symlink_metadata(&path) {
                 Ok(meta) => {
-                    if !meta.is_file()
-                        || identity(&path)? != slot.identity
-                        || crate::file_identity(&path)? != pointer_digest
-                    {
-                        return Err(
-                            "current check pointer changed; preserve the published generation"
-                                .into(),
-                        );
-                    }
+                    current_pointer(
+                        meta.is_file(),
+                        &slot.identity,
+                        &pointer_digest.0,
+                        pointer_digest.1,
+                        || identity(&path),
+                        || crate::file_identity(&path),
+                    )?;
                     crate::artifact_disposal::source_safe(&self.root, &slot.path)?;
                     crate::artifact_disposal::dispose_entry(
                         &self.root,
@@ -2559,19 +2573,15 @@ impl Inventory {
                     .deadline,
             )?;
         }
-        for role in roles {
+        check_rows(roles, &mut ledger, |ledger, role| {
             let remaining = crate::verified_release::without(&ledger.roots[role], &original.id);
-            self.reference_locked(&mut ledger, role, &remaining)?;
-        }
-        for lease in &leases {
-            lease.stable()?;
-        }
+            self.reference_locked(ledger, role, &remaining)?;
+            Ok(ledger)
+        })?;
+        check_rows(&leases, (), |(), lease| lease.stable())?;
         self.stable(&gate)?;
         ledger.summaries.push(receipt.clone());
-        let excess = ledger
-            .summaries
-            .len()
-            .saturating_sub(self.policy.max_summaries);
+        let excess = summary_excess(ledger.summaries.len(), self.policy.max_summaries);
         ledger.summaries.drain(..excess);
         self.save(&ledger, &gate)?;
         Ok(receipt)

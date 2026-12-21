@@ -146,6 +146,107 @@ fn replay_needs_both_digests_and_consumer() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn reference_chooses_first_enclosing_tree() {
+    let rows = [1u8,2u8];
+    let base = [97u8];
+    let child = [97u8,47u8,98u8];
+    let sibling = [97u8,45u8,98u8];
+    assert(child@.take(1) =~= base@);
+    let fields = |_:&u8| -> (r:(&[u8],bool)) ensures r.0@ == base@, r.1, { (&base,true) };
+    let found = reference_output(&rows,&child,fields);
+    let miss = reference_output(&rows,&sibling,fields);
+    assert(!path_hit(&rows@[0],&child,fields,false));
+    assert(found is Some && *found->Some_0 == 1);
+    assert(miss is None);
+}
+
+#[cfg(verus_keep_ghost)]
+fn pruning_never_installs_or_admits() {
+    let forbidden = |_:&u8| -> Result<(),String> requires false, { panic!(); };
+    let new = requested_member(Some((1u8,"released",false)),true,forbidden);
+    let attached = membership_known(&[],"id",true);
+    let retained = requested_member(Some((2u8,"released",attached)),true,forbidden);
+    let closing = requested_member(Some((2u8,"disposing",attached)),true,forbidden);
+    assert(new == Ok::<Option<u8>,String>(None) && retained == Ok::<Option<u8>,String>(Some(2)));
+    assert(closing is Err && closing->Err_0@ == "referenced original disposal has started"@);
+    let unchanged = remember_request(3u8,true,|_:u8| -> u8 requires false, { panic!(); });
+    assert(unchanged == 3);
+}
+
+#[cfg(verus_keep_ghost)]
+fn address_changes_preserve_consumer() {
+    let save = |_:&str| -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "write"@,
+        { Err("write".to_string()) };
+    let gone = check_address(Some("id"),None,save);
+    let moved = check_address(Some("id"),Some("other"),save);
+    let absent = check_address(None,None,save);
+    let exact = check_address(Some("id"),Some("id"),save);
+    assert(gone is Err && gone->Err_0@ == "referenced original address changed; originals preserved"@);
+    assert(moved is Err && moved->Err_0@ == "referenced original address changed; originals preserved"@);
+    assert(absent is Ok && exact is Err && exact->Err_0@ == "write"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn observed_roles_never_enter_normal_update() {
+    let skip = |_:()| -> Result<(),String> requires false, { panic!(); };
+    let stable = || -> (r:Result<(),String>) ensures r is Ok, { Ok(()) };
+    let over = membership_plan(3,2,Some(false),(),skip,stable);
+    let changed = membership_plan(2,2,Some(false),(),skip,stable);
+    let unchanged = membership_plan(2,2,Some(true),(),skip,stable);
+    assert(over is Err && over->Err_0@ == "related retention graph capacity; originals preserved"@);
+    assert(changed is Err && changed->Err_0@ == "observation membership requires its domain transition"@);
+    assert(unchanged is Ok);
+    let limit = role_request(256);
+    let long = role_request(257);
+    assert(limit is Ok && long is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn physical_copy_needs_stable_identity_and_bytes() {
+    let invalid = release_request(false,true,
+        || -> Result<bool,String> requires false, { panic!(); });
+    let linked = physical_original(true,true,3,3);
+    let wrong = physical_original(true,false,2,3);
+    assert(invalid is Err && linked is Err && wrong is Err);
+    let id = || -> (r:Result<String,String>) ensures r is Err && r->Err_0@ == "identity"@,
+        { Err("identity".to_string()) };
+    let stamp = || -> (r:Result<bool,String>) ensures r is Ok, { Ok(true) };
+    let replaced = preserved_bytes("a","b","d",3,
+        || -> Result<(String,u64),String> requires false, { panic!(); },id,stamp);
+    let truncated = preserved_bytes("a","a","d",3,
+        || -> (r:Result<(String,u64),String>) ensures r is Ok && r->Ok_0.1 == 2,
+            { Ok(("d".to_string(),2)) },id,stamp);
+    assert(replaced is Err && truncated is Err && truncated->Err_0@ == "preserved original bytes or identity changed"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn archived_generation_requires_expiry_and_singleton() {
+    let roles = vec!["id".to_string()];
+    let time = || -> (r:Result<u64,String>) ensures r == Ok::<u64,String>(8), { Ok(8) };
+    let equal = archive_migration(true,false,false,"released",8,time);
+    let newer = archive_migration(true,false,false,"released",9,time);
+    let bounded = archive_migration(true,false,true,"released",8,
+        || -> Result<u64,String> requires false, { panic!(); });
+    assert(equal == Ok::<bool,String>(true) && newer == Ok::<bool,String>(false) && bounded == Ok::<bool,String>(false));
+    let ok = archived_generation("check-original",&roles,"id",Some(8),8,"p","p","i","i",true);
+    let early = archived_generation("check-original",&roles,"id",Some(9),8,"p","p","i","i",true);
+    let missing = archived_generation("check-original",&[],"id",Some(8),8,"p","p","i","i",true);
+    assert(ok is Ok && early is Err && missing is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn archived_slot_must_be_independent() {
+    let root = vec!["slot".to_string()];
+    let overlap = archive_location(&root,"slot","report","dir","report",false,true);
+    let exact = archive_location(&root,"slot","report","dir","report",false,false);
+    assert(overlap is Err && exact is Ok);
+    let directory = current_pointer(false,"i","d",0,
+        || -> Result<String,String> requires false, { panic!(); },
+        || -> Result<(String,u64),String> requires false, { panic!(); });
+    assert(directory is Err && directory->Err_0@ == "current check pointer changed; preserve the published generation"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn full_roots_allow_replace_and_clear_only() {
     let replace = root_capacity(2,true,2,2);
     let clear = root_capacity(0,false,2,2);

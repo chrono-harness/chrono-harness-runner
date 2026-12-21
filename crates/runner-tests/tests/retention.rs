@@ -2343,6 +2343,10 @@ fn durable_consumer_shrink_prunes_stale_members_without_admitting_new_outputs() 
     let role = "durable-current-inputs";
     inventory.reference_paths(role, &paths[..4]).unwrap();
     let before = ledger(h.path());
+    // A later invalid address cannot prune any of the original members.
+    let invalid = [paths[3].clone(), "../escape".into()];
+    assert!(inventory.prune_reference_paths(role, &invalid).is_err());
+    assert_eq!(ledger(h.path())["roots"][role], before["roots"][role]);
     assert!(
         inventory
             .reference_paths(role, &paths[3..])
@@ -2362,6 +2366,9 @@ fn durable_consumer_shrink_prunes_stale_members_without_admitting_new_outputs() 
         .unwrap()["id"]
         .clone();
     assert_eq!(pruned["roots"][role], json!([fourth]));
+    let repeated = [paths[4].clone(), paths[3].clone(), paths[3].clone()];
+    inventory.prune_reference_paths(role, &repeated).unwrap();
+    assert_eq!(ledger(h.path())["roots"][role], pruned["roots"][role]);
     // An interrupted caller resumes admission using the ordinary bounded API.
     inventory.reference_paths(role, &paths[3..]).unwrap();
     assert_eq!(ledger(h.path())["roots"][role].as_array().unwrap().len(), 2);
@@ -8808,6 +8815,19 @@ fn preserved_original_release_requires_exact_archive_roles_and_closed_users() {
         assert_eq!(ledger(h.path())["outputs"], before["outputs"]);
         assert_eq!(ledger(h.path())["roots"], before["roots"]);
     }
+    let mut wrong_length = declaration.clone();
+    wrong_length["length"] = json!(raw.len() + 1);
+    let rejected = consumer_call(h.path(), wrong_length);
+    assert_eq!(rejected.exit_code, 2);
+    assert!(
+        rejected
+            .stderr
+            .contains("preserved release requires a physical file with the declared length"),
+        "{}",
+        rejected.stderr
+    );
+    assert_eq!(ledger(h.path())["roots"], before["roots"]);
+    assert_eq!(ledger(h.path())["outputs"], before["outputs"]);
     // An address outside the checkout is insufficient: the archive must not
     // alias the original's physical file, even when every byte matches.
     let alias = survivor.path().join("hardlink.json");
