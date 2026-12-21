@@ -90,6 +90,11 @@ pub fn packs_original_compiler_stream_after_all_roots_pass() {
         "Cargo proof roots were collected from different builds"
     );
     write_rows(&[("main.rs", &reference)]);
+    fs::write(cwd.join("stdout"), b"Compiler original\n").unwrap();
+    assert_eq!(
+        invoke(&["main.rs"]).unwrap_err(),
+        "Cargo compiler stdout changed after collection"
+    );
     fs::write(cwd.join("stdout"), b"changed").unwrap();
     assert_eq!(
         invoke(&["main.rs"]).unwrap_err(),

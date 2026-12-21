@@ -1,14 +1,17 @@
 //! Source, output and installed-tool checks for Cargo evidence replay.
-#[path = "../../crates/runner/src/route_evidence.rs"]
-mod route_evidence;
 #[path = "../../crates/runner/src/git_facts_output.rs"]
 mod git_facts_output;
 #[path = "../../crates/runner/src/installed_query.rs"]
 mod installed_query;
+#[path = "../../crates/runner/src/route_evidence.rs"]
+mod route_evidence;
 
 use vstd::prelude::*;
 verus! {
-fn process_and_candidate_boundaries() {
+fn process_and_candidate_boundaries()
+    -> (results: (bool, bool, bool, bool, bool, bool))
+    ensures results == (true, false, false, true, false, false),
+{
     let passed = route_evidence::successful_group(0, false, false, false);
     let failed = route_evidence::successful_group(1, false, false, false);
     let direct = route_evidence::successful_group(0, false, true, false);
@@ -20,13 +23,19 @@ fn process_and_candidate_boundaries() {
     assert(passed && !failed && !direct && complete && !missing && !empty);
     assert(inherited is Environment);
     assert(sibling is InvokedDirectory);
+    (passed, failed, direct, complete, missing, empty)
 }
 
 use route_evidence::{CargoBin, CargoBinRow, cargo_bin, cargo_bin_match};
 
 broadcast use {vstd::string::axiom_str_literal_len, vstd::string::axiom_str_literal_get_char};
 
-fn first_bin_matches_the_host_contracts() {
+fn first_bin_matches_the_host_contracts()
+    -> (bins: (CargoBin<'static>, CargoBin<'static>, CargoBin<'static>))
+    ensures bins.0 is Executable && bins.0->Executable_0@ == "/custom target/debug/bin"@,
+        bins.1 is Executable && bins.1->Executable_0@ == "/custom target/debug/bin"@,
+        bins.2 is Missing,
+{
     let wrong_manifest = CargoBinRow {
         reason: "compiler-artifact", manifest: Some("/other/Cargo.toml"), singleton_kind: "bin",
         source: Some("/pkg/src/main.rs"), executable: Some("/ignore"),
@@ -80,9 +89,13 @@ fn first_bin_matches_the_host_contracts() {
     assert(release is Executable);
     assert(release->Executable_0@ == "/custom target/debug/bin"@);
     assert(wrong_source is Missing);
+    (bootstrap, release, wrong_source)
 }
 
-fn uniqueness_precedes_executable_admission() {
+fn uniqueness_precedes_executable_admission()
+    -> (bins: (CargoBin<'static>, CargoBin<'static>, CargoBin<'static>))
+    ensures bins.0 is Missing, bins.1 is NoExecutable, bins.2 is Duplicate,
+{
     let missing = cargo_bin(&[], "/pkg/Cargo.toml", None);
     assert(missing is Missing);
     let null = CargoBinRow {
@@ -102,5 +115,38 @@ fn uniqueness_precedes_executable_admission() {
     assert(cargo_bin_match(&both@[1], "/pkg/Cargo.toml", None));
     let duplicate = cargo_bin(&both, "/pkg/Cargo.toml", None);
     assert(duplicate is Duplicate);
+    (missing, no_executable, duplicate)
+}
+
+fn native_replay_requires_a_unique_method()
+    -> (rejected: Result<git_facts_output::Replay<u8>, String>)
+    ensures rejected is Err && rejected->Err_0@ == "native source requires its uniquely registered method"@,
+{
+    let first = git_facts_output::select_replay("passed", true, Some(7u8), false, true, false);
+    assert(first == Ok::<git_facts_output::Replay<u8>, String>(git_facts_output::Replay::Native(7u8)));
+    git_facts_output::select_replay("passed", true, Some(7u8), true, true, false)
+}
+
+fn failed_process_precedes_writer_failure(message: String, digest: &String)
+    -> (out: Result<Vec<u8>, String>)
+    ensures out == Err::<Vec<u8>, String>(message),
+{
+    let fail = || -> (e: String) ensures e == message, { message };
+    let identity = || -> (r: Result<String, String>)
+        ensures r is Err,
+    { Err("identity".to_string()) };
+    installed_query::finish_query(false, Vec::new(), fail, Err("writer".to_string()), digest, identity)
+}
+
+fn a_changed_report_does_not_match(path: &String, a: &String, b: &String) -> (same: bool)
+    requires a@ != b@,
+    ensures !same,
+{
+    let expected = [(path, a)];
+    let changed = [(path, b)];
+    let same = route_evidence::same_reports(&expected, &changed);
+    assert(expected@[0].0@ == changed@[0].0@);
+    assert(expected@[0].1@ != changed@[0].1@);
+    same
 }
 }
