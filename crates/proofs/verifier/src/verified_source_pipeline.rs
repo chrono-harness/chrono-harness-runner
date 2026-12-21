@@ -127,7 +127,9 @@ pub fn with_source_continuity<S, P, C, N, T, R, E, O, V>(
 
 impl InventoryPath for sources::SourceFile {
     open spec fn path_view(&self) -> Seq<char> { self.path@ }
-    fn path(&self) -> (out: &str) { self.path.as_str() }
+    fn path(&self) -> (out: &str)
+        ensures out@ == self.path@,
+    { self.path.as_str() }
 }
 
 pub open spec fn source_plan_error(

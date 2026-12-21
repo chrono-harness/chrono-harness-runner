@@ -2717,6 +2717,46 @@ fn continuity_batch_preserves_acquisition_errors_and_stops_after_failure() {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn registry_decoder_preserves_optional_policy_and_rejects_non_boolean_values() {
+    use policy::sources::SourceRegistry;
+    let input = serde_json::json!({"files": [{"path":"a.rs"}, {"path":"b.rs"}]});
+    let decoded: SourceRegistry = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(decoded.files.require_new_file_classification, None);
+    assert_eq!(decoded.files.entries.len(), 2);
+    assert_eq!(decoded.files.entries[0].path, "a.rs");
+    assert_eq!(decoded.files.entries[1].path, "b.rs");
+    for flag in [false, true] {
+        let mut value = input.clone();
+        value["require_new_file_classification"] = flag.into();
+        let decoded: SourceRegistry = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.files.require_new_file_classification, Some(flag));
+    }
+    for invalid in [serde_json::Value::Null, 0.into(), "false".into()] {
+        let mut value = input.clone();
+        value["require_new_file_classification"] = invalid;
+        assert!(serde_json::from_value::<SourceRegistry>(value).is_err());
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn continuity_ambiguous_or_duplicate_rows_never_reach_the_reader() {
+    use policy::sources::continuity as c;
+    let mut base = continuity_batch_endpoint("old");
+    let mut current = continuity_batch_endpoint("new");
+    let mut extra = continuity_batch_endpoint("new");
+    current.files.push(extra.files.remove(1));
+    let mut extra = continuity_batch_endpoint("old");
+    base.files.push(extra.files.remove(2));
+    let paths = vec!["new/1.rs".into(), "new/2.rs".into()];
+    c::acquire_sources(&base, &current, &paths, |_, _| {
+        panic!("ambiguous paths must not trigger source acquisition")
+    })
+    .unwrap();
+}
+
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
 fn compiler_records_without_blank_lines_preserve_exact_source_bindings() {

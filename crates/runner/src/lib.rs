@@ -113,9 +113,9 @@ mod tool_version;
 pub mod units;
 #[cfg(not(verus_keep_ghost))]
 pub mod verified_cargo_admission;
-#[cfg(not(verus_keep_ghost))]
+#[cfg(not(all(verus_keep_ghost, feature = "linked-identifiers")))]
 pub mod verified_cli;
-#[cfg(not(verus_keep_ghost))]
+#[cfg(not(all(verus_keep_ghost, feature = "linked-identifiers")))]
 pub mod verified_git_binding;
 #[cfg(not(verus_keep_ghost))]
 pub use chrono_identifiers as verified_identifiers;
@@ -130,6 +130,9 @@ pub mod verified_release;
 pub mod verified_shallow_reads;
 #[cfg(not(all(verus_keep_ghost, feature = "linked-identifiers")))]
 pub mod verified_status;
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+#[path = "../../proofs/verifier/src/lib.rs"]
+pub mod verified_verifier;
 #[cfg(not(verus_keep_ghost))]
 pub mod verified_verifier {
     pub use chrono_verifier::*;

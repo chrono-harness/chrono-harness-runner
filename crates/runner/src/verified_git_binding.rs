@@ -1,11 +1,13 @@
 //! Git 事实读取的声明与可选预期；实际文件／进程观察归适配器。
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+pub use crate::verified_status::identifiers;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
-#[cfg(verus_keep_ghost)]
+#[cfg(all(verus_keep_ghost, feature = "linked-identifiers"))]
 pub extern crate chrono_identifiers as identifiers;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
@@ -24,7 +26,9 @@ pub use crate::facts_inputs::{GuardObserver, observe_declared_guard};
 #[cfg(verus_keep_ghost)]
 pub use facts_inputs::{GuardObserver, observe_declared_guard};
 
-#[cfg(verus_keep_ghost)]
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+pub use crate::verified_status::paths;
+#[cfg(all(verus_keep_ghost, feature = "linked-identifiers"))]
 #[path = "verified_paths.rs"]
 pub mod paths;
 #[cfg(not(verus_keep_ghost))]
