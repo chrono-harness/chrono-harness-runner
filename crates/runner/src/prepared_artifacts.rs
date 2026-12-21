@@ -118,16 +118,15 @@ pub(super) fn native_policy(
         return Err("native upload directory lacks declared artifact ownership".into());
     }
     let mut profile = c.profile.clone();
-    if provider["schema"] == "chrono-github-units/v2"
-        && *selection == Selection::All
-        && let Some(standalone) = provider.get("standalone_profile")
-    {
-        let path = standalone.as_str().ok_or("invalid standalone_profile")?;
-        relative_path(path)?;
-        if !path.starts_with(".chrono-harness/") || path.starts_with(".chrono-harness/state/") {
-            return Err("standalone profile must be a host policy".into());
+    if provider["schema"] == "chrono-github-units/v2" && *selection == Selection::All {
+        if let Some(standalone) = provider.get("standalone_profile") {
+            let path = standalone.as_str().ok_or("invalid standalone_profile")?;
+            relative_path(path)?;
+            if !path.starts_with(".chrono-harness/") || path.starts_with(".chrono-harness/state/") {
+                return Err("standalone profile must be a host policy".into());
+            }
+            profile = path.to_owned();
         }
-        profile = path.to_owned();
     }
     Ok((
         profile,

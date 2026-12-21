@@ -2022,21 +2022,21 @@ impl Inventory {
             let mut expired = Vec::new();
             let mut expired_count = 0u64;
             for (id, identity, expires, length) in candidates {
-                let keep = crate::verified_release::terminal_budget(
+                let decision = match verified::quota_step(
+                    errors.is_empty(),
+                    true,
                     count,
                     bytes,
                     length,
                     limits.max_count,
                     limits.max_bytes,
-                );
-                let decision = if !errors.is_empty() {
-                    "unknown-scope-preserved"
-                } else if keep {
-                    count += 1;
-                    bytes += length;
-                    "within-quota"
-                } else {
-                    match self
+                ) {
+                    verified::QuotaStep::Preserve => "unknown-scope-preserved",
+                    verified::QuotaStep::Keep(n, b) => {
+                        (count, bytes) = (n, b);
+                        "within-quota"
+                    }
+                    verified::QuotaStep::Expire => match self
                         .with_round_budget(|| self.expire_terminal_output(&id, &identity, observed))
                     {
                         Ok(true) => {
@@ -2055,7 +2055,7 @@ impl Inventory {
                             producer_errors.push(json!({"id":id,"error":error}));
                             "failed-preserved"
                         }
-                    }
+                    },
                 };
                 if let Some(observer) = observer.as_deref_mut() {
                     observer(&json!({"kind":"quota-member","producer":producer,"id":id,

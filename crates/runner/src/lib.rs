@@ -124,12 +124,16 @@ pub mod verified_limits;
 #[cfg(not(verus_keep_ghost))]
 pub mod verified_paths;
 #[path = "retained_artifacts/verified_release.rs"]
-#[cfg(not(verus_keep_ghost))]
+#[cfg(not(all(verus_keep_ghost, feature = "linked-identifiers")))]
 pub mod verified_release;
 #[cfg(not(verus_keep_ghost))]
 pub mod verified_shallow_reads;
 #[cfg(not(all(verus_keep_ghost, feature = "linked-identifiers")))]
 pub mod verified_status;
+// The isolated retention tests use the same identifier and custody checks.
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+#[path = "../../test-process/src/lib.rs"]
+mod test_process;
 #[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
 #[path = "../../proofs/verifier/src/lib.rs"]
 pub mod verified_verifier;
