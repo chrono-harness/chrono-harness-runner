@@ -3603,12 +3603,38 @@ fn controlled_fixture_writes_refuse_before_copy_and_keep_original_outcomes() {
             .contains("before writing")
     );
     assert!(!path.join("too-large").exists());
+    let sibling = path.with_file_name("copied-extra");
+    assert_eq!(
+        publication.write_file(&sibling, &[1]).unwrap_err(),
+        "write outside exact output"
+    );
+    assert!(!sibling.exists());
+    assert_eq!(
+        publication
+            .hard_link_file(&path, &path.join("link"))
+            .unwrap_err(),
+        "hard-link input must be a physical regular file"
+    );
+    assert!(!path.join("link").exists());
     fs::write(&input, [3; 64]).unwrap();
     publication.copy_file(&input, &path.join("first")).unwrap();
+    assert_eq!(
+        publication
+            .create_directory(&path.join("first"))
+            .unwrap_err(),
+        "fixture directory identity/type changed"
+    );
+    assert_eq!(fs::read(path.join("first")).unwrap(), [3; 64]);
     publication
         .write_file(&path.join("second"), &[4; 64])
         .unwrap();
-    assert!(publication.write_file(&path.join("third"), &[5]).is_err());
+    assert_eq!(fs::read(path.join("second")).unwrap(), [4; 64]);
+    assert_eq!(
+        publication
+            .write_file(&path.join("third"), &[5])
+            .unwrap_err(),
+        "output byte capacity exceeded before writing"
+    );
     assert!(!path.join("third").exists());
     publication
         .complete(json!({"exit":101,"error":"original failure"}))

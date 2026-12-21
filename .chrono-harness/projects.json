@@ -26,7 +26,9 @@
     "git-inventory",
     "git-inventory-tests",
     "cli-entry",
-    "cli-entry-tests"
+    "cli-entry-tests",
+    "publication-write",
+    "publication-write-tests"
   ],
   "projects": [
     {
@@ -871,6 +873,75 @@
             "rust-contracts",
             ".chrono-harness/rust-contracts.json",
             "cli-entry"
+          ]
+        }
+      }
+    },
+    {
+      "id": "publication-write",
+      "kind": "production",
+      "path": "crates/runner/src/retained_artifacts/publication_write.rs",
+      "test_project": "publication-write-tests",
+      "actions": {
+        "verify": {
+          "operation": "verify.publication-write",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.publication-write.rlib,dep-info={operation_state}/verify.publication-write.rlib.d",
+            "crates/runner/src/retained_artifacts/publication_write.rs",
+            "-o",
+            "{operation_state}/verify.publication-write.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        }
+      }
+    },
+    {
+      "id": "publication-write-tests",
+      "kind": "test",
+      "path": "crates/runner-tests/tests/publication_write.rs",
+      "tests_for": "publication-write",
+      "actions": {
+        "execute": {
+          "operation": "verify.publication-write-tests",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link={operation_state}/verify.publication-write-tests.rlib,dep-info={operation_state}/verify.publication-write-tests.rlib.d",
+            "crates/runner-tests/tests/publication_write.rs",
+            "-o",
+            "{operation_state}/verify.publication-write-tests.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "contracts": {
+          "operation": "validate.rust-contracts.publication-write",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/rust-contracts.json",
+            "publication-write"
           ]
         }
       }

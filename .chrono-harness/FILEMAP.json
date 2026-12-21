@@ -129,6 +129,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -201,6 +205,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -273,6 +281,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -345,6 +357,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -417,6 +433,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -494,6 +514,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -800,6 +824,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -928,6 +956,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -1004,6 +1036,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -1080,6 +1116,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -1156,6 +1196,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -1232,6 +1276,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -1308,6 +1356,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -1384,6 +1436,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -1460,6 +1516,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -1582,6 +1642,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -2280,6 +2344,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -2668,6 +2736,31 @@
       }
     },
     {
+      "path": "crates/runner-tests/tests/publication_write.rs",
+      "owner": "publication-write-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
+        }
+      ],
+      "verification": {
+        "role": "specification",
+        "roots": [
+          {
+            "path": "crates/runner-tests/tests/publication_write.rs",
+            "operation": "verify.publication-write-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/runner-tests/tests/retention.rs",
       "owner": "runner",
       "surface": "test",
@@ -2676,6 +2769,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -3353,6 +3450,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -3870,6 +3971,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -4081,6 +4186,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -4243,6 +4352,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -4592,6 +4705,35 @@
       }
     },
     {
+      "path": "crates/runner/src/retained_artifacts/publication_write.rs",
+      "owner": "publication-write",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/runner/src/retained_artifacts/publication_write.rs",
+            "operation": "verify.publication-write"
+          },
+          {
+            "path": "crates/runner-tests/tests/publication_write.rs",
+            "operation": "verify.publication-write-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/runner/src/retained_artifacts/retention.rs",
       "owner": "runner-core",
       "surface": "product",
@@ -4600,6 +4742,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -4683,6 +4829,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -4799,6 +4949,10 @@
         {
           "kind": "test-execution",
           "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -5514,6 +5668,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -5678,6 +5836,10 @@
         {
           "kind": "test-execution",
           "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
         }
       ],
       "verification": {
@@ -5947,6 +6109,10 @@
     {
       "test": "cli-entry-tests",
       "cost": "unmeasured"
+    },
+    {
+      "test": "publication-write-tests",
+      "cost": "unmeasured"
     }
   ],
   "execution_plans": {
@@ -6088,6 +6254,15 @@
         "verify.cli-entry",
         "verify.cli-entry-tests",
         "validate.rust-contracts.cli-entry"
+      ],
+      "timeout_seconds": 1800,
+      "output_limit_bytes": 1048576
+    },
+    "test:publication-write-tests": {
+      "operations": [
+        "verify.publication-write",
+        "verify.publication-write-tests",
+        "validate.rust-contracts.publication-write"
       ],
       "timeout_seconds": 1800,
       "output_limit_bytes": 1048576
