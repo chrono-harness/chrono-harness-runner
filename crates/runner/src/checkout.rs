@@ -17,6 +17,9 @@ pub(crate) mod identifiers;
 #[cfg(verus_keep_ghost)]
 #[path = "initial.rs"]
 pub(crate) mod initial;
+#[cfg(verus_keep_ghost)]
+#[path = "receipt_reuse.rs"]
+pub(crate) mod receipt_reuse;
 #[path = "registry_reads.rs"]
 pub(crate) mod registry_reads;
 

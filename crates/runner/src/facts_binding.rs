@@ -81,11 +81,15 @@ pub fn ordered_acquired_blobs(paths: &[String], bytes: &BTreeMap<String, Vec<u8>
 }
 
 #[cfg(not(verus_keep_ghost))]
+#[path = "receipt_reuse.rs"]
+mod receipt_reuse;
+
+#[cfg(not(verus_keep_ghost))]
 use crate::full::RequestGitSources;
 #[cfg(not(verus_keep_ghost))]
 use crate::{
-    CommandSpec, ProcessResult, facts, no_symlink_parents, resolve_program,
-    run_process_observed_detailed, sha256, verified_git_binding, wire,
+    CommandSpec, ProcessResult, facts, no_symlink_parents, resolve_program, sha256,
+    verified_git_binding, wire,
 };
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json as value};
@@ -700,100 +704,30 @@ impl Reader {
             text(&b.binding, "program")?,
             Some(b.spec.env.get("PATH").map(String::as_str).unwrap_or("")),
         )?;
-        if path != Path::new(&b.spec.program)
-            || (check_executable_bytes
-                && sha256(&fs::read(&path).map_err(|e| e.to_string())?)
-                    != b.binding["sha256"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| self.processes.borrow()[0].sha256.clone()))
-            || fs::canonicalize(text(&b.binding, "location")?).map_err(|e| e.to_string())?
-                != fs::canonicalize(&path).map_err(|e| e.to_string())?
-        {
+        if !receipt_reuse::executable_unchanged(
+            path == Path::new(&b.spec.program),
+            check_executable_bytes,
+            || {
+                let actual = sha256(&fs::read(&path).map_err(|e| e.to_string())?);
+                let expected = b.binding["sha256"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| self.processes.borrow()[0].sha256.clone());
+                Ok::<_, String>(actual == expected)
+            },
+            || {
+                Ok(
+                    fs::canonicalize(text(&b.binding, "location")?).map_err(|e| e.to_string())?
+                        == fs::canonicalize(&path).map_err(|e| e.to_string())?,
+                )
+            },
+        )? {
             return Err("Git facts executable/input changed".into());
         }
         if let Some(guard) = &b.guard {
             guard.unchanged(&b.root)?;
         }
         Ok(())
-    }
-    fn check_root(&self, root: &Path) -> Result<(), String> {
-        let b = self.bound.as_ref().ok_or("missing binding")?;
-        if fs::canonicalize(root).map_err(|e| self.error(&e.to_string()))? != b.root {
-            return Err(self.error("Git facts root mismatch"));
-        }
-        Ok(())
-    }
-    pub(crate) fn blob_with_reuse(
-        &self,
-        root: &Path,
-        oid: &str,
-        path: &str,
-    ) -> Result<Vec<u8>, String> {
-        // Legacy environments are not bound. Refs and expressions must always
-        // be observed anew, retaining the existing Git success/error semantics.
-        if !self.can_reuse_oid(oid) {
-            return self.git(root, &["show", &format!("{oid}:{path}")]);
-        }
-        self.check_root(root)?;
-        let key = (oid.to_string(), path.to_string());
-        let prior = self.blobs.borrow().get(&key).cloned();
-        if let Some(receipt) = prior {
-            self.unchanged(true).map_err(|e| self.error(&e))?;
-            let processes = self.processes.borrow();
-            let bytes = processes[receipt.process].stdout_bytes[receipt.range].to_vec();
-            self.check_root(root)?;
-            self.unchanged(true).map_err(|e| self.error(&e))?;
-            return Ok(bytes);
-        }
-        let bytes = self.git(root, &["show", &format!("{oid}:{path}")])?;
-        // invoke retains the real receipt and completes both guards before
-        // returning success. Never index failures, absence or drifted reads.
-        let index = self.processes.borrow().len() - 1;
-        self.blobs.borrow_mut().insert(
-            key,
-            BlobReceipt {
-                process: index,
-                range: 0..bytes.len(),
-            },
-        );
-        Ok(bytes)
-    }
-    pub(crate) fn tree_with_reuse(&self, root: &Path, oid: &str) -> Result<facts::Tree, String> {
-        let eligible = self.can_reuse_oid(oid);
-        if eligible {
-            self.check_root(root)?;
-            let prior = self.trees.borrow().get(oid).copied();
-            if let Some(process) = prior {
-                self.unchanged(true).map_err(|e| self.error(&e))?;
-                let tree = facts::parse_tree(&self.processes.borrow()[process].stdout_bytes)?;
-                self.check_root(root)?;
-                self.unchanged(true).map_err(|e| self.error(&e))?;
-                return Ok(tree);
-            }
-        }
-        let raw = self.git(root, &["ls-tree", "-rz", "--full-tree", oid])?;
-        let tree = facts::parse_tree(&raw)?;
-        if eligible {
-            // Keep only the original successful process address. Mutable index
-            // and physical checkout observations never enter this cache.
-            self.trees
-                .borrow_mut()
-                .insert(oid.into(), self.processes.borrow().len() - 1);
-        }
-        Ok(tree)
-    }
-    pub(crate) fn can_reuse_oid(&self, oid: &str) -> bool {
-        crate::verified_status::can_reuse_oid(
-            self.bound.is_some(),
-            &self.verified_oids,
-            oid,
-            |cache, oid| {
-                let hit = cache.borrow().contains(oid);
-                (cache, hit)
-            },
-        )
-        .1
     }
     /// Resolved registry or snapshot paths in an already verified immutable
     /// commit retain framing, guards and original process receipts.
@@ -851,7 +785,11 @@ impl Reader {
             limit,
             |args, input| {
                 let bytes = self.git_input(root, args, input, false)?;
-                Ok((self.processes.borrow().len() - 1, bytes))
+                Ok((
+                    receipt_reuse::last_process(self.processes.borrow().len())
+                        .map_err(|e| self.error(e))?,
+                    bytes,
+                ))
             },
             |message| self.error(message),
         )?;
@@ -1003,57 +941,6 @@ impl Reader {
             bytes.insert(path.clone(), raw);
         }
         Ok(())
-    }
-    pub(crate) fn record_verified_oid(&self, oid: &str) {
-        // Only verify_oid's existing successful commit/tree observations may
-        // enable reuse. Never acquire another identity just to populate this set.
-        crate::verified_status::record_verified_oid(
-            self.bound.is_some(),
-            &self.verified_oids,
-            oid,
-            |cache, oid| {
-                cache.borrow_mut().insert(oid.into());
-                cache
-            },
-        );
-    }
-    fn invoke(
-        &self,
-        root: &Path,
-        args: Vec<String>,
-        input: &[u8],
-        literal_inventory: bool,
-    ) -> Result<Vec<u8>, String> {
-        let b = self.bound.as_ref().ok_or("missing binding")?;
-        self.check_root(root)?;
-        // The same process engine checks the bound executable digest before
-        // spawn. Keep the other guards here without reading that file twice.
-        self.unchanged(false).map_err(|e| self.error(&e))?;
-        let mut spec = CommandSpec {
-            args,
-            ..b.spec.clone()
-        };
-        if literal_inventory {
-            for key in facts::LITERAL_PATHSPEC_CONTROLS {
-                spec.env.insert(key.into(), "0".into());
-            }
-        }
-        let result =
-            run_process_observed_detailed(root, &spec, input, b.binding["sha256"].as_str())
-                .map_err(|e| self.error(&e.message))?;
-        let index = self.processes.borrow().len();
-        self.processes.borrow_mut().push(result);
-        self.check_root(root)?;
-        self.unchanged(true).map_err(|e| self.error(&e))?;
-        let processes = self.processes.borrow();
-        let result = &processes[index];
-        if let Some(failure) = &result.failure {
-            return Err(self.error(failure));
-        }
-        if result.exit_code != 0 {
-            return Err(self.error(&format!("Git facts process exit {}", result.exit_code)));
-        }
-        Ok(result.stdout_bytes.clone())
     }
     pub fn verify_config(&self, root: &Path, candidate: &str) -> Result<(), String> {
         if let Some(b) = &self.bound {

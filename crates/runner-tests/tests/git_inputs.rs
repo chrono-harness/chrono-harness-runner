@@ -2087,6 +2087,12 @@ fn immutable_reuse_separates_root_oid_and_exact_path_and_preserves_binary_bytes(
             .unwrap_err()
             .contains("root mismatch")
     );
+    assert!(
+        reader
+            .tree(&other.root, &old)
+            .unwrap_err()
+            .contains("root mismatch")
+    );
     assert!(reader.blob(&h.root, &old, "../payload").is_err());
     assert_eq!(processes(&reader), count);
     // Each eligible key is acquired only once, without rewriting the receipt bytes.
@@ -2236,6 +2242,7 @@ fn cached_immutable_bytes_still_reject_every_bound_guard_drift_before_effects() 
         assert!(reader.tree(&h.root, &oid).unwrap().contains_key("payload"));
         let trace = fs::read(h.root.join("trace")).unwrap();
         let count = processes(&reader);
+        let original_receipts = expanded_observation(&reader);
         match case {
             "selector" => fs::write(h.root.join(SELECTOR), b"{}").unwrap(),
             "config" => fs::write(h.root.join(CONFIG), b"{}").unwrap(),
@@ -2265,6 +2272,7 @@ fn cached_immutable_bytes_still_reject_every_bound_guard_drift_before_effects() 
             "{case}"
         );
         assert_eq!(processes(&reader), count, "{case}");
+        assert_eq!(expanded_observation(&reader), original_receipts, "{case}");
         assert_eq!(fs::read(h.root.join("trace")).unwrap(), trace, "{case}");
     }
 }
