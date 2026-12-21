@@ -232,18 +232,6 @@ struct Lifetime {
     created_at: Option<u64>,
     deadline: u64,
 }
-#[cfg(not(verus_keep_ghost))]
-impl Lifetime {
-    fn new(created_at: u64, seconds: u64) -> Result<Self, String> {
-        let deadline = created_at
-            .checked_add(seconds)
-            .ok_or("output deadline overflow")?;
-        Ok(Self {
-            created_at: Some(created_at),
-            deadline,
-        })
-    }
-}
 #[derive(Clone, Copy, PartialEq)]
 #[cfg(not(verus_keep_ghost))]
 enum NewOutput {
@@ -946,19 +934,6 @@ impl Inventory {
             round_node_limit: Cell::new(None),
             round_verified_left: Cell::new(None),
         }))
-    }
-    fn charge_metadata(&self, bytes: u64) -> Result<(), String> {
-        if let Some(remaining) = self.round_metadata.get() {
-            self.round_metadata.set(Some(
-                remaining
-                    .checked_sub(bytes)
-                    .ok_or("round metadata byte capacity; resume next ordinary entry")?,
-            ));
-        }
-        Ok(())
-    }
-    fn metadata_room(&self) -> bool {
-        self.round_metadata.get().is_none_or(|n| n >= 2 * MAX_STATE)
     }
     fn stable(&self, gate: &impl Exclusion) -> Result<(), String> {
         self.charge_metadata(self.policy_bytes.len() as u64)?;
@@ -1945,17 +1920,14 @@ impl Inventory {
             .find(|o| o.path == path)
             .ok_or("staged directory has no original publication")?;
         output.admit(now()?)?;
-        if output.producer != producer
-            || !output.tree
-            || output.creation.is_some()
-            || !(output.phase == "publishing"
-                || (output.phase == "sealing" && output.outcome["completion"] == "not-established"))
-        {
-            return Err(
-                "directory publication is completed, disposing or not qualified for resumption"
-                    .into(),
-            );
-        }
+        publication_write::accounting::resumable(
+            &output.producer,
+            producer,
+            output.tree,
+            output.creation.is_some(),
+            &output.phase,
+            output.outcome["completion"] == "not-established",
+        )?;
         let lease = Lease::acquire(
             &self.directory.join(&output.lease),
             Some(&output.lease_id),
@@ -1965,14 +1937,13 @@ impl Inventory {
         )?
         .ok_or("unfinished directory has live producer/readers")?;
         let physical = no_symlink_parents(&self.root, path)?;
-        if !fs::symlink_metadata(&physical)
-            .map_err(|e| e.to_string())?
-            .is_dir()
-            || identity(&physical)? != output.identity
-        {
-            return Err("unfinished directory identity changed; preserve originals".into());
-        }
-        repair()?;
+        publication_write::accounting::repair_directory(
+            fs::symlink_metadata(&physical)
+                .map_err(|e| e.to_string())?
+                .is_dir(),
+            || identity(&physical).map(|id| id == output.identity),
+            repair,
+        )?;
         let byte_limit = output.byte_limit.unwrap_or(self.policy.max_output_bytes);
         // Resumption can add domain publication records. Do not reuse a
         // snapshot taken before those writes, or erase the original outcome.
@@ -2307,12 +2278,6 @@ impl Inventory {
             l.roots.insert(consumer.into(), ids.into());
         }
         Ok(())
-    }
-    fn consumer_role(&self, consumer: &str) -> Result<String, String> {
-        if consumer.trim().is_empty() || consumer.len() > 247 {
-            return Err("invalid retention consumer identity".into());
-        }
-        Ok(format!("consumer:{consumer}"))
     }
     fn consumer_ids(&self, originals: &[OriginalIdentity]) -> Result<Vec<String>, String> {
         let ids: BTreeSet<_> = originals.iter().map(|o| o.id.clone()).collect();
@@ -4362,159 +4327,6 @@ impl Publication {
         self.inventory.save(l, gate)?;
         *self.identity.borrow_mut() = attached;
         Ok(())
-    }
-    /// The same capability and manifest cursor account either a real completion
-    /// or recovery measurement. Only a real completion may release publication.
-    fn account_rounds(
-        &self,
-        completion: Option<(Value, u64)>,
-        consumer: Option<&str>,
-        seal_all: bool,
-        observe: impl FnOnce(),
-        mut exhausted: impl FnMut(Instant, usize) -> bool,
-    ) -> Result<(u64, usize), String> {
-        let (outcome, retention) = completion.unzip();
-        let completing = outcome.is_some();
-        if serde_json::to_vec(&outcome)
-            .map_err(|e| e.to_string())?
-            .len()
-            > 16384
-        {
-            return Err("output outcome metadata bound".into());
-        }
-        self.lease.stable()?;
-        // Reservation already returned this producer's exact declaration. Its
-        // live capability excludes recovery/accounting of these owned fields;
-        // only graph owners may change references before the final merge.
-        let mut owned = self.initial.as_ref().clone();
-        owned.identity = self.identity.borrow().clone();
-        // The producer's exact capability excludes accounting/disposal of this
-        // output. Hashing and tree sealing need no enrollment-wide exclusion.
-        // Reference owners may update their own edges while these IOs proceed.
-        observe();
-        let o = &mut owned;
-        let path = no_symlink_parents(&self.inventory.root, &o.path)?;
-        if identity(&path)? != o.identity {
-            return Err("publication output identity changed".into());
-        }
-        if !o.tree {
-            let (digest, length) = crate::file_identity(&path)?;
-            o.sha256 = Some(digest);
-            o.length = Some(length);
-        }
-        o.creation = None;
-        if let Some(outcome) = outcome {
-            o.outcome = outcome;
-            o.phase = "sealing".into();
-        }
-        let mut total_steps = 0;
-        loop {
-            let o = &mut owned;
-            let began = Instant::now();
-            let mut steps = 0;
-            let mut accounting_error = None;
-            while !o.manifest.sealed
-                && total_steps < self.inventory.policy.max_manifest_nodes.saturating_mul(4)
-                && (!exhausted(began, steps) || (seal_all && steps == 0))
-            {
-                steps += 1;
-                total_steps += 1;
-                if let Err(error) = o.manifest.step(
-                    &self.inventory.root,
-                    &o.path,
-                    self.inventory.policy.max_manifest_nodes,
-                ) {
-                    accounting_error = Some(error.into_message());
-                    break;
-                }
-            }
-            let sealed = o.manifest.sealed;
-            let measured = (o.manifest.bytes, o.manifest.entries.len());
-            if accounting_releases(completing, sealed) {
-                o.reserved_bytes = measured.0;
-                o.phase = "released".into();
-            }
-            if let Some(keep) = retention {
-                o.expires = o.bound_expiry(now()?.saturating_add(keep));
-            } else if sealed && measured.0 <= self.byte_limit() {
-                // The caller can still write its domain result. Persist a fresh
-                // cursor so the eventual completion must account those bytes too.
-                o.manifest = Manifest::default();
-                o.phase = "publishing".into();
-            }
-            self.lease.stable()?;
-            let roles = consumer
-                .map(|c| self.inventory.consumer_role(c))
-                .transpose()?
-                .into_iter()
-                .collect::<Vec<_>>();
-            let gate = self.inventory.addressed_gate_scope(
-                &[self.id.clone()],
-                &[],
-                &roles,
-                None,
-                false,
-                true,
-                true,
-            )?;
-            let mut l = self.inventory.load(&gate)?;
-            let current = l
-                .outputs
-                .iter_mut()
-                .find(|o| o.id == self.id)
-                .ok_or("publication disappeared while sealing")?;
-            if current.path != owned.path
-                || current.identity != owned.identity
-                || current.lease != owned.lease
-                || current.lease_id != owned.lease_id
-                || current.lifetime != owned.lifetime
-                || current.phase == "disposing"
-            {
-                return Err("publication binding changed while sealing; preserve originals".into());
-            }
-            // Keep graph changes made since the original observation. Only this
-            // producer owns the outcome, content accounting and completion fields.
-            owned.references = current.references.clone();
-            owned.observed_return = current.observed_return.clone();
-            *current = owned.clone().into();
-            let o = l.outputs.iter().find(|o| o.id == self.id).unwrap();
-            if let Some(consumer) = consumer.filter(|_| accounting_error.is_none()) {
-                // Release only after all original accounting succeeded; any earlier error
-                // preserves the root and original partial producer outcome.
-                if o.manifest.bytes > self.byte_limit() {
-                    self.inventory.save(&l, &gate)?;
-                    return Err("output byte capacity exceeded; consumer original preserved".into());
-                }
-                let role = self.inventory.consumer_role(consumer)?;
-                if l.roots.get(&role) != Some(&vec![self.id.clone()]) {
-                    return Err("producer consumer root differs".into());
-                }
-                self.inventory.reference_locked(&mut l, &role, &[])?;
-            }
-            self.inventory.save(&l, &gate)?;
-            if let Some(error) = accounting_error {
-                return Err(error);
-            }
-            if measured.0 > self.byte_limit() {
-                return Err(
-                "output byte capacity exceeded; original accounted and preserved until released"
-                    .into(),
-            );
-            }
-            if sealed || !seal_all {
-                return Ok(measured);
-            }
-            if steps == 0
-                || total_steps >= self.inventory.policy.max_manifest_nodes.saturating_mul(4)
-            {
-                return Err(
-                    "publication sealing incomplete; preserve original and resume same attempt"
-                        .into(),
-                );
-            }
-            // Drop addressed metadata exclusion before the next content-IO round.
-            // The producer capability and persisted manifest cursor remain unchanged.
-        }
     }
 }
 /// Enroll a real producer output in the adopted owner, recovering prior released work first.

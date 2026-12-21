@@ -8310,6 +8310,48 @@ fn synchronous_completion_seals_across_exhausted_rounds_before_handoff() {
 }
 
 #[test]
+fn synchronous_sealing_makes_progress_even_when_each_round_starts_exhausted() {
+    let h = host(256, 16);
+    let path = ".chrono-harness/state/fixtures/exhausted-at-start";
+    let publication = inventory(h.path())
+        .plan_rooted("fixture", path, json!({"request":"start"}), "same-cursor")
+        .unwrap();
+    publication.materialize().unwrap();
+    let id = publication.id().to_owned();
+    fs::write(h.path().join(path).join("result"), b"bytes").unwrap();
+    let mut rounds = 0;
+    publication
+        .complete_sealed_with_round_budget(json!({"exit":7}), |steps| {
+            if steps == 0 {
+                let current = inventory(h.path())
+                    .rooted_original("fixture", "same-cursor")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(current.0, id);
+                if rounds > 0 {
+                    assert_eq!(current.2, "sealing");
+                    assert_eq!(current.3, json!({"exit":7}));
+                }
+                rounds += 1;
+            }
+            true
+        })
+        .unwrap();
+    assert!(rounds > 1);
+    let current = inventory(h.path())
+        .rooted_original("fixture", "same-cursor")
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.0, id);
+    assert_eq!(current.2, "released");
+    assert_eq!(current.3, json!({"exit":7}));
+    assert_eq!(
+        fs::read(h.path().join(path).join("result")).unwrap(),
+        b"bytes"
+    );
+}
+
+#[test]
 fn synchronous_sealing_preserves_recovery_and_actual_error_on_changed_tree() {
     let h = host(256, 16);
     let path = ".chrono-harness/state/fixtures/changed-synchronous-result";
