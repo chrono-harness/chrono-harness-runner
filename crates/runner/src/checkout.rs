@@ -7,6 +7,8 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 #[path = "git_facts_session.rs"]
 pub(crate) mod git_facts_session;
+#[path = "git_objects.rs"]
+pub(crate) mod git_objects;
 #[cfg(verus_keep_ghost)]
 #[path = "../../proofs/identifiers/src/lib.rs"]
 pub(crate) mod identifiers;
