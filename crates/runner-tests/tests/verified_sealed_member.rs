@@ -14,6 +14,138 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn failed_install_cannot_select_obsolete_edges() {
+    let paths = vec!["blocked".to_string()];
+    let stopped = reconcile(&paths,(),
+        |_:(),_:&String| -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "install"@,
+            { Err("install".to_string()) },
+        |_:&()| -> Vec<String> requires false, { panic!(); },
+        |_:(),_:&String| -> Result<(),String> { Ok(()) },
+        || -> Result<(),String> { Ok(()) });
+    assert(stopped is Err && stopped->Err_0@ == "install"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn removal_error_precedes_stability() {
+    let retire = |_:(),_:&String| -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "retire"@,
+        { Err("retire".to_string()) };
+    assert forall|rows:&[String]| rows.len() == 1 implies
+        !(#[trigger] indexed(rows,(),retire,Ok::<(),String>(()))) by {
+        if indexed(rows,(),retire,Ok::<(),String>(())) {
+            let states = choose|v:Seq<()>| #[trigger] rows_checked(rows,(),retire,v) && v.len() == 2;
+            assert(retire.ensures((states[0],&rows@[0]),Ok::<(),String>(states[1])));
+        }
+    }
+    let stopped = reconcile(&[],(),
+        |_:(),_:&String| -> Result<(),String> { Ok(()) },
+        |_:&()| -> (v:Vec<String>) ensures v.len() == 1, { vec!["old".to_string()] },
+        retire,
+        || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "stable"@,
+            { Err("stable".to_string()) });
+    assert(stopped is Err && stopped->Err_0@ == "retire"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn disposing_only_blocks_matching_originals() {
+    let absent = report_source(None::<(u8,&str)>);
+    let disposing = report_source(Some((1u8,"disposing")));
+    assert(absent == Ok::<Option<u8>,String>(None) && disposing is Err);
+    let skip = |_:u8| -> u8 requires false, { panic!(); };
+    let nested = [97u8,47u8,98u8];
+    let base = [97u8];
+    assert(nested@.take(1) =~= base@);
+    let sibling = select_original(1u8,&[97u8,98u8],&base,true,"disposing",skip);
+    let file = select_original(1u8,&nested,&base,false,"disposing",skip);
+    let child = select_original(1u8,&nested,&base,true,"disposing",skip);
+    assert(sibling == Ok::<u8,String>(1) && file == Ok::<u8,String>(1) && child is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn mismatched_publication_never_reads_destination() {
+    let wrong = published_destination(
+        Binding{id:"o",identity:"i",lease:"l",lease_id:"a"},
+        Binding{id:"o",identity:"i",lease:"l",lease_id:"b"},
+        || -> Result<String,String> requires false, { panic!(); });
+    assert(wrong is Err && wrong->Err_0@ == "caller handoff publication binding changed"@);
+    let blocked = protected_destination(Some(1u8),
+        |_:u8| -> (r:Result<bool,String>) ensures r is Err && r->Err_0@ == "lease"@,
+            { Err("lease".to_string()) },
+        || -> bool requires false, { panic!(); });
+    assert(blocked is Err && blocked->Err_0@ == "lease"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn handoff_needs_distinct_protected_destination() {
+    let ids = vec!["a".to_string()];
+    let found = continue_search(&ids,"a");
+    let more = continue_search(&ids,"b");
+    assert(found is Err && more is Ok);
+    let same = require_destination(&ids,"a",true);
+    let lost = require_destination(&ids,"b",false);
+    let safe = require_destination(&ids,"b",true);
+    assert(same is Err && lost is Err && safe is Ok);
+    let absent = exact_handoff(None,&ids);
+    let exact = exact_handoff(Some(&ids),&ids);
+    assert(absent is Err && exact is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn handoff_capacity_and_save_precede_lease_errors() {
+    let leases = vec![1u8];
+    let reject = |_:(),_:&u8| -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "remember"@,
+        { Err("remember".to_string()) };
+    let full = finish_handoff(2,1,&leases,
+        || -> Result<(),String> requires false, { panic!(); },reject);
+    let failed = finish_handoff(1,1,&leases,
+        || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "save"@,
+            { Err("save".to_string()) },reject);
+    assert(full is Err && full->Err_0@ == "caller handoff dependency capacity"@);
+    assert(failed is Err && failed->Err_0@ == "save"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn release_requires_exact_root_or_replay() {
+    let invalid = release_evidence(false,|| -> bool requires false, { panic!(); });
+    let held = vec!["x".to_string()];
+    let absent = release_root(None,&held);
+    let current = release_root(Some(&held),&held);
+    let changed = vec!["y".to_string()];
+    let wrong = release_root(Some(&held),&changed);
+    assert(invalid is Err);
+    assert(absent == Ok::<bool,String>(false));
+    assert(held@[0]@ != changed@[0]@);
+    assert(wrong is Err);
+    assert(current == Ok::<bool,String>(true));
+    let replayed = release_or_replay(false,(),
+        |_:()| -> Result<u8,String> requires false, { panic!(); },
+        |_:()| -> (r:Result<u8,String>) ensures r == Ok::<u8,String>(7), { Ok(7) });
+    assert(replayed == Ok::<u8,String>(7));
+    let keep = summary_excess(2,2);
+    let trim = summary_excess(3,2);
+    assert(keep == 0 && trim == 1);
+}
+
+#[cfg(verus_keep_ghost)]
+fn replay_needs_both_digests_and_consumer() {
+    let fields = |_:&u8| -> (s:Receipt)
+        ensures s.schema == Some("chrono-retention-consumer-release/v1"),
+            s.consumer == Some("caller"), s.declaration == Some("d"), s.receipt == Some("r"),
+        { Receipt{schema:Some("chrono-retention-consumer-release/v1"), consumer:Some("caller"),
+            declaration:Some("d"),receipt:Some("r")} };
+    let entries = [5u8,6u8];
+    let exact = first_receipt(&entries,fields,"caller","d","r");
+    let wrong = first_receipt(&entries,fields,"caller","d","other");
+    let other = first_receipt(&entries,fields,"other","d","r");
+    let changed = first_receipt(&entries,fields,"caller","other","r");
+    assert(!summary_match(&entries@[0],fields,"caller","d","r",false));
+    assert(exact is Ok);
+    assert(*exact->Ok_0 == 5);
+    assert(wrong is Err);
+    assert(other is Err);
+    assert(changed is Err);
+}
+
+#[cfg(verus_keep_ghost)]
 fn full_roots_allow_replace_and_clear_only() {
     let replace = root_capacity(2,true,2,2);
     let clear = root_capacity(0,false,2,2);

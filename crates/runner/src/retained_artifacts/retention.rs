@@ -1932,85 +1932,85 @@ impl Inventory {
     /// Bind a retained report to the exact originals its producer already declares.
     /// Install each new edge before retiring old edges. A failed or concurrent
     /// transition leaves conservative protection, rather than an unprotected gap.
+    // verus-boundary dcfaee362acf170d6debb050162ae7f7a580a987ba277cbc933a1c1d91679433 Supplies addressed ledgers, set operations and durable edge writes to select_original and reconcile while holding the report lease.
     pub fn dependencies_paths(&self, path: &str, paths: &[String]) -> Result<(), String> {
-        for original in paths {
-            crate::relative_path(original)?;
-        }
+        use manifest::seal_policy::{
+            admit_edges, check_rows, locate, protect_known, reconcile, report_source,
+            select_original,
+        };
+        check_rows(paths, (), |(), original| crate::relative_path(original))?;
         let gate = self.addressed_gate_scope(&[], &[path.into()], &[], None, false, true, true)?;
         let ledger = self.load(&gate)?;
-        let Some(output) = ledger.outputs.iter().find(|o| o.path == path) else {
-            return Ok(());
-        };
-        if output.phase == "disposing" {
-            return Err("report disposal has started".into());
-        }
-        let source = output.id.clone();
-        let mut expected: BTreeSet<_> = output.references.iter().cloned().collect();
-        let owner = Lease::acquire(
-            &self.directory.join(&output.lease),
-            Some(&output.lease_id),
-            false,
-            false,
-            None,
-        )?
-        .ok_or("report has an exclusive consumer")?;
-        drop(gate);
-        let mut desired = BTreeSet::new();
-        for original in paths {
-            let gate = self.addressed_gate_scope(
-                &[source.clone()],
-                &[original.clone()],
-                &[],
-                None,
+        let row = locate(&ledger.outputs, path, |o| o.path.as_str());
+        let report = report_source(row.map(|o| (o, o.phase.as_str())))?;
+        protect_known(report, |output| {
+            let source = output.id.clone();
+            let expected: BTreeSet<_> = output.references.iter().cloned().collect();
+            let owner = Lease::acquire(
+                &self.directory.join(&output.lease),
+                Some(&output.lease_id),
                 false,
-                true,
-                true,
-            )?;
-            let mut ledger = self.load(&gate)?;
-            let ids: BTreeSet<_> = ledger
-                .outputs
-                .iter()
-                .filter(|o| {
-                    o.path == *original || (o.tree && original.starts_with(&format!("{}/", o.path)))
-                })
-                .map(|o| o.id.clone())
-                .collect();
-            if ledger
-                .outputs
-                .iter()
-                .any(|o| ids.contains(&o.id) && o.phase == "disposing")
-            {
-                return Err("report original disposal has started".into());
-            }
-            let added: Vec<_> = ids.difference(&expected).cloned().collect();
-            if !added.is_empty() {
-                self.admit(&ledger, &[added, vec![source.clone()]].concat())?;
-            }
-            let next: BTreeSet<_> = expected.union(&ids).cloned().collect();
-            self.replace_dependency_members(&mut ledger, &source, &expected, &next)?;
-            self.save(&ledger, &gate)?;
-            expected = next;
-            desired.extend(ids);
-        }
-        let obsolete: Vec<_> = expected.difference(&desired).cloned().collect();
-        for target in obsolete {
-            let gate = self.addressed_gate_scope(
-                &[source.clone(), target.clone()],
-                &[],
-                &[],
-                None,
                 false,
-                true,
-                true,
-            )?;
-            let mut ledger = self.load(&gate)?;
-            let mut next = expected.clone();
-            next.remove(&target);
-            self.replace_dependency_members(&mut ledger, &source, &expected, &next)?;
-            self.save(&ledger, &gate)?;
-            expected = next;
-        }
-        owner.stable()
+                None,
+            )?
+            .ok_or("report has an exclusive consumer")?;
+            drop(gate);
+            reconcile(
+                paths,
+                (expected, BTreeSet::<String>::new()),
+                |(expected, mut desired), original| {
+                    let gate = self.addressed_gate_scope(
+                        std::slice::from_ref(&source),
+                        std::slice::from_ref(original),
+                        &[],
+                        None,
+                        false,
+                        true,
+                        true,
+                    )?;
+                    let mut ledger = self.load(&gate)?;
+                    let ids = check_rows(&ledger.outputs, BTreeSet::new(), |ids, o| {
+                        select_original(
+                            ids,
+                            original.as_bytes(),
+                            o.path.as_bytes(),
+                            o.tree,
+                            &o.phase,
+                            |mut ids| {
+                                ids.insert(o.id.clone());
+                                ids
+                            },
+                        )
+                    })?;
+                    let added = ids.difference(&expected).cloned().collect();
+                    admit_edges(added, &source, |new| self.admit(&ledger, new))?;
+                    let next = expected.union(&ids).cloned().collect();
+                    self.replace_dependency_members(&mut ledger, &source, &expected, &next)?;
+                    self.save(&ledger, &gate)?;
+                    desired.extend(ids);
+                    Ok((next, desired))
+                },
+                |(expected, desired)| expected.difference(desired).cloned().collect(),
+                |(expected, desired), target| {
+                    let gate = self.addressed_gate_scope(
+                        &[source.clone(), target.clone()],
+                        &[],
+                        &[],
+                        None,
+                        false,
+                        true,
+                        true,
+                    )?;
+                    let mut ledger = self.load(&gate)?;
+                    let mut next = expected.clone();
+                    next.remove(target);
+                    self.replace_dependency_members(&mut ledger, &source, &expected, &next)?;
+                    self.save(&ledger, &gate)?;
+                    Ok((next, desired))
+                },
+                || owner.stable(),
+            )
+        })
     }
     // verus-boundary 87899f91a4b09e8446ab09d16006daa2d77dfa06bfd2960d7b8ea05ff80cff37 Supplies exact set equality and the registered limit to replace_edges before writing the ordered set.
     fn replace_dependency_members(
@@ -2168,18 +2168,23 @@ impl Inventory {
     }
     /// Transfer an actual caller's root to its already protected output before
     /// releasing the producer handoff. No historical consumer is inferred.
+    // verus-boundary 667d4721e6962dcaf149d71ce65f40804d69b911278778afdf37273e2a6d9d24 Forwards a path-only transfer to transfer_consumer_to without a live publication capability.
     pub fn transfer_consumer(&self, consumer: &Consumer, destination: &str) -> Result<(), String> {
         self.transfer_consumer_to(consumer, destination, None)
     }
+    // verus-boundary ae6ffbc1f4f48f8ec2dc721924cec910a9e8c4d985c5c531db334ab1914dafae Projects live leases, root iterators and file identity to protected_destination and persists the reference set before finish_handoff records each input.
     fn transfer_consumer_to(
         &self,
         consumer: &Consumer,
         destination: &str,
         publication: Option<&Publication>,
     ) -> Result<(), String> {
-        if consumer.schema != "chrono-retention-consumer/v1" || consumer.purpose.trim().is_empty() {
-            return Err("invalid caller original handoff".into());
-        }
+        use manifest::seal_policy::{
+            Binding, active_index, check_consumers, continue_search, exact_handoff, finish_handoff,
+            handoff_request, locate, protected_destination, published_destination,
+            require_destination,
+        };
+        handoff_request(&consumer.schema, consumer.purpose.trim())?;
         let role = self.consumer_role(&consumer.consumer)?;
         let ids = self.consumer_ids(&consumer.originals)?;
         let gate = self.addressed_gate(
@@ -2191,59 +2196,73 @@ impl Inventory {
             true,
         )?;
         let mut l = self.load(&gate)?;
-        if l.roots.get(&role) != Some(&ids) {
-            return Err("caller original handoff root differs".into());
-        }
+        exact_handoff(l.roots.get(&role), &ids)?;
         let leases = self.original_leases(&l, &consumer.originals, false)?;
-        let target = l
-            .outputs
-            .iter()
-            .position(|o| o.path == destination && o.phase != "disposing")
+        let target = active_index(&l.outputs, destination, |o| (&o.path, &o.phase))
             .ok_or("caller handoff destination unavailable")?;
         let output = &l.outputs[target];
         self.admit(&l, &[ids.clone(), vec![output.id.clone()]].concat())?;
-        let protected = if let Some(publication) = publication {
-            publication.lease.stable()?;
-            if output.id != publication.id
-                || output.identity != *publication.identity.borrow()
-                || output.lease != publication.initial.lease
-                || output.lease_id != publication.lease.id()
-                || identity(&self.root.join(destination))? != output.identity
-            {
-                return Err("caller handoff publication binding changed".into());
-            }
-            true
-        } else {
-            l.roots.values().any(|roots| roots.contains(&output.id))
-        };
-        if ids.contains(&output.id) || !protected {
-            return Err("caller handoff requires a distinct protected destination".into());
-        }
+        let protected = protected_destination(
+            publication,
+            |p| {
+                p.lease.stable()?;
+                published_destination(
+                    Binding {
+                        id: &output.id,
+                        identity: &output.identity,
+                        lease: &output.lease,
+                        lease_id: &output.lease_id,
+                    },
+                    Binding {
+                        id: &p.id,
+                        identity: &p.identity.borrow(),
+                        lease: &p.initial.lease,
+                        lease_id: p.lease.id(),
+                    },
+                    || identity(&self.root.join(destination)),
+                )
+            },
+            || {
+                check_consumers(
+                    l.roots.values(),
+                    |mut values| {
+                        let item = values.next();
+                        (values, item)
+                    },
+                    |refs| continue_search(refs, &output.id),
+                )
+                .is_err()
+            },
+        )?;
+        require_destination(&ids, &output.id, protected)?;
         let references: BTreeSet<_> = l.outputs[target]
             .references
             .iter()
             .chain(&ids)
             .cloned()
             .collect();
-        if references.len() > self.policy.max_related_outputs {
-            return Err("caller handoff dependency capacity".into());
-        }
-        l.outputs[target].references = references.into_iter().collect();
-        l.roots.remove(&role);
-        self.save(&l, &gate)?;
-        drop(gate);
-        for lease in &leases {
-            let input = l
-                .outputs
-                .iter()
-                .find(|o| o.lease_id == lease.id())
-                .ok_or("consumer handoff input capability has no original")?;
-            self.remember_input(lease, &input.id)?;
-        }
-        Ok(())
+        finish_handoff(
+            references.len(),
+            self.policy.max_related_outputs,
+            &leases,
+            || {
+                l.outputs[target].references = references.into_iter().collect();
+                l.roots.remove(&role);
+                self.save(&l, &gate)?;
+                drop(gate);
+                Ok(l)
+            },
+            |saved, lease| {
+                let input = locate(&saved.outputs, lease.id(), |o| o.lease_id.as_str())
+                    .ok_or("consumer handoff input capability has no original")?;
+                self.remember_input(lease, &input.id)?;
+                Ok(saved)
+            },
+        )
     }
     /// Called after the responsible consumer's exact, external domain receipt is verified.
     /// Never changes expiry or original outcomes and never declares work complete.
+    // verus-boundary 53fb38ed56bc04d0d3e3d8cc9ca2d4a5cd85e0be1f7d6ee18a46dc87ca433294 Supplies digest checks, JSON fields, exclusive leases and durable writes to release_root, release_or_replay and first_receipt.
     pub fn release_consumer(
         &self,
         consumer: &str,
@@ -2251,45 +2270,51 @@ impl Inventory {
         declaration_digest: &str,
         receipt_digest: &str,
     ) -> Result<Value, String> {
-        if !crate::wire::is_digest(declaration_digest) || !crate::wire::is_digest(receipt_digest) {
-            return Err("consumer release evidence digest invalid".into());
-        }
+        use manifest::seal_policy::{
+            Receipt, first_receipt, release_evidence, release_or_replay, release_root,
+            summary_excess,
+        };
+        release_evidence(crate::wire::is_digest(declaration_digest), || {
+            crate::wire::is_digest(receipt_digest)
+        })?;
         let role = self.consumer_role(consumer)?;
         let ids = self.consumer_ids(originals)?;
         let gate = self.addressed_gate(&ids, &[], &[role.clone()], None, false, true)?;
-        let mut l = self.load(&gate)?;
-        if !l.roots.contains_key(&role) {
-            let receipt = l
-                .summaries
-                .iter()
-                .find(|s| {
-                    s["schema"] == "chrono-retention-consumer-release/v1"
-                        && s["consumer"] == consumer
-                        && s["declaration_sha256"] == declaration_digest
-                        && s["receipt_sha256"] == receipt_digest
-                })
-                .ok_or("consumer protection/release receipt unavailable")?
+        let l = self.load(&gate)?;
+        let fresh = release_root(l.roots.get(&role), &ids)?;
+        let mut receipt = release_or_replay(
+            fresh,
+            l,
+            |mut l| {
+                let leases = self.original_leases(&l, originals, true)?;
+                self.reference_locked(&mut l, &role, &[])?;
+                let receipt = json!({"schema":"chrono-retention-consumer-release/v1","consumer":consumer,"declaration_sha256":declaration_digest,"receipt_sha256":receipt_digest,"original_count":ids.len(),"effects":"consumer-root-release-only","disposal":"not-attempted","completion":"not-established"});
+                l.summaries.push(receipt.clone());
+                let excess = summary_excess(l.summaries.len(), self.policy.max_summaries);
+                l.summaries.drain(..excess);
+                self.save(&l, &gate)?;
+                drop(leases);
+                Ok(receipt)
+            },
+            |l| {
+                let receipt = first_receipt(
+                    &l.summaries,
+                    |s| Receipt {
+                        schema: s["schema"].as_str(),
+                        consumer: s["consumer"].as_str(),
+                        declaration: s["declaration_sha256"].as_str(),
+                        receipt: s["receipt_sha256"].as_str(),
+                    },
+                    consumer,
+                    declaration_digest,
+                    receipt_digest,
+                )?
                 .clone();
-            self.stable(&gate)?;
-            drop(gate);
-            let mut receipt = receipt;
-            receipt["maintenance_request"] =
-                crate::maintenance_signal::request_adopted(&self.root, "retention-release");
-            return Ok(receipt);
-        }
-        if l.roots.get(&role) != Some(&ids) {
-            return Err("consumer release root differs from exact declaration".into());
-        }
-        let _leases = self.original_leases(&l, originals, true)?;
-        self.reference_locked(&mut l, &role, &[])?;
-        let receipt = json!({"schema":"chrono-retention-consumer-release/v1","consumer":consumer,"declaration_sha256":declaration_digest,"receipt_sha256":receipt_digest,"original_count":ids.len(),"effects":"consumer-root-release-only","disposal":"not-attempted","completion":"not-established"});
-        l.summaries.push(receipt.clone());
-        let excess = l.summaries.len().saturating_sub(self.policy.max_summaries);
-        l.summaries.drain(..excess);
-        self.save(&l, &gate)?;
-        drop(_leases);
+                self.stable(&gate)?;
+                Ok(receipt)
+            },
+        )?;
         drop(gate);
-        let mut receipt = receipt;
         receipt["maintenance_request"] =
             crate::maintenance_signal::request_adopted(&self.root, "retention-release");
         Ok(receipt)
