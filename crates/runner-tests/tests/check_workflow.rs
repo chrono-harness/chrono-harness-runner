@@ -109,6 +109,60 @@ fn only_a_requested_first_source_is_an_original(first: String, dep: String, a: V
 }
 
 #[cfg(verus_keep_ghost)]
+fn capture_preserves_cr_and_interior_lf_but_rejects_failed_output() {
+    let captured = policy::captured(Ok::<(), u8>(()), vec![255u8, 10, 13, 10, 10]);
+    assert(captured is Ok);
+    assert(captured->Ok_0@ =~= seq![255u8, 10u8, 13u8]);
+    let failed = policy::captured(Err(37u8), vec![65u8, 10]);
+    assert(failed == Err::<Vec<u8>, u8>(37));
+}
+
+#[cfg(verus_keep_ghost)]
+fn empty_setting_differs_from_a_missing_required_variable() {
+    let present = policy::required_value(Some(0u8), || -> (e: u8) requires false, { 1u8 });
+    let empty = policy::nonempty_value(Some(0u8), |v: &u8| -> (b: bool)
+        ensures b == (*v == 0), { *v == 0 });
+    let absent = policy::required_value(empty, || -> (e: u8) ensures e == 9, { 9u8 });
+    assert(present == Ok::<u8, u8>(0) && absent == Err::<u8, u8>(9));
+    let roots = native::proof_arguments(vec![1u8, 4, 4],
+        |v: &u8| -> (b: bool) ensures b == (*v == 1), { *v == 1 });
+    assert(roots.0 && roots.1@ =~= seq![4u8, 4u8]);
+    let tools = native::test_tools(|name: &'static str| -> (r: Result<u8, u8>)
+        requires name@ == "chrono-test-git"@,
+        ensures r == Err::<u8, u8>(12), { Err(12u8) });
+    assert(tools == Err::<(u8, u8), u8>(12));
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_output_setup_never_starts_a_command_or_terminates_a_record() {
+    let open = native::record_command(1u8, true, 62,
+        |_: u8| -> (r: Result<u8, u8>) ensures r == Err::<u8, u8>(9), { Err(9u8) },
+        |_: u8, _: usize| -> (r: Result<(), u8>) requires false, { Ok(()) });
+    assert(open == Err::<(), u8>(9));
+    let ordinary = native::record_command(7u8, false, 68,
+        |_: u8| -> (r: Result<u8, u8>) requires false, { Ok(2u8) },
+        |command: u8, line: usize| -> (r: Result<(), u8>)
+            requires command == 7 && line == 68, ensures r is Ok, { Ok(()) });
+    assert(ordinary is Ok);
+    let failed = native::collect(true,
+        |_: &'static str, _: bool, _: usize| -> (r: Result<(), u8>)
+            ensures r == Err::<(), u8>(37), { Err(37u8) },
+        || -> (r: Result<(), u8>) requires false, { Ok(()) });
+    assert(failed == Err::<(), u8>(37));
+    let field: &[u8] = &[10u8];
+    let unopened = native::write_fields(Err::<u8, u8>(23), &[field],
+        |_: &u8, _: &[u8]| -> (r: Result<(), u8>) requires false, { Ok(()) });
+    assert(unopened == Err::<(), u8>(23));
+    let fail = |_: &u8, _: &[u8]| -> (r: Result<(), u8>)
+        ensures r == Err::<(), u8>(31), { Err(31u8) };
+    let parts: &[&[u8]] = &[field];
+    let failed_write = native::write_fields(Ok::<u8, u8>(1), parts, fail);
+    assert(!fail.ensures((&1u8, parts@[0]), Ok::<(), u8>(())));
+    assert(failed_write is Err);
+    assert(failed_write == Err::<(), u8>(31));
+}
+
+#[cfg(verus_keep_ghost)]
 fn path_search_uses_first_eligible_entry_and_skips_explicit_names() {
     let rows = [0u8, 7u8, 8u8];
     let visit = |n: &u8| -> (v: Option<u8>)

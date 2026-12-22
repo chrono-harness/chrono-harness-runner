@@ -82,34 +82,33 @@ const ASSETS: [&str; 3] = [
 type Job<T> = Result<T, Failure>;
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 08ec810c3483e14a0cb9628a8a1ccb43afad32f3df6da789888415cd4a651071 Supply the native OS value and missing-variable diagnostic to required_value.
 fn variable(name: &str) -> io::Result<OsString> {
-    env::var_os(name).ok_or_else(|| io::Error::other(format!("missing {name}")))
+    policy::required_value(env::var_os(name), || {
+        io::Error::other(format!("missing {name}"))
+    })
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3437d7b64a506c0dfdce8b89ceec5623c7f20b94d65b0eb15975a56485234676 Bind child handles and output bytes to wait_after_spawn and captured, retaining native OsString encoding.
 fn capture(command: &mut Command) -> Job<OsString> {
-    let output = command
+    let started = command
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
-        .spawn()?
-        .wait_with_output()?;
-    succeeded(output.status)?;
-    let mut line = output.stdout;
-    while line.last() == Some(&b'\n') {
-        line.pop();
-    }
-    Ok(OsString::from_vec(line))
+        .spawn();
+    let output = super::native::wait_after_spawn(started, |child| child.wait_with_output())?;
+    policy::captured(succeeded(output.status), output.stdout).map(OsString::from_vec)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4b65d6d3670d6d3189798479e8ab6d80ba138a0f06fbf03cc5ce9a6d39896f72 Supply the append handle, native key/value encoding and write_all to write_fields.
 fn append(file: &str, key: &str, value: &OsStr) -> Job<()> {
-    let mut out = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(variable(file)?)?;
-    out.write_all(key.as_bytes())?;
-    out.write_all(b"=")?;
-    out.write_all(value.as_encoded_bytes())?;
-    out.write_all(b"\n")?;
-    Ok(())
+    let opened =
+        variable(file).and_then(|path| OpenOptions::new().create(true).append(true).open(path));
+    super::native::write_fields(
+        opened,
+        &[key.as_bytes(), b"=", value.as_encoded_bytes(), b"\n"],
+        |mut file, bytes| file.write_all(bytes),
+    )
+    .map_err(Failure::Io)
 }
 
 #[cfg(not(verus_keep_ghost))]

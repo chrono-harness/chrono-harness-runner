@@ -145,11 +145,104 @@ pub(crate) fn pack_requested<E, F>(requests: usize, pack: F) -> (out: Result<(),
     if requests > 0 { pack() } else { Ok(()) }
 }
 
+/// Only the requested Cargo roots survive the leading protocol switch.
+pub(crate) fn proof_arguments<T, F>(mut args: Vec<T>, switch: F) -> (out: (bool, Vec<T>))
+    where F: FnOnce(&T) -> bool,
+    requires args.len() > 0 ==> switch.requires((&args@[0],)),
+    ensures
+        if args.len() == 0 { !out.0 && out.1.len() == 0 }
+        else { switch.ensures((&args@[0],), out.0)
+            && out.1@ == if out.0 { args@.skip(1) } else { Seq::<T>::empty() } },
+{
+    if args.len() > 0 && switch(&args[0]) {
+        args.remove(0);
+        (true, args)
+    } else { (false, Vec::new()) }
+}
+
+pub(crate) fn test_tools<T, E, F>(lookup: F) -> (out: Result<(T, T), E>)
+    where F: Fn(&'static str) -> Result<T, E>,
+    requires lookup.requires(("chrono-test-git",)),
+        (exists|path: T| #[trigger] lookup.ensures(("chrono-test-git",), Ok::<T, E>(path)))
+            ==> lookup.requires(("chrono-test-git-profile",)),
+    ensures match out {
+        Ok(pair) => lookup.ensures(("chrono-test-git",), Ok::<T, E>(pair.0))
+            && lookup.ensures(("chrono-test-git-profile",), Ok::<T, E>(pair.1)),
+        Err(e) => lookup.ensures(("chrono-test-git",), Err::<T, E>(e))
+            || ((exists|path: T| #[trigger] lookup.ensures(("chrono-test-git",), Ok::<T, E>(path)))
+                && lookup.ensures(("chrono-test-git-profile",), Err::<T, E>(e))),
+    },
+{
+    let git = lookup("chrono-test-git")?;
+    let profile = lookup("chrono-test-git-profile")?;
+    Ok((git, profile))
+}
+
+pub(crate) fn record_command<C, E, A, R>(command: C, record: bool, line: usize,
+    attach: A, run: R) -> (out: Result<(), E>)
+    where A: FnOnce(C) -> Result<C, E>, R: FnOnce(C, usize) -> Result<(), E>,
+    requires record ==> attach.requires((command,)),
+        !record ==> run.requires((command, line)),
+        forall|next: C| record && #[trigger] attach.ensures((command,), Ok::<C, E>(next))
+            ==> run.requires((next, line)),
+    ensures if record {
+        (out is Err && attach.ensures((command,), Err::<C, E>(out->Err_0)))
+            || exists|next: C| #[trigger] attach.ensures((command,), Ok::<C, E>(next))
+                && run.ensures((next, line), out)
+    } else { run.ensures((command, line), out) },
+{
+    let ready = if record { attach(command)? } else { command };
+    run(ready, line)
+}
+
+/// An open error wins before any field is written.
+pub(crate) fn write_fields<W, E, F>(opened: Result<W, E>, fields: &[&[u8]], write: F)
+    -> (out: Result<(), E>)
+    where F: Fn(&W, &[u8]) -> Result<(), E>,
+    requires opened is Ok ==> forall|part: &[u8]| write.requires((&opened->Ok_0, part)),
+    ensures match opened {
+        Err(e) => out == Err::<(), E>(e),
+        Ok(file) => if out is Ok {
+            forall|i: int| 0 <= i < fields.len() ==>
+                #[trigger] write.ensures((&file, fields@[i]), Ok::<(), E>(()))
+        } else { exists|i: int| 0 <= i < fields.len()
+            && #[trigger] write.ensures((&file, fields@[i]), out)
+            && forall|j: int| 0 <= j < i ==>
+                #[trigger] write.ensures((&file, fields@[j]), Ok::<(), E>(())) },
+    },
+{
+    let file = opened?;
+    let send = |part: &&[u8]| -> (r: Result<(), E>)
+        requires (&write).requires((&file, *part)),
+        ensures (&write).ensures((&file, *part), r),
+    { write(&file, *part) };
+    let result = check_group(fields, send, || -> (r: Result<(), E>) ensures r is Ok, { Ok(()) });
+    proof {
+        if result is Ok {
+            assert forall|i: int| 0 <= i < fields.len() implies
+                #[trigger] write.ensures((&file, fields@[i]), Ok::<(), E>(())) by {
+                assert(send.ensures((&fields@[i],), Ok::<(), E>(())));
+            }
+        } else {
+            let i = choose|i: int| 0 <= i < fields.len() && passed_before(fields, send, i)
+                && #[trigger] send.ensures((&fields@[i],), Err::<(), E>(result->Err_0));
+            assert(write.ensures((&file, fields@[i]), result));
+            assert forall|j: int| 0 <= j < i implies
+                #[trigger] write.ensures((&file, fields@[j]), Ok::<(), E>(())) by {
+                assert(send.ensures((&fields@[j],), Ok::<(), E>(())));
+            }
+        }
+    }
+    result
+}
+
 /// Terminate a record only after its original stream was successfully collected.
 pub(crate) fn collect<E, F, G>(original: bool, run: F, terminate: G) -> (out: Result<(), E>)
     where F: FnOnce(&'static str, bool, usize) -> Result<(), E>, G: FnOnce() -> Result<(), E>,
     requires
-        original ==> run.requires(("collect-cargo-proof-original", true, 62usize)) && terminate.requires(()),
+        original ==> run.requires(("collect-cargo-proof-original", true, 62usize)),
+        original && run.ensures(("collect-cargo-proof-original", true, 62usize), Ok::<(), E>(()))
+            ==> terminate.requires(()),
         !original ==> run.requires(("collect-cargo-proof", false, 68usize)),
     ensures
         if original {
@@ -232,23 +325,15 @@ impl Commands {
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
-    let scratch = PathBuf::from(
-        env::var_os("CHRONO_NATIVE_SCRATCH")
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| io::Error::other("missing leased native check directory"))?,
-    );
-    let contract = arguments
-        .first()
-        .is_some_and(|v| v == "--cargo-verus-roots");
-    if contract {
-        arguments.remove(0);
-    } else {
-        arguments.clear();
-    }
+fn run(arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
+    let setting = |key: &str| policy::nonempty_value(env::var_os(key), |v| v.is_empty());
+    let scratch = PathBuf::from(policy::required_value(
+        setting("CHRONO_NATIVE_SCRATCH"),
+        || io::Error::other("missing leased native check directory"),
+    )?);
+    let (contract, arguments) = proof_arguments(arguments, |arg| arg == "--cargo-verus-roots");
     let root = env::current_dir()?;
-    let cargo_target = env::var_os("CARGO_TARGET_DIR")
-        .filter(|v| !v.is_empty())
+    let cargo_target = setting("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| scratch.join("cargo"));
     let mut commands = Commands {
@@ -293,18 +378,19 @@ fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
             success(build.status_at(16)?)
         },
     )?;
-    for (name, variable) in [
-        ("chrono-test-git", "CHRONO_TEST_GIT"),
-        ("chrono-test-git-profile", "CHRONO_TEST_GIT_PROFILE_BIN"),
-    ] {
-        let Some(tool) = super::find(OsStr::new(name)) else {
+    let (git, profile) = test_tools(|name| {
+        policy::required_value(super::find(OsStr::new(name)), || {
             eprintln!("{name} is required by runner tests");
-            return Err(Failure::Child(1));
-        };
-        commands
-            .environment
-            .insert(variable.into(), tool.into_os_string());
-    }
+            Failure::Child(1)
+        })
+    })?;
+    commands
+        .environment
+        .insert("CHRONO_TEST_GIT".into(), git.into_os_string());
+    commands.environment.insert(
+        "CHRONO_TEST_GIT_PROFILE_BIN".into(),
+        profile.into_os_string(),
+    );
     success(
         commands
             .prepare("cargo")?
@@ -359,12 +445,10 @@ fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
                 .arg(root.join(&entry.package).join("Cargo.toml"))
                 .arg(scratch.join("native.jsonl"))
                 .stdout(Stdio::piped());
-            let child = select.spawn_at(32)?.wait_with_output()?;
-            success(child.status)?;
-            let mut stem = child.stdout;
-            while stem.last() == Some(&b'\n') {
-                stem.pop();
-            }
+            let child = wait_after_spawn(select.spawn_at(32), |process| {
+                process.wait_with_output().map_err(Failure::Io)
+            })?;
+            let stem = policy::captured(success(child.status), child.stdout)?;
             let status = bootstrap()?
                 .args(["check-compiler-sources", "native"])
                 .arg(OsString::from_vec(stem))
@@ -373,12 +457,8 @@ fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
             success(status)
         },
         || {
-            let verifier = env::var_os("VERUS")
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "verus".into());
-            let Some(verifier) = super::find(&verifier) else {
-                return Err(Failure::Child(1));
-            };
+            let verifier = setting("VERUS").unwrap_or_else(|| "verus".into());
+            let verifier = policy::required_value(super::find(&verifier), || Failure::Child(1))?;
             let cargo_verus = verifier
                 .parent()
                 .unwrap_or(Path::new("."))
@@ -403,9 +483,9 @@ fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
     check_group(
         &sources.proofs,
         |proof| {
-            let (first, original) = proof
-                .selection(&requests)
-                .ok_or_else(|| io::Error::other("empty registered Cargo proof sources"))?;
+            let (first, original) = policy::required_value(proof.selection(&requests), || {
+                io::Error::other("empty registered Cargo proof sources")
+            })?;
             eprintln!("{} ({first})", proof.package);
             collect(
                 original,
@@ -424,21 +504,29 @@ fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
                             proof.manifest.as_str(),
                         ])
                         .args(&proof.sources);
-                    if record {
-                        let output = OpenOptions::new()
-                            .append(true)
-                            .create(true)
-                            .open(&records)?;
-                        command.stdout(output);
-                    }
-                    success(command.status_at(line)?)
+                    record_command(
+                        command,
+                        record,
+                        line,
+                        |mut cmd| {
+                            cmd.stdout(
+                                OpenOptions::new()
+                                    .append(true)
+                                    .create(true)
+                                    .open(&records)?,
+                            );
+                            Ok(cmd)
+                        },
+                        |mut cmd, location| success(cmd.status_at(location)?),
+                    )
                 },
                 || {
-                    OpenOptions::new()
-                        .append(true)
-                        .open(&records)?
-                        .write_all(b"\n")?;
-                    Ok(())
+                    write_fields(
+                        OpenOptions::new().append(true).open(&records),
+                        &[b"\n"],
+                        |mut file, bytes| file.write_all(bytes),
+                    )
+                    .map_err(Failure::Io)
                 },
             )
         },
