@@ -260,4 +260,136 @@ fn save_failure_precedes_step_failure_and_quota() {
     assert(scan_error is Err && scan_error->Err_0@ == "scan"@);
     assert(over is Err && over->Err_0@ == "output byte capacity exceeded; consumer original preserved"@);
 }
+
+fn slot_validation_precedes_adoption_and_lock() {
+    let never = |_:u8| -> Result<u8,String> requires false, { panic!(); };
+    let invalid = claim_slot(Err("path".to_string()),
+        || -> Result<Option<u8>,String> requires false, { panic!(); },never);
+    let unavailable = claim_slot(Ok(()),
+        || -> (r:Result<Option<u8>,String>) ensures r is Err && r->Err_0@ == "open"@,
+            { Err("open".to_string()) },never);
+    let absent = claim_slot(Ok(()),
+        || -> (r:Result<Option<u8>,String>) ensures r == Ok::<Option<u8>,String>(None),
+            { Ok(None) },never);
+    assert(invalid is Err && invalid->Err_0@ == "path"@);
+    assert(unavailable is Err && unavailable->Err_0@ == "open"@);
+    assert(absent == Ok::<Option<u8>,String>(None));
+    let retry = held(absent, |g:&Option<u8>| -> (r:Result<(),String>)
+        requires g is None, ensures r is Err && r->Err_0@ == "adopted again"@,
+        { Err("adopted again".to_string()) });
+    assert(retry is Err && retry->Err_0@ == "adopted again"@);
+}
+
+fn reference_preserves_the_exact_lease_and_first_error() {
+    let found = || -> (r:Result<Option<u8>,String>)
+        ensures r == Ok::<Option<u8>,String>(Some(7u8)), { Ok(Some(7)) };
+    let busy = claim_slot(Ok(()),found,
+        |_:u8| -> (r:Result<u8,String>) ensures r is Err && r->Err_0@ == "busy"@,
+            { Err("busy".to_string()) });
+    let failed = held(busy, |_:&Option<u8>| -> Result<(),String> requires false, { panic!(); });
+    assert(failed is Err && failed->Err_0@ == "busy"@);
+    let lease = claim_slot(Ok(()),found, |t:u8| -> (r:Result<u8,String>)
+        requires t == 7, ensures r == Ok::<u8,String>(9u8), { Ok(9) });
+    let retained = held(lease, |g:&Option<u8>| -> (r:Result<(),String>)
+        requires *g == Some(9u8), ensures r is Ok, { Ok(()) });
+    assert(retained == Ok::<Option<u8>,String>(Some(9u8)));
+}
+
+fn delivery_must_follow_dependencies_and_slot_extension() {
+    let never = |_:String,_:&str| -> Result<(),String> requires false, { panic!(); };
+    let edges = stage_report(Err("edge".to_string()),"new",Some("r"),
+        |_:&str| -> Result<(),String> requires false, { panic!(); },never);
+    let extend = stage_report(Ok(()),"new",Some("r"),
+        |p:&str| -> (r:Result<(),String>) requires p@ == "new"@,
+            ensures r is Err && r->Err_0@ == "slot"@, { Err("slot".to_string()) },never);
+    let added = |p:&str| -> (r:Result<(),String>) requires p@ == "new"@, ensures r is Ok, { Ok(()) };
+    let local = stage_report(Ok(()),"new",None,added,never);
+    assert("native-delivery:"@ + "r"@ == "native-delivery:r"@) by (compute);
+    let native = stage_report(Ok(()),"new",Some("r"),added,
+        |role:String,p:&str| -> (r:Result<(),String>)
+            requires role@ == "native-delivery:r"@, p@ == "new"@,
+            ensures r is Err && r->Err_0@ == "native"@, { Err("native".to_string()) });
+    assert(edges is Err && edges->Err_0@ == "edge"@);
+    assert(extend is Err && extend->Err_0@ == "slot"@);
+    assert(local is Ok && native is Err && native->Err_0@ == "native"@);
+}
+
+fn report_roles_keep_the_exact_slot_hash_and_request_identity() {
+    let bytes = [1u8,2u8];
+    let current = slot_role(&bytes, |s:&[u8]| -> (name:String)
+        requires s@ == bytes@, ensures name@ == "ab"@, { "ab".to_string() });
+    let native = delivery_role(Some("nested"),Some("wrong"));
+    let fallback = delivery_role(None,Some("flat"));
+    let missing = delivery_role(None,None);
+    let diagnostic = report_root(ReportRoot::Diagnostic,"d");
+    let publication = report_root(ReportRoot::Publication,"p");
+    assert("current-report:"@ + "ab"@ == "current-report:ab"@) by (compute);
+    assert("native-delivery:"@ + "nested"@ == "native-delivery:nested"@) by (compute);
+    assert("native-delivery:"@ + "flat"@ == "native-delivery:flat"@) by (compute);
+    assert("consumer:report-recheck:"@ + "d"@ == "consumer:report-recheck:d"@) by (compute);
+    assert("consumer:publication-recheck:"@ + "p"@ == "consumer:publication-recheck:p"@) by (compute);
+    assert(current@ == "current-report:ab"@);
+    assert(native is Ok && native->Ok_0@ == "native-delivery:nested"@);
+    assert(fallback is Ok && fallback->Ok_0@ == "native-delivery:flat"@);
+    assert(missing is Err && missing->Err_0@ == "native delivery request identity"@);
+    assert(diagnostic@ == "consumer:report-recheck:d"@);
+    assert(publication@ == "consumer:publication-recheck:p"@);
+}
+
+fn failed_report_preservation_blocks_both_releases() {
+    let never = || -> Result<(),String> requires false, { panic!(); };
+    let kept = || -> (r:Result<(),String>) ensures r is Ok, { Ok(()) };
+    let failure = || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "retain"@,
+        { Err("retain".to_string()) };
+    let save = settle_row("a","a","sealing",true,false,failure,never,never);
+    let clear = settle_row("a","a","released",true,false,kept,
+        || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "clear"@,
+            { Err("clear".to_string()) },never);
+    let success = settle_row("a","a","released",true,true,never,kept,kept);
+    assert(save is Err && save->Err_0@ == "retain"@);
+    assert(clear is Err && clear->Err_0@ == "clear"@);
+    assert(success is Ok);
+}
+
+fn unrelated_rows_only_release_the_publication_recheck() {
+    let never = || -> Result<(),String> requires false, { panic!(); };
+    let publish = || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "publish"@,
+        { Err("publish".to_string()) };
+    let other = settle_row("b","a","sealing",true,false,never,never,publish);
+    let open = settle_row("a","a","publishing",true,false,never,never,publish);
+    let absent = settle_row("a","a","released",false,false,never,never,publish);
+    assert(other is Err && other->Err_0@ == "publish"@);
+    assert(open is Err && open->Err_0@ == "publish"@);
+    assert(absent is Err && absent->Err_0@ == "publish"@);
+}
+
+fn delivery_rejects_bad_identity_before_read_and_bad_bytes_before_decode() {
+    let zero = delivery_identity(0, || -> bool requires false, { panic!(); });
+    let invalid = delivery_identity(1, || -> (b:bool) ensures !b, { false });
+    let valid = delivery_identity(1, || -> (b:bool) ensures b, { true });
+    let changed = checked_report("a","b", || -> Result<u8,String> requires false, { panic!(); });
+    let decode = checked_report("a","a", || -> (r:Result<u8,String>)
+        ensures r is Err && r->Err_0@ == "json"@, { Err("json".to_string()) });
+    assert(zero is Err && zero->Err_0@ == "native artifact delivery identity missing"@);
+    assert(invalid is Err && valid is Ok);
+    assert(changed is Err && changed->Err_0@ == "native delivery report digest differs"@);
+    assert(decode is Err && decode->Err_0@ == "json"@);
+}
+
+fn delivery_needs_the_only_member_and_a_persisted_receipt() {
+    let row = 7u8;
+    let two = vec!["x".to_string(),"y".to_string()];
+    let one = vec!["x".to_string()];
+    let missing = delivery_member::<u8>(None,None);
+    let duplicate = delivery_member(None,Some((&row,"x")));
+    let ambiguous = delivery_member(Some(&two),Some((&row,"x")));
+    let wrong = delivery_member(Some(&one),Some((&row,"y")));
+    let exact = delivery_member(Some(&one),Some((&row,"x")));
+    assert(missing is Err && missing->Err_0@ == "native delivery output not enrolled"@);
+    assert(duplicate is Err && duplicate->Err_0@ == "native delivery root differs or already released"@);
+    assert(ambiguous is Err && wrong is Err && exact == Ok::<&u8,String>(&row));
+    let failed = held(Ok(row), |v:&u8| -> (r:Result<(),String>) requires *v == 7,
+        ensures r is Err && r->Err_0@ == "save"@, { Err("save".to_string()) });
+    assert(failed is Err && failed->Err_0@ == "save"@);
+}
 }
