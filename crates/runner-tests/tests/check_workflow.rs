@@ -109,6 +109,80 @@ fn only_a_requested_first_source_is_an_original(first: String, dep: String, a: V
 }
 
 #[cfg(verus_keep_ghost)]
+fn path_search_uses_first_eligible_entry_and_skips_explicit_names() {
+    let rows = [0u8, 7u8, 8u8];
+    let visit = |n: &u8| -> (v: Option<u8>)
+        ensures v == if *n == 0 { None } else { Some(*n) },
+        { if *n == 0 { None } else { Some(*n) } };
+    let selected = policy::first_result(&rows, visit);
+    proof {
+        assert(!visit.ensures((&rows@[1],), None));
+        if selected is Some {
+            let i = choose|i: int| 0 <= i < rows.len() &&
+                #[trigger] visit.ensures((&rows@[i],), selected) &&
+                forall|j: int| 0 <= j < i ==> #[trigger] visit.ensures((&rows@[j],), None);
+            assert(i == 1);
+        }
+    }
+    assert(selected == Some(7u8));
+    let direct = policy::resolve_program(&[255u8, 47, 65],
+        || -> (r: Option<u8>) ensures r == Some(3u8), { Some(3u8) },
+        || -> (r: Option<u8>) requires false, { None });
+    assert(direct == Some(3u8));
+    let directory = policy::executable(Some((false, 0o755)));
+    let inert = policy::executable(Some((true, 0o644)));
+    let other = policy::executable(Some((true, 0o001)));
+    assert((0o644u32 & 0o111u32) == 0u32) by(bit_vector);
+    assert((0o001u32 & 0o111u32) == 1u32) by(bit_vector);
+    assert(!directory && !inert && other);
+}
+
+#[cfg(verus_keep_ghost)]
+fn launch_diagnostics_skip_path_for_missing_or_explicit_programs() {
+    use native::CheckFailure;
+    let skip = || -> (r: Option<u8>) requires false, { None };
+    let render = |_: Option<u8>, _: &'static str| {};
+    let missing = native::launch_failure(1u8, true, false, &[97u8], skip, render);
+    let explicit = native::launch_failure(2u8, false, true, &[47u8, 97], skip, render);
+    let denied = native::launch_failure(3u8, false, true, &[97u8],
+        || -> (r: Option<u8>) ensures r == Some(4u8), { Some(4u8) }, render);
+    let other = native::launch_failure(5u8, false, false, &[97u8], skip, render);
+    assert(missing == CheckFailure::<u8>::Child(127));
+    assert(explicit == CheckFailure::<u8>::Child(126) && denied == explicit);
+    assert(other == CheckFailure::Io(5u8));
+}
+
+#[cfg(verus_keep_ghost)]
+fn first_group_error_prevents_finish_and_empty_requests_skip_packing() {
+    let rows = [0u8, 7u8, 8u8];
+    let skip = || -> (r: Result<(), u8>) requires false, { Ok(()) };
+    let check = |value: &u8| -> (r: Result<(), u8>)
+            requires *value != 8,
+            ensures r == if *value == 0 { Ok(()) } else { Err(*value) },
+            { if *value == 0 { Ok(()) } else { Err(*value) } };
+    let slice: &[u8] = &rows;
+    assert(!check.ensures((&slice@[1],), Ok::<(), u8>(())));
+    assert forall|i: int| 0 <= i < slice.len() && native::passed_before(slice, check, i)
+        implies #[trigger] check.requires((&slice@[i],)) by {
+        assert(i <= 1);
+    }
+    assert(!native::passed_before(slice, check, 3));
+    let failed = native::check_group(slice, check, skip);
+    proof {
+        let i = choose|i: int| 0 <= i < slice.len()
+            && native::passed_before(slice, check, i)
+            && #[trigger] check.ensures((&slice@[i],), Err::<(), u8>(failed->Err_0));
+        assert(i <= 1);
+        assert(check.requires((&slice@[i],)));
+    }
+    assert(failed == Err::<(), u8>(7));
+    let empty = native::pack_requested(0, skip);
+    let requested = native::pack_requested(1,
+        || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(19), { Err(19u8) });
+    assert(empty is Ok && requested == Err::<(), u8>(19));
+}
+
+#[cfg(verus_keep_ghost)]
 fn native_preflight_keeps_the_first_failure() {
     let fixture = || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(14), { Err(14u8) };
     let fmt = || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(15), { Err(15u8) };

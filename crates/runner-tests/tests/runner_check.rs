@@ -68,11 +68,15 @@ impl Host {
     }
 
     fn invoke(&self, arguments: &[&str]) -> Output {
+        self.invoke_on(arguments, &self.bin)
+    }
+
+    fn invoke_on(&self, arguments: &[&str], path: &Path) -> Output {
         Command::new(env!("CARGO_BIN_EXE_chrono-test-runner-check"))
             .current_dir(self.root.path())
             .env_clear()
             .env("HOME", self.root.path())
-            .env("PATH", &self.bin)
+            .env("PATH", path)
             .env("CHECK_TEST_SENTINEL", "caller")
             .env("CHRONO_NATIVE_SCRATCH", &self.scratch)
             .env("CARGO_TARGET_DIR", &self.target)
@@ -346,6 +350,71 @@ fn private_scratch_invocation_is_not_a_public_argument() {
     assert!(out.stdout.is_empty());
     assert!(out.stderr.starts_with(b"usage: ./check.sh"));
     assert!(!host.root.path().join("calls.jsonl").exists());
+}
+
+#[test]
+fn denied_command_names_the_first_existing_path_but_tool_lookup_skips_it() {
+    let host = Host::new();
+    let first = host.root.path().join("first directory");
+    fs::create_dir(&first).unwrap();
+    let path = PathBuf::from(std::env::join_paths([&first, &host.bin]).unwrap());
+    fs::write(first.join("chrono-test-git"), b"not executable").unwrap();
+    fs::write(host.root.path().join("reject"), "cargo test").unwrap();
+    let out = host.invoke_on(&["--in-native-scratch"], &path);
+    assert_eq!(out.status.code(), Some(37));
+    let calls = host.calls();
+    assert_eq!(
+        calls.last().unwrap()["git"],
+        host.bin.join("chrono-test-git").to_str().unwrap()
+    );
+
+    fs::remove_file(host.bin.join("cargo")).unwrap();
+    for dir in [&first, &host.bin] {
+        fs::write(dir.join("cargo"), b"not executable").unwrap();
+    }
+    let out = host.invoke_on(&["--in-native-scratch"], &path);
+    assert_eq!(out.status.code(), Some(126));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        out.stderr,
+        format!(
+            ".chrono-harness/native-check.sh: line 15: {}: Permission denied\n",
+            first.join("cargo").display()
+        )
+        .as_bytes()
+    );
+    assert_eq!(calls, host.calls());
+}
+
+#[test]
+fn second_proof_error_keeps_the_first_record_and_stops_before_pack() {
+    let host = Host::new();
+    let path = host
+        .root
+        .path()
+        .join(".chrono-harness/runner-check/sources.json");
+    let mut sources: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let root = sources["proofs"][0]["sources"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    sources["proofs"][1]["sources"] = serde_json::json!([]);
+    fs::write(path, serde_json::to_vec(&sources).unwrap()).unwrap();
+    let out = host.invoke(&["--in-native-scratch", "--cargo-verus-roots", &root]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(
+        out.stderr
+            .ends_with(b"empty registered Cargo proof sources\n")
+    );
+    assert_eq!(
+        host.calls().last().unwrap()["args"][0],
+        "collect-cargo-proof-original"
+    );
+    assert_eq!(
+        fs::read_to_string(host.scratch.join("cargo-roots.jsonl")).unwrap(),
+        format!("{}\n", serde_json::json!({"root":root}))
+    );
 }
 
 #[test]
