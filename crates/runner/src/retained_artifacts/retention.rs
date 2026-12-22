@@ -70,12 +70,14 @@ pub use manifest::sealed_member_matches;
 #[path = "partition.rs"]
 pub(crate) mod partition;
 #[cfg(not(verus_keep_ghost))]
-use partition::Gate;
-#[cfg(not(verus_keep_ghost))]
-#[path = "read_access.rs"]
-mod read_access;
-#[cfg(not(verus_keep_ghost))]
 pub use partition::ObservationToken;
+#[cfg(not(verus_keep_ghost))]
+use partition::{Gate, read_access};
+#[cfg(all(not(verus_keep_ghost), feature = "retention-test"))]
+#[doc(hidden)]
+pub use read_access::consumer_read_observed;
+#[cfg(not(verus_keep_ghost))]
+pub use read_access::{consumer_read_guard, read_guard};
 
 #[cfg(not(verus_keep_ghost))]
 pub const POLICY_PATH: &str = ".chrono-harness/retention.json";
@@ -4309,12 +4311,6 @@ pub use publication_write::{
 #[cfg(not(verus_keep_ghost))]
 pub(crate) use publication_write::{reference_report_held, report_slot};
 
-/// A registered reader protects an enrolled original. Unknown legacy evidence retains old semantics.
-#[cfg(not(verus_keep_ghost))]
-pub fn read_guard(root: &Path, path: &str) -> Result<Option<Lease>, String> {
-    read_guard_for(root, path, None, &mut |_| {})
-}
-
 /// Only a finished producer tree can supply portable originals. A reader of
 /// the member takes the owning tree's capability before checking its bytes.
 #[cfg(not(verus_keep_ghost))]
@@ -4387,63 +4383,6 @@ impl Inventory {
             |lease| self.remember_input(lease, &output.id),
         )
     }
-}
-
-/// An existing domain owner may finish transferring its already protected,
-/// sealed originals after a missed deadline. This never admits a new consumer
-/// or adds the old original to an invocation's report dependencies.
-#[cfg(not(verus_keep_ghost))]
-pub fn consumer_read_guard(
-    root: &Path,
-    path: &str,
-    consumer: &str,
-) -> Result<Option<Lease>, String> {
-    read_guard_for(root, path, Some(consumer), &mut |_| {})
-}
-
-#[cfg(feature = "retention-test")]
-#[doc(hidden)]
-#[cfg(not(verus_keep_ghost))]
-pub fn consumer_read_observed(
-    root: &Path,
-    path: &str,
-    consumer: &str,
-    mut observe: impl FnMut(&str),
-) -> Result<Option<Lease>, String> {
-    read_guard_for(root, path, Some(consumer), &mut observe)
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary 9f74bbf37e41cd7bfc8228a94fe8d9cbd65b51926d2569862448d87708a74456 Supply native inventory and clock observations to reference_output, read_time and read_route.
-fn read_guard_for(
-    root: &Path,
-    path: &str,
-    consumer: Option<&str>,
-    observe: &mut dyn FnMut(&str),
-) -> Result<Option<Lease>, String> {
-    read_access::if_enrolled(Inventory::adopted(root)?, |inventory| {
-        let gate = inventory.member_gate(&[], &[path.into()])?;
-        let ledger = inventory.load(&gate)?;
-        let found =
-            manifest::seal_policy::reference_output(&ledger.outputs, path.as_bytes(), |o| {
-                (o.path.as_bytes(), o.tree)
-            });
-        read_access::if_enrolled(found, |o| {
-            let observed = read_access::read_time(&o.phase, now)?;
-            read_access::read_route(
-                gate,
-                consumer,
-                o.lifetime.as_ref().map(|w| (w.created_at, w.deadline)),
-                observed,
-                |gate, owner| {
-                    drop(gate);
-                    inventory.partition_consumer_read(owner, o, observe)
-                },
-                |gate, at| inventory.acquire_reader(gate, o, at, "original evidence disposal busy"),
-            )
-            .map(Some)
-        })
-    })
 }
 
 /// The transport supplies exactly this many bytes; the existing reservation owns all writes.

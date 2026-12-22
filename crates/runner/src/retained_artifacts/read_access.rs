@@ -222,4 +222,674 @@ pub(crate) fn reserve_capability<T,D,I>(present:bool, used:usize, maximum:usize,
     Ok(())
 }
 
+/// Compare the complete address. Only the simultaneous recheck also compares
+/// the creation instant (including its absence) and deadline.
+pub struct Address<'a> {
+    pub path: &'a str,
+    pub physical: &'a str,
+    pub lease: &'a str,
+    pub lease_id: &'a str,
+    pub window: Option<(Option<u64>,u64)>,
+}
+
+pub open spec fn same_address(a:Address, b:Address) -> bool {
+    a.path@ == b.path@ && a.physical@ == b.physical@
+        && a.lease@ == b.lease@ && a.lease_id@ == b.lease_id@
+}
+
+pub(crate) fn matches_address(a:&Address, b:&Address, recheck:bool) -> (ok:bool)
+    ensures ok == (same_address(*a,*b) && (!recheck || a.window == b.window)),
+{
+    if a.path != b.path || a.physical != b.physical
+        || a.lease != b.lease || a.lease_id != b.lease_id { return false; }
+    if !recheck { return true; }
+    match (a.window,b.window) {
+        (None,None) => true,
+        (Some((x,t)),Some((y,u))) => t == u && match (x,y) {
+            (None,None) => true,
+            (Some(left),Some(right)) => left == right,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub(crate) fn recovery_output<T>(actual:&str, expected:&str, output:Option<T>)
+    -> (out:Result<T,String>)
+    ensures if actual@ != expected@ {
+        out is Err && out->Err_0@ == "retention policy migration required; original record preserved"@
+    } else { match output {
+        None => out is Err && out->Err_0@ == "existing consumer original unavailable"@,
+        Some(value) => out == Ok::<T,String>(value),
+    } },
+{
+    if actual != expected {
+        return Err("retention policy migration required; original record preserved".to_string());
+    }
+    match output {
+        None => Err("existing consumer original unavailable".to_string()),
+        Some(value) => Ok(value),
+    }
+}
+
+pub(crate) fn recovery_identity(actual:&str, expected:&str) -> (out:Result<(),String>)
+    ensures out.is_ok() == (actual@ == expected@),
+        out is Err ==> out->Err_0@ == "existing consumer original identity changed"@,
+{
+    if actual != expected { return Err("existing consumer original identity changed".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn sealed_output(phase:&str, sealed:bool) -> (out:Result<(),String>)
+    ensures out.is_ok() == (phase@ == "released"@ && sealed),
+        out is Err ==> out->Err_0@ == "existing consumer original is not a sealed released output"@,
+{
+    if phase != "released" || !sealed {
+        return Err("existing consumer original is not a sealed released output".to_string());
+    }
+    Ok(())
+}
+
+/// Each discovery step records one successor toward the original. A terminal
+/// entry for any other ID is incomplete. Stop before looking beyond the bound.
+#[verifier::prophetic]
+pub open spec fn chain<'a,F>(ids:Seq<&'a str>, member:&str, next:F) -> bool
+    where F:Fn(&'a str) -> Option<Option<&'a str>>,
+{
+    ids.len() > 0 && ids[0]@ == member@
+        && forall|i:int| 0 <= i < ids.len()-1 ==>
+            #[trigger] next.ensures((ids[i],),Some(Some(ids[i+1])))
+}
+
+pub(crate) fn recovery_path<'a,F>(member:&'a str, original:&str, maximum:usize, next:F)
+    -> (out:Result<Vec<&'a str>,String>)
+    where F:Fn(&'a str) -> Option<Option<&'a str>>,
+    requires forall|id:&'a str| next.requires((id,)),
+    ensures match out {
+        Ok(ids) => ids.len() <= maximum && chain(ids@,member,next)
+            && ids@.last()@ == original@ && next.ensures((ids@.last(),),Some(None)),
+        Err(e) => exists|ids:Seq<&'a str>| #[trigger] chain(ids,member,next)
+            && if ids.len() == maximum + 1 {
+                e@ == "existing consumer path exceeds related retention graph capacity"@
+            } else {
+                ids.len() <= maximum && e@ == "existing consumer reference path is incomplete"@
+                && (next.ensures((ids.last(),),None)
+                    || (next.ensures((ids.last(),),Some(None)) && ids.last()@ != original@))
+            },
+    },
+{
+    let mut ids = Vec::new();
+    let mut current = member;
+    loop
+        invariant ids.len() <= maximum, chain(ids@.push(current),member,next),
+            forall|id:&'a str| next.requires((id,)),
+        decreases maximum - ids.len(),
+    {
+        if ids.len() == maximum {
+            return Err("existing consumer path exceeds related retention graph capacity".to_string());
+        }
+        ids.push(current);
+        let hop = next(current);
+        assert(next.ensures((ids@.last(),),hop));
+        match hop {
+            Some(Some(child)) => {
+                assert forall|j:int| 0 <= j < ids.len() implies
+                    #[trigger] next.ensures((ids@.push(child)[j],),Some(Some(ids@.push(child)[j+1]))) by {
+                    if j < ids.len()-1 { assert(next.ensures((ids@[j],),Some(Some(ids@[j+1])))); }
+                }
+                current = child;
+            },
+            Some(None) if current == original => return Ok(ids),
+            _ => return Err("existing consumer reference path is incomplete".to_string()),
+        }
+    }
+}
+
+/// The first row must name the consumer. Interior rows must confirm both
+/// directions of the path. Discovery alone cannot authorize the original.
+pub(crate) fn recheck_row(phase:&str, sealed:bool, reciprocal:bool,
+    incoming:Option<bool>, outgoing:Option<bool>, id:&str, original:&str,
+    actual:&Address, expected:&Address)
+    -> (out:Result<(),String>)
+    ensures if phase@ != "released"@ || !sealed {
+        out is Err && out->Err_0@ == "existing consumer original is not a sealed released output"@
+    } else if incoming is None && !reciprocal {
+        out is Err && out->Err_0@ == "existing consumer membership is not reciprocal"@
+    } else if incoming == Some(false) || outgoing == Some(false) {
+        out is Err && out->Err_0@ == "existing consumer reference path changed"@
+    } else if id@ == original@ && !(same_address(*actual,*expected) && actual.window == expected.window) {
+        out is Err && out->Err_0@ == "existing consumer original address or lifetime changed"@
+    } else { out is Ok },
+{
+    sealed_output(phase,sealed)?;
+    if incoming.is_none() && !reciprocal { return Err("existing consumer membership is not reciprocal".to_string()); }
+    if matches!(incoming,Some(false)) || matches!(outgoing,Some(false)) { return Err("existing consumer reference path changed".to_string()); }
+    if id == original && !matches_address(actual,expected,true) {
+        return Err("existing consumer original address or lifetime changed".to_string());
+    }
+    Ok(())
+}
+
+pub open spec fn neighbors<'a>(ids:Seq<&'a str>, i:int) -> (Option<&'a str>,&'a str,Option<&'a str>) {
+    (if i == 0 { None } else { Some(ids[i-1]) }, ids[i],
+        if i+1 < ids.len() { Some(ids[i+1]) } else { None })
+}
+
+/// Re-read every row in path order while all the metadata guards are held.
+/// A failure at i is returned with a successful prefix [0,i).
+pub(crate) fn recheck_path<'a,F>(still_member:bool, ids:&[&'a str], read:F)
+    -> (out:Result<(),String>)
+    where F:Fn(Option<&'a str>,&'a str,Option<&'a str>) -> Result<(),String>,
+    requires forall|i:int| 0 <= i < ids.len() ==> read.requires(#[trigger] neighbors(ids@,i)),
+    ensures if !still_member {
+        out is Err && out->Err_0@ == "existing consumer membership changed"@
+    } else { match out {
+        Ok(()) => forall|i:int| 0 <= i < ids.len() ==> read.ensures(#[trigger] neighbors(ids@,i),Ok(())),
+        Err(e) => exists|i:int| 0 <= i < ids.len() && read.ensures(#[trigger] neighbors(ids@,i),Err(e))
+            && forall|j:int| 0 <= j < i ==> read.ensures(#[trigger] neighbors(ids@,j),Ok(())),
+    } },
+{
+    if !still_member { return Err("existing consumer membership changed".to_string()); }
+    let mut i = 0;
+    while i < ids.len()
+        invariant still_member, i <= ids.len(),
+            forall|j:int| 0 <= j < ids.len() ==> read.requires(#[trigger] neighbors(ids@,j)),
+            forall|j:int| 0 <= j < i ==> read.ensures(#[trigger] neighbors(ids@,j),Ok(())),
+        decreases ids.len()-i,
+    {
+        let previous = if i == 0 { None } else { Some(ids[i-1]) };
+        let child = if i+1 < ids.len() { Some(ids[i+1]) } else { None };
+        assert(read.requires(neighbors(ids@,i as int)));
+        let status = read(previous,ids[i],child);
+        assert(read.ensures(neighbors(ids@,i as int),status));
+        status?;
+        i += 1;
+    }
+    Ok(())
+}
+
+/// A skipped stale incoming edge retires one pending key without visiting it.
+/// Only a reciprocal edge expands the frontier. A direct owner finishes
+/// without exploring or charging unrelated parents.
+pub enum Visit<S,L> {
+    Skip(S),
+    Expand(S,usize),
+    Member(L),
+}
+
+#[verifier::prophetic]
+pub open spec fn advanced<S,L,F>(prior:S, count:nat, width:nat,
+    state:S, seen:nat, pending:nat, limit:usize, visit:F) -> bool
+    where F:Fn(S) -> Result<Visit<S,L>,String>,
+{
+    width > 0 && ((count == seen && pending+1 == width
+        && visit.ensures((prior,),Ok(Visit::Skip(state))))
+        || (count+1 == seen && seen+pending <= limit
+            && visit.ensures((prior,),Ok(Visit::Expand(state,pending as usize)))))
+}
+
+#[verifier::prophetic]
+pub open spec fn searched<S,L,F>(initial:S, state:S, seen:nat, pending:nat,
+    limit:usize, visit:F, steps:nat) -> bool
+    where F:Fn(S) -> Result<Visit<S,L>,String>,
+    decreases steps,
+{
+    if steps == 0 { initial == state && seen == 0 && pending == 1 }
+    else {
+        exists|prior:S, count:nat, width:nat|
+            #[trigger] advanced::<S,L,F>(prior,count,width,state,seen,pending,limit,visit)
+            && searched::<S,L,F>(initial,prior,count,width,limit,visit,(steps-1) as nat)
+    }
+}
+
+/// Count the newly accepted row, previously accepted rows and distinct parents.
+/// Subtraction keeps this check total even for a malformed width.
+pub(crate) fn graph_room(seen:usize, width:usize, limit:usize) -> (room:bool)
+    ensures room == (seen + 1 + width <= limit),
+{
+    seen < limit && width < limit - seen
+}
+
+/// The adapter removes one key and reports the pending map's cardinality
+/// after expansion. A stale candidate cannot use up an accepted vertex.
+pub(crate) fn search<S,L,F>(initial:S, limit:usize, visit:F) -> (out:Result<L,String>)
+    where F:Fn(S) -> Result<Visit<S,L>,String>,
+    requires forall|s:S| visit.requires((s,)),
+    ensures exists|s:S,n:nat,w:nat,k:nat|
+        #[trigger] searched::<S,L,F>(initial,s,n,w,limit,visit,k) && n <= limit
+        && if w == 0 {
+            out is Err && out->Err_0@ == "original is not protected by the existing retention consumer"@
+        } else { match out {
+            Ok(lease) => visit.ensures((s,),Ok(Visit::Member(lease))),
+            Err(e) => visit.ensures((s,),Err(e)) || (
+                e@ == "existing consumer read exceeds related retention graph capacity"@
+                && exists|after:S,width:usize|
+                    #[trigger] visit.ensures((s,),Ok(Visit::Expand(after,width))) && n+1+width > limit),
+        } },
+{
+    let mut state = initial;
+    let mut seen = 0usize;
+    let mut pending = 1usize;
+    let ghost mut steps:nat = 0;
+    while pending > 0
+        invariant seen <= limit, forall|s:S| visit.requires((s,)),
+            searched::<S,L,F>(initial,state,seen as nat,pending as nat,limit,visit,steps),
+        decreases limit - seen, pending,
+    {
+        let result = visit(state);
+        assert(visit.ensures((state,),result));
+        match result? {
+            Visit::Member(lease) => return Ok(lease),
+            Visit::Skip(after) => {
+                assert(visit.ensures((state,),Ok(Visit::Skip(after))));
+                assert(advanced::<S,L,F>(state,seen as nat,pending as nat,after,
+                    seen as nat,(pending-1) as nat,limit,visit));
+                assert(searched::<S,L,F>(initial,after,seen as nat,(pending-1) as nat,
+                    limit,visit,steps+1)) by { reveal_with_fuel(searched,2); }
+                state = after;
+                pending -= 1;
+            },
+            Visit::Expand(after,width) => {
+                assert(visit.ensures((state,),Ok(Visit::Expand(after,width))));
+                if !graph_room(seen,width,limit) {
+                    return Err("existing consumer read exceeds related retention graph capacity".to_string());
+                }
+                assert(advanced::<S,L,F>(state,seen as nat,pending as nat,after,
+                    (seen+1) as nat,width as nat,limit,visit));
+                assert(searched::<S,L,F>(initial,after,(seen+1) as nat,width as nat,
+                    limit,visit,steps+1)) by { reveal_with_fuel(searched,2); }
+                state = after;
+                seen += 1;
+                pending = width;
+            },
+        }
+        proof { steps = steps+1; }
+    }
+    Err("original is not protected by the existing retention consumer".to_string())
+}
+
+pub(crate) fn preferred<T>(direct:Option<T>, first:Option<T>) -> (out:Option<T>)
+    ensures out == if direct is Some { direct } else { first },
+{
+    match direct { Some(id) => Some(id), None => first }
+}
+
+/// Interrupted removals can leave stale incoming edges. Do not validate,
+/// traverse or publish those rows. A root with no children is the seed.
+pub(crate) fn discover<S,L,F>(state:S, has_children:bool, matched:bool,
+    phase:&str, sealed:bool, follow:F) -> (out:Result<Visit<S,L>,String>)
+    where F:FnOnce(S) -> Result<Visit<S,L>,String>,
+    requires (!has_children || matched) && phase@ == "released"@ && sealed
+        ==> follow.requires((state,)),
+    ensures if has_children && !matched { out == Ok::<Visit<S,L>,String>(Visit::Skip(state)) }
+        else if phase@ != "released"@ || !sealed {
+            out is Err && out->Err_0@ == "existing consumer original is not a sealed released output"@
+        } else { follow.ensures((state,),out) },
+{
+    if has_children && !matched { return Ok(Visit::Skip(state)); }
+    sealed_output(phase,sealed)?;
+    follow(state)
+}
+
+pub(crate) fn original_lease<L,F>(current:Option<L>, id:&str, original:&str,
+    actual:&Address, expected:&Address, acquire:F) -> (out:Result<Option<L>,String>)
+    where F:FnOnce() -> Result<L,String>,
+    requires id@ == original@ && same_address(*actual,*expected) ==> acquire.requires(()),
+    ensures if id@ != original@ { out == Ok::<Option<L>,String>(current) }
+        else if !same_address(*actual,*expected) {
+            out is Err && out->Err_0@ == "existing consumer original address changed"@
+        } else { match out {
+            Err(e) => acquire.ensures((),Err(e)),
+            Ok(l) => l is Some && acquire.ensures((),Ok(l->Some_0)),
+        } },
+{
+    if id != original { return Ok(current); }
+    if !matches_address(actual,expected,false) {
+        return Err("existing consumer original address changed".to_string());
+    }
+    Ok(Some(acquire()?))
+}
+
+pub(crate) fn owner_or_parents<S,L,A,V>(state:S, member:bool, reciprocal:bool,
+    expand:A, validate:V) -> (out:Result<Visit<S,L>,String>)
+    where A:FnOnce(S) -> (S,usize), V:FnOnce(S) -> Result<L,String>,
+    requires !member ==> expand.requires((state,)),
+        member && reciprocal ==> validate.requires((state,)),
+    ensures if !member {
+        exists|s:S,w:usize| #[trigger] expand.ensures((state,),(s,w))
+            && out == Ok::<Visit<S,L>,String>(Visit::Expand(s,w))
+    } else if !reciprocal {
+        out is Err && out->Err_0@ == "existing consumer membership is not reciprocal"@
+    } else { match out {
+        Err(e) => validate.ensures((state,),Err(e)),
+        Ok(step) => step is Member && validate.ensures((state,),Ok(step->Member_0)),
+    } },
+{
+    if !member {
+        let added = expand(state);
+        assert(expand.ensures((state,),added));
+        return Ok(Visit::Expand(added.0,added.1));
+    }
+    if !reciprocal {
+        return Err("existing consumer membership is not reciprocal".to_string());
+    }
+    Ok(Visit::Member(validate(state)?))
+}
+
+/// Preserve path, owner and lease errors in that order. Only the original
+/// descriptor can be returned, after both exclusions have been rechecked.
+pub(crate) fn finish_recovery<L,O,C>(path:Result<(),String>, owner:O,
+    lease:Option<L>, check:C) -> (out:Result<L,String>)
+    where O:FnOnce() -> Result<(),String>, C:FnOnce(&L) -> Result<(),String>,
+    requires path is Ok ==> owner.requires(()),
+        path is Ok && lease is Some ==> check.requires((&lease->Some_0,)),
+    ensures match path {
+        Err(e) => out == Err::<L,String>(e),
+        Ok(()) => (out is Err && owner.ensures((),Err(out->Err_0)))
+            || (owner.ensures((),Ok(())) && match lease {
+                None => out is Err && out->Err_0@ == "existing consumer read lacks original capability"@,
+                Some(l) => match out {
+                    Err(e) => check.ensures((&l,),Err(e)),
+                    Ok(v) => v == l && check.ensures((&l,),Ok(())),
+                },
+            }),
+    },
+{
+    path?;
+    let held = owner();
+    assert(owner.ensures((),held));
+    held?;
+    let Some(l) = lease else {
+        return Err("existing consumer read lacks original capability".to_string());
+    };
+    confirmed(Ok(l),check)
+}
+
+}
+
+// The role, records and metadata locks belong to partition. Keep their native
+// adapters here alongside the decisions checked by both read-access roots.
+#[cfg(not(verus_keep_ghost))]
+use super::super::{
+    Inventory, Lease, Output, Path, identity, manifest, no_symlink_parents, now, sha256,
+};
+#[cfg(not(verus_keep_ghost))]
+use super::{DirectoryLease, declarations};
+#[cfg(not(verus_keep_ghost))]
+use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(not(verus_keep_ghost))]
+struct ReadFrontier<'a> {
+    pending: BTreeMap<String, BTreeSet<String>>,
+    successors: BTreeMap<String, Option<String>>,
+    capability: Option<Lease>,
+    observe: &'a mut dyn FnMut(&str),
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Output {
+    // verus-boundary c1aeae4d6e0e0e95bac39f30bb6384503a70046660e7e8b55f89aab745e6a9f2 Borrow path, identity, lease fields and lifetime from the native inventory record for matches_address.
+    fn recovery_address(&self) -> Address<'_> {
+        Address {
+            path: &self.path,
+            physical: &self.identity,
+            lease: &self.lease,
+            lease_id: &self.lease_id,
+            window: self.lifetime.as_ref().map(|w| (w.created_at, w.deadline)),
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Inventory {
+    /// The role lease excludes owner changes. Discovery holds only one metadata
+    /// descriptor at a time and never adds a consumer or renews a deadline.
+    // verus-boundary 229da9c904845f1893b7d565a41ca14f393f0c33f20eb05a42f00f049c99518e Supply BTree projections, role and object locks, identity IO and the observer to search, discover, original_lease, owner_or_parents and finish_recovery.
+    fn partition_consumer_read(
+        &self,
+        consumer: &str,
+        original: &Output,
+        observe: &mut dyn FnMut(&str),
+    ) -> Result<Lease, String> {
+        use declarations::{has_id, require_object};
+
+        let directory = self.role_directory(consumer)?;
+        require_object(self.read_role(consumer)?, || {
+            "existing retention consumer unavailable".into()
+        })?;
+        let owner = require_object(
+            DirectoryLease::acquire_local(&directory, false, None)?,
+            || "retention consumer metadata is busy".into(),
+        )?;
+        let role = require_object(self.read_role(consumer)?, || {
+            "existing retention consumer disappeared".into()
+        })?;
+        let initial = ReadFrontier {
+            pending: BTreeMap::from([(original.id.clone(), BTreeSet::new())]),
+            successors: BTreeMap::new(),
+            capability: None,
+            observe,
+        };
+        search(initial, self.policy.max_related_outputs, |mut frontier| {
+            // Exactly one key leaves pending. Only unseen parents can enter it.
+            let id = preferred(
+                frontier.pending.keys().find(|id| has_id(&role.ids, id)),
+                frontier.pending.keys().next(),
+            )
+            .unwrap()
+            .clone();
+            let children = frontier.pending.remove(&id).unwrap();
+            let directory = self.object_directory(&id)?;
+            let guard = require_object(
+                DirectoryLease::acquire_local(&directory, false, None)?,
+                || format!("retention output metadata is busy: {id}"),
+            )?;
+            let record = self.read_object(&id, &directory)?;
+            let output = recovery_output(
+                &record.policy_sha256,
+                &sha256(&self.policy_bytes),
+                record.output.as_ref(),
+            )?;
+            let successor = children
+                .iter()
+                .find(|child| has_id(&output.references, child))
+                .cloned();
+            discover(
+                frontier,
+                !children.is_empty(),
+                successor.is_some(),
+                &output.phase,
+                output.manifest.sealed,
+                |mut frontier| {
+                    frontier.capability = original_lease(
+                        frontier.capability,
+                        &id,
+                        &original.id,
+                        &output.recovery_address(),
+                        &original.recovery_address(),
+                        || {
+                            crate::relative_path(&output.lease)?;
+                            let lease = Lease::acquire(
+                                &no_symlink_parents(&self.directory, &output.lease)?,
+                                Some(&output.lease_id),
+                                false,
+                                false,
+                                None,
+                            )?;
+                            confirmed(
+                                require_object(lease, || "original evidence disposal busy".into()),
+                                |_| {
+                                    recovery_identity(
+                                        &identity(&no_symlink_parents(&self.root, &output.path)?)?,
+                                        &output.identity,
+                                    )
+                                },
+                            )
+                        },
+                    )?;
+                    self.stable(&guard)?;
+                    frontier.successors.insert(id.clone(), successor);
+                    drop(guard);
+                    (frontier.observe)(&id);
+                    owner_or_parents(
+                        frontier,
+                        has_id(&role.ids, &id),
+                        record.roles.contains(consumer),
+                        |mut state| {
+                            let visited = &state.successors;
+                            record
+                                .incoming
+                                .iter()
+                                .filter(|parent| !visited.contains_key(*parent))
+                                .for_each(|parent| {
+                                    state
+                                        .pending
+                                        .entry(parent.clone())
+                                        .or_default()
+                                        .insert(id.clone());
+                                });
+                            let width = state.pending.len();
+                            (state, width)
+                        },
+                        |found| {
+                            finish_recovery(
+                                self.verify_consumer_read_path(
+                                    consumer,
+                                    original,
+                                    &id,
+                                    &found.successors,
+                                ),
+                                || self.stable(&owner),
+                                found.capability,
+                                |lease| self.stable(lease),
+                            )
+                        },
+                    )
+                },
+            )
+        })
+    }
+
+    /// Only simultaneous exclusion can turn the discovery observations into
+    /// a path. Take distinct locks in key order without waiting, then read in
+    /// path order. The owner and original-byte leases are still held.
+    // verus-boundary e0dbdb93f07212b6ec37ec0afff9e25a593b9cb97152e902210d22417c460bda Supply successor lookups, sorted distinct native locks, row snapshots and physical identity to recovery_path, check_rows, recheck_path and recheck_row.
+    fn verify_consumer_read_path(
+        &self,
+        consumer: &str,
+        original: &Output,
+        member: &str,
+        successors: &BTreeMap<String, Option<String>>,
+    ) -> Result<(), String> {
+        use declarations::{check_rows, has_id, require_object};
+        let path = recovery_path(
+            member,
+            &original.id,
+            self.policy.max_related_outputs,
+            |id| successors.get(id).map(Option::as_deref),
+        )?;
+        let locks: Vec<_> = path
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let guards = check_rows(&locks, Vec::new(), |mut guards, id| {
+            let lease = DirectoryLease::acquire_local(&self.object_directory(id)?, false, None)?;
+            guards.push(require_object(lease, || {
+                format!("retention output metadata is busy: {id}")
+            })?);
+            Ok(guards)
+        })?;
+        let role = require_object(self.read_role(consumer)?, || {
+            "existing retention consumer disappeared".into()
+        })?;
+        let policy = sha256(&self.policy_bytes);
+        recheck_path(has_id(&role.ids, member), &path, |previous, id, child| {
+            let record = self.read_object(id, &self.object_directory(id)?)?;
+            let output = recovery_output(&record.policy_sha256, &policy, record.output.as_ref())?;
+            recheck_row(
+                &output.phase,
+                output.manifest.sealed,
+                record.roles.contains(consumer),
+                previous.map(|parent| record.incoming.contains(parent)),
+                child.map(|next| has_id(&output.references, next)),
+                id,
+                &original.id,
+                &output.recovery_address(),
+                &original.recovery_address(),
+            )
+        })?;
+        recovery_identity(
+            &identity(&no_symlink_parents(&self.root, &original.path)?)?,
+            &original.identity,
+        )?;
+        check_rows(&guards, (), |(), guard| self.stable(guard))
+    }
+}
+
+/// A registered reader protects an enrolled original. Unknown legacy evidence retains old semantics.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 81388222952df69b8491308a689c376e2019f284eed9b630ac54b9e64f191a63 Forward a native path without an owner to read_guard_for for ordinary admission.
+pub fn read_guard(root: &Path, path: &str) -> Result<Option<Lease>, String> {
+    read_guard_for(root, path, None, &mut |_| {})
+}
+
+/// An existing domain owner may finish transferring its already protected,
+/// sealed originals after a missed deadline. This never admits a new consumer
+/// or adds the old original to an invocation's report dependencies.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary ac7d0c688c1aaa8406310a2eb77a478fa1115701c894043195254ca6f0761049 Pass the existing owner and native path to read_guard_for without an observer.
+pub fn consumer_read_guard(
+    root: &Path,
+    path: &str,
+    consumer: &str,
+) -> Result<Option<Lease>, String> {
+    read_guard_for(root, path, Some(consumer), &mut |_| {})
+}
+
+#[cfg(feature = "retention-test")]
+#[doc(hidden)]
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 5aef953777847bbe450f722f4d4f3910488cb9b2556d1e9644f3ad423047babd Attach the native test observer at the same consumer entry used by read_guard_for.
+pub fn consumer_read_observed(
+    root: &Path,
+    path: &str,
+    consumer: &str,
+    mut observe: impl FnMut(&str),
+) -> Result<Option<Lease>, String> {
+    read_guard_for(root, path, Some(consumer), &mut observe)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 70fa511efe3b1645e72e70e52ec17ba2f2a3952b00dcae3281ba605d0d6b7aa0 Supply inventory, gate, clock and lease IO to reference_output, if_enrolled, read_time and read_route.
+fn read_guard_for(
+    root: &Path,
+    path: &str,
+    consumer: Option<&str>,
+    observe: &mut dyn FnMut(&str),
+) -> Result<Option<Lease>, String> {
+    if_enrolled(Inventory::adopted(root)?, |inventory| {
+        let gate = inventory.member_gate(&[], &[path.into()])?;
+        let ledger = inventory.load(&gate)?;
+        let found =
+            manifest::seal_policy::reference_output(&ledger.outputs, path.as_bytes(), |o| {
+                (o.path.as_bytes(), o.tree)
+            });
+        if_enrolled(found, |o| {
+            let observed = read_time(&o.phase, now)?;
+            read_route(
+                gate,
+                consumer,
+                o.lifetime.as_ref().map(|w| (w.created_at, w.deadline)),
+                observed,
+                |gate, owner| {
+                    drop(gate);
+                    inventory.partition_consumer_read(owner, o, observe)
+                },
+                |gate, at| inventory.acquire_reader(gate, o, at, "original evidence disposal busy"),
+            )
+            .map(Some)
+        })
+    })
 }

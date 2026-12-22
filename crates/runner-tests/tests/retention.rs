@@ -753,6 +753,58 @@ fn consumer_recovery_rejects_an_original_replaced_with_identical_bytes() {
 }
 
 #[test]
+fn consumer_recovery_rechecks_membership_before_the_original_lifetime() {
+    if !isolated_capability_test(
+        "consumer_recovery_rechecks_membership_before_the_original_lifetime",
+    ) {
+        return;
+    }
+    let h = deadline_host();
+    let path = ".chrono-harness/state/fixtures/expired";
+    fs::write(h.path().join(path), b"original").unwrap();
+    let inv = inventory(h.path());
+    let output = inv.begin("fixture", path, json!({})).unwrap();
+    let id = output.id().to_owned();
+    output.complete_sealed(json!({"exit_code":0})).unwrap();
+    inv.reference("owner", std::slice::from_ref(&id)).unwrap();
+    let file = retention_state::object_path(h.path(), &id);
+    let mut before: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    before["output"]["lifetime"] = json!({"created_at":1,"deadline":2});
+    before["output"]["expires"] = json!(2);
+    for (lost_role, expected) in [
+        (
+            false,
+            "existing consumer original address or lifetime changed",
+        ),
+        (true, "existing consumer membership is not reciprocal"),
+    ] {
+        fs::write(&file, serde_json::to_vec(&before).unwrap()).unwrap();
+        let mut changed = before.clone();
+        changed["output"]["lifetime"]["deadline"] = json!(3);
+        changed["output"]["expires"] = json!(3);
+        if lost_role {
+            changed["roles"] = json!([]);
+        }
+        let bytes = serde_json::to_vec(&changed).unwrap();
+        let mut observed = 0;
+        let read = retained_artifacts::retention::consumer_read_observed(
+            h.path(),
+            path,
+            "owner",
+            |current| {
+                assert_eq!(current, id);
+                observed += 1;
+                fs::write(&file, &bytes).unwrap();
+            },
+        );
+        assert_eq!(observed, 1);
+        assert_eq!(read.err().as_deref(), Some(expected));
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert_eq!(fs::read(h.path().join(path)).unwrap(), b"original");
+    }
+}
+
+#[test]
 fn consumer_recovery_requires_one_simultaneously_valid_reference_path() {
     if !isolated_capability_test(
         "consumer_recovery_requires_one_simultaneously_valid_reference_path",
