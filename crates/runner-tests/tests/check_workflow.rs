@@ -19,6 +19,12 @@ mod native;
 #[cfg(verus_keep_ghost)]
 #[path = "../../../.chrono-harness/runner-check/src/roots.rs"]
 mod roots;
+#[cfg(verus_keep_ghost)]
+#[path = "../../../.chrono-harness/runner-check/src/github.rs"]
+mod runner_check_github;
+#[cfg(verus_keep_ghost)]
+#[path = "../../../.chrono-harness/runner-check/src/main.rs"]
+mod runner_check_main;
 
 #[cfg(not(verus_keep_ghost))]
 #[path = "support/cargo_archive_case.rs"]
@@ -109,6 +115,52 @@ fn original_collection_stops_at_the_first_failure() {
     assert(write_failed == Err::<(), u8>(19));
     let ordinary = native::collect(false, success, append);
     assert(ordinary is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn child_exits_override_signals_and_preserve_failures() {
+    use runner_check_main::child_code;
+    let normal = child_code(Some(0), Some(9));
+    let failed = child_code(Some(37), None);
+    let killed = child_code(None, Some(9));
+    let unknown = child_code(None, None);
+    assert(normal == 0 && failed == 37 && killed == 137 && unknown == 128);
+}
+
+#[cfg(verus_keep_ghost)]
+fn only_the_requested_replay_supplies_the_final_receipt_flag() {
+    use runner_check_github::final_report;
+    let failed = || -> (r: Result<(bool, bool), u8>)
+        ensures r == Err::<(bool, bool), u8>(37), { Err(37u8) };
+    let first = final_report(Err(19u8), failed);
+    assert(first == Err::<(bool, bool), u8>(19));
+    let skipped = final_report(Ok((false, true)), failed);
+    assert(skipped == Ok::<(bool, bool), u8>((false, true)));
+    let second = final_report(Ok((true, true)), failed);
+    assert(second == Err::<(bool, bool), u8>(37));
+    let replaced = final_report(Ok((true, true)),
+        || -> (r: Result<(bool, bool), u8>)
+            ensures r == Ok::<(bool, bool), u8>((true, false)), { Ok((true, false)) });
+    assert(replaced == Ok::<(bool, bool), u8>((true, false)));
+}
+
+#[cfg(verus_keep_ghost)]
+fn receipt_publication_respects_first_errors_and_diff_status() {
+    use runner_check_github::retain_receipts;
+    let unavailable = || -> (r: Result<bool, u8>) ensures r == Err::<bool, u8>(23), { Err(23u8) };
+    let denied = || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(31), { Err(31u8) };
+    let stopped = retain_receipts(Err(37u8), unavailable, denied);
+    assert(stopped == Err::<(), u8>(37));
+    let immediate = retain_receipts(Ok((false, true)), unavailable, denied);
+    assert(immediate == Err::<(), u8>(31));
+    let launch = retain_receipts(Ok((false, false)), unavailable, denied);
+    assert(launch == Err::<(), u8>(23));
+    let quiet = retain_receipts(Ok((false, false)),
+        || -> (r: Result<bool, u8>) ensures r == Ok::<bool, u8>(true), { Ok(true) }, denied);
+    assert(quiet is Ok);
+    let changed = retain_receipts(Ok((false, false)),
+        || -> (r: Result<bool, u8>) ensures r == Ok::<bool, u8>(false), { Ok(false) }, denied);
+    assert(changed == Err::<(), u8>(31));
 }
 
 #[cfg(verus_keep_ghost)]

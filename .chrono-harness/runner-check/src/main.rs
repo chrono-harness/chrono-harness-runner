@@ -1,8 +1,14 @@
 //! Development, scoped CI, native proofs and scheduled maintenance for this checkout.
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
 mod github;
+#[cfg(not(verus_keep_ghost))]
 mod legacy;
+#[cfg(not(verus_keep_ghost))]
 mod native;
+#[cfg(not(verus_keep_ghost))]
 mod policy;
+#[cfg(not(verus_keep_ghost))]
 mod roots;
 
 use std::env;
@@ -14,24 +20,62 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
+#[cfg(not(verus_keep_ghost))]
 use tempfile::Builder;
 
+#[cfg(not(verus_keep_ghost))]
 const USAGE: &str = "usage: ./check.sh [--native | --cargo-verus-roots ROOT ... | --scoped RUNNER BASE CANDIDATE | --maintain [--keep-seconds N]]";
+#[cfg(not(verus_keep_ghost))]
 const LINK: &str = "target/native-check-bootstrap";
 
-fn code(status: ExitStatus) -> ExitCode {
-    ExitCode::from(
-        status
-            .code()
-            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8,
-    )
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+/// Unix child exits take precedence over signals. The caller reports the low byte.
+pub(crate) fn child_code(exit: Option<i32>, signal: Option<i32>) -> (out: u8)
+    ensures out == match exit {
+        Some(n) => n as u8,
+        None => match signal {
+            Some(n) => (128 + n as int) as u8,
+            None => 128u8,
+        },
+    },
+{
+    match exit {
+        Some(n) => n as u8,
+        None => (128i64 + signal.unwrap_or(0) as i64) as u8,
+    }
+}
 }
 
+#[cfg(not(verus_keep_ghost))]
+enum Failure {
+    Child(u8),
+    Io(io::Error),
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl From<io::Error> for Failure {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn succeeded(status: ExitStatus) -> Result<(), Failure> {
+    policy::command_result(child_code(status.code(), status.signal())).map_err(Failure::Child)
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn fail(message: &str, status: u8) -> ExitCode {
     eprintln!("{message}");
     ExitCode::from(status)
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn find(name: &OsStr) -> Option<PathBuf> {
     let path = Path::new(name);
     let executable = |file: &Path| {
@@ -45,6 +89,7 @@ fn find(name: &OsStr) -> Option<PathBuf> {
         .find(|p| executable(p))
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn start(command: &mut Command) -> ExitCode {
     let error = command.exec();
     let missing = error.kind() == io::ErrorKind::NotFound;
@@ -54,6 +99,7 @@ fn start(command: &mut Command) -> ExitCode {
     )
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn native_dispatch(executable: &Path, arguments: &[OsString]) -> io::Result<ExitCode> {
     let Some(installed) = find(OsStr::new("chrono-host-bootstrap")) else {
         return Ok(ExitCode::FAILURE);
@@ -90,6 +136,7 @@ fn native_dispatch(executable: &Path, arguments: &[OsString]) -> io::Result<Exit
     Ok(start(&mut command))
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn scoped(arguments: &[OsString]) -> io::Result<ExitCode> {
     let verifier = match env::var_os("VERUS").filter(|v| !v.is_empty()) {
         Some(v) => v,
@@ -121,7 +168,7 @@ fn scoped(arguments: &[OsString]) -> io::Result<ExitCode> {
                 .arg(bin.path().join(tool))
                 .status()?;
             if !status.success() {
-                return Ok(code(status));
+                return Ok(ExitCode::from(child_code(status.code(), status.signal())));
             }
         } else {
             symlink(path, bin.path().join(tool))?;
@@ -153,9 +200,10 @@ fn scoped(arguments: &[OsString]) -> io::Result<ExitCode> {
         .arg("--candidate")
         .arg(&arguments[2])
         .status()?;
-    Ok(code(status))
+    Ok(ExitCode::from(child_code(status.code(), status.signal())))
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn run() -> io::Result<ExitCode> {
     let mut argv = env::args_os().skip(1);
     match argv.next().as_deref() {
@@ -262,7 +310,7 @@ fn run() -> io::Result<ExitCode> {
             .arg(keep)
             .status()?;
             if !status.success() {
-                return Ok(code(status));
+                return Ok(ExitCode::from(child_code(status.code(), status.signal())));
             }
             if fs::symlink_metadata(LINK).is_ok() {
                 return Ok(start(
@@ -277,6 +325,7 @@ fn run() -> io::Result<ExitCode> {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn main() -> ExitCode {
     match run() {
         Ok(status) => status,
