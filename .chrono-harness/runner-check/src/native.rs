@@ -1,7 +1,7 @@
 //! Compile-bound native source checks and ordered Cargo proof collection for the runner.
 #![allow(unexpected_cfgs)]
 #[cfg(not(verus_keep_ghost))]
-use crate::{policy, roots};
+use crate::{Failure, policy, roots, succeeded as success};
 
 use std::collections::BTreeMap;
 use std::env;
@@ -11,7 +11,6 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::symlink;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 #[cfg(not(verus_keep_ghost))]
@@ -48,19 +47,6 @@ pub(crate) fn collect<E, F, G>(original: bool, run: F, terminate: G) -> (out: Re
 const VERSION: &str = "0.2026.12.06.d8ac11a";
 #[cfg(not(verus_keep_ghost))]
 const COMMIT: &str = "d8ac11accc6e2977d3f2b528d81cca437b47f18f";
-
-#[cfg(not(verus_keep_ghost))]
-enum Failure {
-    Child(u8),
-    Io(io::Error),
-}
-
-#[cfg(not(verus_keep_ghost))]
-impl From<io::Error> for Failure {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
 
 // These diagnostics, including their original source locations, form part of
 // the public check's failure output on incomplete developer installations.
@@ -102,14 +88,6 @@ impl Launch for Command {
             Failure::Child(status)
         })
     }
-}
-
-#[cfg(not(verus_keep_ghost))]
-fn success(status: ExitStatus) -> Result<(), Failure> {
-    let code = status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-    policy::command_result(code as u8).map_err(Failure::Child)
 }
 
 #[cfg(not(verus_keep_ghost))]

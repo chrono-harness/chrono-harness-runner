@@ -32,7 +32,13 @@ fn main() -> ExitCode {
         "tmp":env::var("TMPDIR").ok(),"git":env::var("CHRONO_TEST_GIT").ok(),
         "profile":env::var("CHRONO_TEST_GIT_PROFILE_BIN").ok(),"sentinel":env::var("CHECK_TEST_SENTINEL").ok()});
     writeln!(output, "{row}").unwrap();
-    if fs::read_to_string("reject").is_ok_and(|s| s == format!("{name} {first}")) {
+    if fs::read_to_string("reject").is_ok_and(|s| {
+        s == format!("{name} {first}")
+            || (s == "check.sh candidate"
+                && name == "check.sh"
+                && first == "--scoped"
+                && args[1].ends_with("/debug/chrono-harness"))
+    }) {
         eprint!("original command failure\n");
         return ExitCode::from(37);
     }

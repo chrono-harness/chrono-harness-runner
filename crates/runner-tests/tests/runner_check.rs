@@ -389,6 +389,52 @@ fn github_pr_checks_both_runners_and_uses_the_last_reports_receipt_decision() {
 }
 
 #[test]
+fn github_failed_replay_stops_before_diff_and_receipt_publication() {
+    let host = Host::new();
+    host.workflow_tools();
+    host.report("released.json", "runner.verify", "passed");
+    fs::write(host.root.path().join("reject"), "check.sh candidate").unwrap();
+    let output = host.workflow("check", "pull_request", "pull-head");
+    assert_eq!(output.status.code(), Some(37));
+    assert!(output.stderr.ends_with(b"original command failure\n"));
+    let calls = host.calls();
+    let last = calls.last().unwrap();
+    assert_eq!(last["name"], "check.sh");
+    assert!(
+        last["args"][1]
+            .as_str()
+            .unwrap()
+            .ends_with("/debug/chrono-harness")
+    );
+    assert!(!host.root.path().join("outputs").exists());
+}
+
+#[test]
+fn github_nonzero_diff_preserves_receipts_without_replaying() {
+    let host = Host::new();
+    host.workflow_tools();
+    host.report("released.json", "different", "passed");
+    fs::write(host.root.path().join("reject"), "git diff").unwrap();
+    let output = host.workflow("check", "push", "unused");
+    assert_eq!(output.status.code(), Some(0));
+    let calls = host.calls();
+    assert_eq!(
+        calls.iter().filter(|row| row["name"] == "check.sh").count(),
+        1
+    );
+    let last = calls.last().unwrap();
+    assert_eq!(last["name"], "git");
+    assert_eq!(last["args"][0], "diff");
+    assert_eq!(last["args"][1], "--quiet");
+    assert_eq!(last["args"][2], "prior");
+    assert_eq!(last["args"][3], "checkout");
+    assert_eq!(
+        fs::read(host.root.path().join("outputs")).unwrap(),
+        b"RUNNER_CHECK_RECEIPTS=true\n"
+    );
+}
+
+#[test]
 fn github_parent_mismatch_stops_and_push_receipts_use_the_original_before_commit() {
     let host = Host::new();
     host.workflow_tools();

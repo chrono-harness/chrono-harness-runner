@@ -1,17 +1,66 @@
 //! GitHub's two-runner checkout check and tag/build/publish jobs.
-use crate::policy;
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use crate::{Failure, policy, succeeded};
+#[cfg(not(verus_keep_ghost))]
 use serde_json::Value;
 use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::unix::{ffi::OsStringExt, process::ExitStatusExt},
+    os::unix::ffi::OsStringExt,
     path::PathBuf,
-    process::{Command, ExitCode, ExitStatus, Stdio},
+    process::{Command, ExitCode, Stdio},
 };
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
+verus! {
+/// Only the released runner can request a replay. Its error or final report wins otherwise.
+pub(crate) fn final_report<E, F>(released: Result<(bool, bool), E>, candidate: F)
+    -> (out: Result<(bool, bool), E>)
+    where F: FnOnce() -> Result<(bool, bool), E>,
+    requires released matches Ok((true, _)) ==> candidate.requires(()),
+    ensures match released {
+        Ok((true, _)) => candidate.ensures((), out),
+        _ => out == released,
+    },
+{
+    match released {
+        Ok((true, _)) => candidate(),
+        other => other,
+    }
+}
+
+/// Without a receipt, a nonzero git diff status also requests retention.
+pub(crate) fn retain_receipts<E, D, P>(report: Result<(bool, bool), E>, quiet: D, publish: P)
+    -> (out: Result<(), E>)
+    where D: FnOnce() -> Result<bool, E>, P: FnOnce() -> Result<(), E>,
+    requires report matches Ok((_, false)) ==> quiet.requires(()),
+        report is Ok ==> publish.requires(()),
+    ensures match report {
+        Err(e) => out == Err::<(), E>(e),
+        Ok((_, true)) => publish.ensures((), out),
+        Ok((_, false)) =>
+            (quiet.ensures((), Ok::<bool, E>(true)) && out is Ok)
+            || (quiet.ensures((), Ok::<bool, E>(false)) && publish.ensures((), out))
+            || (out is Err && quiet.ensures((), Err::<bool, E>(out->Err_0))),
+    },
+{
+    if report?.1 || !quiet()? {
+        publish()
+    } else {
+        Ok(())
+    }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 const REPORT: &str = ".chrono-harness/state/check.json";
+#[cfg(not(verus_keep_ghost))]
 const RECEIPT_PATHS: &[&str] = &[
     "crates/runner/src/verified_paths.rs",
     "crates/runner-tests/tests/verified_paths.rs",
@@ -22,32 +71,21 @@ const RECEIPT_PATHS: &[&str] = &[
     "crates/runner/src/retained_artifacts/verified_release.rs",
     "crates/runner-tests/tests/verified_release.rs",
 ];
+#[cfg(not(verus_keep_ghost))]
 const ASSETS: [&str; 3] = [
     "chrono-harness-macos-aarch64",
     "chrono-harness-linux-x86_64",
     "chrono-harness-linux-aarch64",
 ];
 
-enum Failure {
-    Child(u8),
-    Io(io::Error),
-}
-impl From<io::Error> for Failure {
-    fn from(value: io::Error) -> Self {
-        Self::Io(value)
-    }
-}
+#[cfg(not(verus_keep_ghost))]
 type Job<T> = Result<T, Failure>;
 
+#[cfg(not(verus_keep_ghost))]
 fn variable(name: &str) -> io::Result<OsString> {
     env::var_os(name).ok_or_else(|| io::Error::other(format!("missing {name}")))
 }
-fn succeeded(status: ExitStatus) -> Job<()> {
-    let code = status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-    policy::command_result(code as u8).map_err(Failure::Child)
-}
+#[cfg(not(verus_keep_ghost))]
 fn capture(command: &mut Command) -> Job<OsString> {
     let output = command
         .stdout(Stdio::piped())
@@ -61,6 +99,7 @@ fn capture(command: &mut Command) -> Job<OsString> {
     }
     Ok(OsString::from_vec(line))
 }
+#[cfg(not(verus_keep_ghost))]
 fn append(file: &str, key: &str, value: &OsStr) -> Job<()> {
     let mut out = OpenOptions::new()
         .create(true)
@@ -73,6 +112,7 @@ fn append(file: &str, key: &str, value: &OsStr) -> Job<()> {
     Ok(())
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn print_report() -> Job<(bool, bool)> {
     // jq provides the existing CLI log projection, including its indentation and stderr.
     succeeded(
@@ -102,6 +142,7 @@ fn print_report() -> Job<(bool, bool)> {
     ))
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn check() -> Job<()> {
     let git_revision = |name: &str| capture(Command::new("git").args(["rev-parse", name]));
     let candidate = git_revision("HEAD")?;
@@ -146,27 +187,29 @@ fn check() -> Job<()> {
         succeeded(status)?;
         print_report()
     };
-    let (rerun, mut receipts) = run(&released)?;
-    if rerun {
-        receipts = run(target.path().join("debug/chrono-harness").as_os_str())?.1;
-    }
-    if !receipts {
-        // Bash's '! git diff --quiet' also retains the evidence on a Git error.
-        receipts = !Command::new("git")
-            .args(["diff", "--quiet"])
-            .arg(base)
-            .arg(candidate)
-            .arg("--")
-            .args(RECEIPT_PATHS)
-            .status()?
-            .success();
-    }
-    if receipts {
-        append("GITHUB_ENV", "RUNNER_CHECK_RECEIPTS", OsStr::new("true"))?;
-    }
-    Ok(())
+    let report = final_report(run(&released), || {
+        run(target.path().join("debug/chrono-harness").as_os_str())
+    });
+    retain_receipts(
+        report,
+        || {
+            Ok(Command::new("git")
+                .args(["diff", "--quiet"])
+                .arg(base)
+                .arg(candidate)
+                .arg("--")
+                .args(RECEIPT_PATHS)
+                .status()?
+                .success())
+        },
+        || {
+            append("GITHUB_ENV", "RUNNER_CHECK_RECEIPTS", OsStr::new("true"))?;
+            Ok(())
+        },
+    )
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn release_source() -> Job<()> {
     let result = capture(
         Command::new("chrono-host-release")
@@ -177,6 +220,7 @@ fn release_source() -> Job<()> {
     append("GITHUB_OUTPUT", "prerelease", &result)
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn release_build() -> Job<()> {
     succeeded(
         Command::new("cargo")
@@ -246,6 +290,7 @@ fn release_build() -> Job<()> {
     Ok(())
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn release_publish() -> Job<()> {
     let tag = variable("GITHUB_REF_NAME")?;
     let prerelease = variable("PRERELEASE")?;
@@ -273,6 +318,7 @@ fn release_publish() -> Job<()> {
     )
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub fn github(job: &OsStr) -> ExitCode {
     let result = match job.to_str() {
         Some("check") => check(),

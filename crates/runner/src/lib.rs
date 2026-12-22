@@ -139,6 +139,12 @@ mod runner_check_policy;
 #[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
 use runner_check_policy as policy;
 #[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+#[path = "../../../.chrono-harness/runner-check/src/github.rs"]
+mod runner_check_github;
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+#[path = "../../../.chrono-harness/runner-check/src/main.rs"]
+mod runner_check_main;
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
 #[path = "../../../.chrono-harness/runner-check/src/native.rs"]
 mod runner_check_native;
 #[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
