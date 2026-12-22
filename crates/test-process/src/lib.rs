@@ -1,7 +1,9 @@
 #![allow(unexpected_cfgs)]
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+use crate::verified_status::identifiers;
 #[cfg(not(verus_keep_ghost))]
 use chrono_harness::{verified_identifiers as identifiers, verus};
-#[cfg(verus_keep_ghost)]
+#[cfg(all(verus_keep_ghost, feature = "linked-identifiers"))]
 extern crate chrono_identifiers as identifiers;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

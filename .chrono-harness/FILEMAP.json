@@ -3978,6 +3978,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
           },
@@ -4556,6 +4560,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
           },
@@ -4585,6 +4593,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
           },
@@ -4609,6 +4621,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
@@ -4887,6 +4903,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
           },
@@ -4964,6 +4984,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
@@ -5097,6 +5121,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
           },
@@ -5125,6 +5153,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
@@ -5192,6 +5224,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
           },
@@ -5249,6 +5285,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
@@ -5316,6 +5356,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
           },
@@ -5340,6 +5384,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
@@ -5398,6 +5446,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
@@ -5514,6 +5566,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner/src/retained_artifacts/verified_release.rs",
             "operation": "runner.verify"
@@ -6009,6 +6065,10 @@
       "verification": {
         "role": "program",
         "roots": [
+          {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
           {
             "path": "crates/runner-tests/tests/verified_fixture.rs",
             "operation": "runner.verify"

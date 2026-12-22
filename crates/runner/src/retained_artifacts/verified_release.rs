@@ -19,13 +19,15 @@ pub(crate) mod commands;
 pub mod scoped_report;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::scoped_report::{archived_slot_ready, local_slot_expired};
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+pub(crate) use crate::verified_status::identifiers;
 #[cfg(verus_keep_ghost)]
 pub use scoped_report::{archived_slot_ready, local_slot_expired};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
-#[cfg(verus_keep_ghost)]
+#[cfg(all(verus_keep_ghost, feature = "linked-identifiers"))]
 pub(crate) extern crate chrono_identifiers as identifiers;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
@@ -677,6 +679,24 @@ pub fn maintenance_path_required(present: bool, initial: bool, retained: bool,
     ensures required == (present && (!retained || (initial && !retiring_report))),
 { present && (!retained || (initial && !retiring_report)) }
 
+pub fn producer_keep(default_keep: u64, limit: Option<u64>) -> (seconds: u64)
+    ensures seconds == match limit { Some(value) => value, None => default_keep },
+{
+    match limit { Some(value) => value, None => default_keep }
+}
+
+pub fn requested_expiry(now: u64, base: u64, batch: bool, diagnostic_keep: u64) -> (expires: u64)
+    ensures ({
+        let keep = if batch && diagnostic_keep > base { diagnostic_keep } else { base };
+        expires as int == if now as int + keep as int > u64::MAX as int {
+            u64::MAX as int
+        } else { now as int + keep as int }
+    }),
+{
+    let keep = if batch && base < diagnostic_keep { diagnostic_keep } else { base };
+    now.saturating_add(keep)
+}
+
 pub fn terminal_eligible(released: bool, sealed: bool) -> (eligible: bool)
     ensures eligible == (released && sealed),
 { released && sealed }
@@ -692,6 +712,78 @@ pub fn terminal_budget(count: u64, bytes: u64, next: u64, max_count: u64, max_by
     count < max_count && bytes <= max_bytes && next <= max_bytes - bytes
 }
 
+pub enum QuotaStep {
+    Preserve,
+    Keep(u64, u64),
+    Expire,
+}
+
+/// A partial explicit sweep cannot charge or expire a member. The ordinary
+/// bounded pass may keep charging even when its expiry list is full.
+pub fn quota_step(known: bool, may_expire: bool, count: u64, bytes: u64, next: u64,
+    max_count: u64, max_bytes: u64) -> (step: QuotaStep)
+    ensures
+        if !known { step is Preserve }
+        else if count < max_count && bytes as int + next as int <= max_bytes as int {
+            match step {
+                QuotaStep::Keep(n, b) => n == count + 1 && b == bytes + next,
+                _ => false,
+            }
+        } else if may_expire { step is Expire }
+        else { step is Preserve },
+{
+    if !known { return QuotaStep::Preserve; }
+    if terminal_budget(count, bytes, next, max_count, max_bytes) {
+        QuotaStep::Keep(count + 1, bytes + next)
+    } else if may_expire {
+        QuotaStep::Expire
+    } else {
+        QuotaStep::Preserve
+    }
+}
+
+pub enum Expiry {
+    Changed,
+    AlreadyExpired,
+    Shorten(u64),
+}
+
+/// Recheck the current record under exclusion before shortening its lifetime.
+pub fn terminal_expiry(phase: &str, sealed: bool, identity: &str, expected: &str,
+    expires: u64, observed: u64) -> (plan: Expiry)
+    ensures plan == if phase@ != "released"@ || !sealed || identity@ != expected@ {
+        Expiry::Changed
+    } else if expires <= observed { Expiry::AlreadyExpired }
+    else { Expiry::Shorten(observed) },
+{
+    if !terminal_eligible(identifiers::equal_text(phase, "released"), sealed)
+        || !identifiers::equal_text(identity, expected) {
+        Expiry::Changed
+    } else if expires > observed {
+        Expiry::Shorten(observed)
+    } else {
+        Expiry::AlreadyExpired
+    }
+}
+
+pub fn commit_expiry<E, F>(plan: Expiry, save: F) -> (out: Result<bool, E>)
+    where F: FnOnce(u64) -> Result<(), E>,
+    requires forall|at: u64| save.requires((at,)),
+    ensures match plan {
+        Expiry::Changed => out == Ok::<bool, E>(false),
+        Expiry::AlreadyExpired => out == Ok::<bool, E>(true),
+        Expiry::Shorten(at) => match out {
+            Ok(applied) => applied && save.ensures((at,), Ok::<(), E>(())),
+            Err(e) => save.ensures((at,), Err::<(), E>(e)),
+        },
+    },
+{
+    match plan {
+        Expiry::Changed => Ok(false),
+        Expiry::AlreadyExpired => Ok(true),
+        Expiry::Shorten(at) => { save(at)?; Ok(true) },
+    }
+}
 
 pub open spec fn present(values: Seq<String>, value: Seq<char>) -> bool {
     exists|at: int| 0 <= at < values.len() && (#[trigger] values[at])@ == value

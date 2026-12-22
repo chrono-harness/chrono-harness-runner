@@ -35,6 +35,7 @@ pub fn accounting_releases(completing: bool, sealed: bool) -> (released: bool)
     completing && sealed
 }
 }
+#[cfg(any(not(verus_keep_ghost), feature = "linked-identifiers"))]
 pub use manifest::seal_policy::{bounded_expiry, within_creation_window};
 
 #[cfg(not(verus_keep_ghost))]
@@ -57,10 +58,14 @@ use std::{
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+// The standalone library verifies accounting. Sealed members have their own
+// strict roots and are also checked together with release by Cargo.
+#[cfg(any(not(verus_keep_ghost), feature = "linked-identifiers"))]
 #[path = "manifest.rs"]
 mod manifest;
 #[cfg(not(verus_keep_ghost))]
 use manifest::Manifest;
+#[cfg(any(not(verus_keep_ghost), feature = "linked-identifiers"))]
 pub use manifest::sealed_member_matches;
 #[path = "partition.rs"]
 pub(crate) mod partition;
@@ -1600,14 +1605,13 @@ impl Inventory {
             })
             .transpose()?;
         let batch_directory = create == Some(NewOutput::BatchDirectory);
-        let keep = if batch_directory {
-            self.policy
-                .diagnostic_keep_seconds
-                .max(self.keep_seconds(producer))
-        } else {
-            self.keep_seconds(producer)
-        };
-        let requested_expiry = now()?.saturating_add(keep);
+        let keep = self.keep_seconds(producer);
+        let requested_expiry = crate::verified_release::requested_expiry(
+            now()?,
+            keep,
+            batch_directory,
+            self.policy.diagnostic_keep_seconds,
+        );
         let expires = lifetime.as_ref().map_or(requested_expiry, |window| {
             bounded_expiry(requested_expiry, window.deadline)
         });
@@ -2740,6 +2744,7 @@ impl Inventory {
         l.outputs[pos].references = references.into();
         self.save(&l, &gate)
     }
+    // verus-boundary 66a220f0ae55f571b5cd9b682f4d2120616daa0725aeb9ae711108da593681cc Borrow the native policy map entry for the exact producer key.
     pub fn terminal_limits(&self, producer: &str) -> Option<&TerminalLimits> {
         self.policy.terminal_limits.get(producer)
     }
@@ -2758,11 +2763,13 @@ impl Inventory {
         self.stable(&gate)
     }
 
+    // verus-boundary 8151a28c9abfa1149a71cdd1c4da4655e0f8aaa65c1bd7c458382a808cc95135 Project the optional policy field and default duration into producer_keep.
     fn keep_seconds(&self, producer: &str) -> u64 {
-        self.policy
-            .terminal_limits
-            .get(producer)
-            .map_or(self.policy.keep_seconds, |l| l.keep_seconds)
+        crate::verified_release::producer_keep(
+            self.policy.keep_seconds,
+            self.terminal_limits(producer)
+                .map(|limits| limits.keep_seconds),
+        )
     }
 
     // Explicit status/maintenance may enumerate this owner's existing addressed
@@ -2875,6 +2882,7 @@ impl Inventory {
             "quota_expired":quota["expired"],"round":round}))
     }
     fn terminal_quota(&self, producer: &str, observed: u64) -> Result<Value, String> {
+        use crate::verified_release::{QuotaStep, quota_step};
         let (mut outputs, mut complete, mut errors) = self.producer_snapshot(producer)?;
         outputs.sort_by(|a, b| b.expires.cmp(&a.expires).then_with(|| b.id.cmp(&a.id)));
         let mut count = 0u64;
@@ -2894,22 +2902,27 @@ impl Inventory {
                     ) {
                         continue;
                     }
-                    if crate::verified_release::terminal_budget(
+                    match quota_step(
+                        true,
+                        expired.len() < self.policy.max_nodes_per_round,
                         count,
                         bytes,
                         output.manifest.bytes,
                         limits.max_count,
                         limits.max_bytes,
                     ) {
-                        count += 1;
-                        bytes += output.manifest.bytes;
-                    } else if expired.len() < self.policy.max_nodes_per_round {
-                        let updated =
-                            self.expire_terminal_output(&output.id, &output.identity, observed);
-                        match updated {
-                            Ok(true) => expired.push(output.id.clone()),
-                            Ok(false) => (),
-                            Err(error) => errors.push(json!({"id":output.id,"error":error})),
+                        QuotaStep::Preserve => (),
+                        QuotaStep::Keep(n, b) => (count, bytes) = (n, b),
+                        QuotaStep::Expire => {
+                            match self.expire_terminal_output(
+                                &output.id,
+                                &output.identity,
+                                observed,
+                            ) {
+                                Ok(true) => expired.push(output.id.clone()),
+                                Ok(false) => (),
+                                Err(error) => errors.push(json!({"id":output.id,"error":error})),
+                            }
                         }
                     }
                 }
@@ -2927,20 +2940,22 @@ impl Inventory {
         let gate =
             self.addressed_gate_scope(&[id.to_owned()], &[], &[], None, false, false, true)?;
         let mut ledger = self.load(&gate)?;
-        if let Some(current) = ledger.outputs.iter_mut().find(|output| output.id == id) {
-            if crate::verified_release::terminal_eligible(
-                current.phase == "released",
-                current.manifest.sealed,
-            ) && current.identity == expected_identity
-            {
-                if current.expires > observed {
-                    current.expires = observed;
-                    self.save(&ledger, &gate)?;
-                }
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let Some(index) = ledger.outputs.iter().position(|output| output.id == id) else {
+            return Ok(false);
+        };
+        let current = &ledger.outputs[index];
+        let plan = crate::verified_release::terminal_expiry(
+            &current.phase,
+            current.manifest.sealed,
+            &current.identity,
+            expected_identity,
+            current.expires,
+            observed,
+        );
+        crate::verified_release::commit_expiry(plan, |expires| {
+            ledger.outputs[index].expires = expires;
+            self.save(&ledger, &gate)
+        })
     }
 
     /// Ordinary entries coalesce concurrent reclamation without waiting behind

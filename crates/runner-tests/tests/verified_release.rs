@@ -1098,6 +1098,52 @@ fn metadata_path_readiness_keeps_full_text_duplicates_and_unrelated_loaded_edges
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn terminal_expiry_uses_producer_limits_and_saturates_batch_deadlines() {
+    let ordinary = policy::producer_keep(7, None);
+    let short = policy::producer_keep(7, Some(3));
+    let long = policy::producer_keep(7, Some(19));
+    let default = policy::requested_expiry(10, ordinary, false, 15);
+    let override_keep = policy::requested_expiry(10, short, false, 15);
+    let batch = policy::requested_expiry(10, short, true, 15);
+    let longer = policy::requested_expiry(10, long, true, 15);
+    let saturated = policy::requested_expiry(u64::MAX - 1, 0, true, 2);
+    expect_true(default == 17 && override_keep == 13 && batch == 25 && longer == 29);
+    expect_true(saturated == u64::MAX);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn quota_scope_and_capacity_bound_expiration_and_preserve_the_write_error() {
+    use policy::{QuotaStep, commit_expiry, quota_step, terminal_expiry};
+    assert!(matches!(quota_step(false, true, 1, 10, 1, 1, 10), QuotaStep::Preserve));
+    assert!(matches!(quota_step(false, true, 0, 0, 1, 1, 10), QuotaStep::Preserve));
+    assert!(matches!(quota_step(true, false, 1, 10, 1, 1, 10), QuotaStep::Preserve));
+    assert!(matches!(quota_step(true, false, 1, 4, 6, 2, 10), QuotaStep::Keep(2, 10)));
+    assert!(matches!(quota_step(true, true, 1, 10, 0, 1, 10), QuotaStep::Expire));
+    assert!(matches!(quota_step(true, true, 0, u64::MAX, 1, 2, u64::MAX), QuotaStep::Expire));
+    for (phase, sealed, identity, expires, accepted) in [
+        ("released", false, "original", 9, false),
+        ("sealing", true, "original", 9, false),
+        ("released", true, "replacement", 9, false),
+        ("released", true, "original", 8, true),
+        ("released", true, "original", 7, true),
+    ] {
+        let plan = terminal_expiry(phase, sealed, identity, "original", expires, 8);
+        assert_eq!(commit_expiry::<(), _>(plan, |_| panic!("unexpected save")), Ok(accepted));
+    }
+    for result in [Ok(()), Err("save failed")] {
+        let plan = terminal_expiry("released", true, "original", "original", 9, 8);
+        let mut writes = Vec::new();
+        let actual = commit_expiry(plan, |at| {
+            writes.push(at);
+            result
+        });
+        assert_eq!(actual, result.map(|()| true));
+        assert_eq!(writes, [8]);
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn terminal_limits_keep_equal_bytes_and_reject_count_and_overflow() {
     let first = policy::terminal_budget(0, 0, 10, 1, 10);
     let full_count = policy::terminal_budget(1, 0, 1, 1, 10);

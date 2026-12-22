@@ -739,8 +739,9 @@ pub fn parse_commit_parents<'a, F>(raw: &'a [u8], decode: F)
             forall|row: &'a [u8], text: &'a str| #[trigger] decode.ensures((row,), Some(text))
                 ==> text.spec_bytes() == row@,
             forall|j: int| 0 <= j < i ==>
-                #[trigger] parent_decode_observed(decode, commit_parent_lines(raw@)[j], None)
-                && vstd::utf8::encode_utf8(parents@[j]@) == commit_parent_lines(raw@)[j],
+                #[trigger] parent_decode_observed(decode, commit_parent_lines(raw@)[j], None),
+            forall|j: int| 0 <= j < parents.len() ==>
+                vstd::utf8::encode_utf8((#[trigger] parents@[j])@) == commit_parent_lines(raw@)[j],
         decreases records.len() - i,
     {
         let record = records[i];
@@ -767,6 +768,12 @@ pub fn parse_commit_parents<'a, F>(raw: &'a [u8], decode: F)
                     }
                 }
                 parents.push(text.to_owned());
+                proof {
+                    assert(record@ == commit_parent_lines(raw@)[i as int]);
+                    assert(decode.ensures((record,), Some(text)));
+                    assert(text.spec_bytes() == record@);
+                    assert(parents@[i as int]@ == text@);
+                }
             },
             Err(message) => {
                 proof {
