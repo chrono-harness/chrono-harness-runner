@@ -19,6 +19,63 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) enum CheckFailure<E> {
+    Child(u8),
+    Io(E),
+}
+
+pub(crate) fn native_status<E, F>(result: Result<(), CheckFailure<E>>, report: F) -> (code: u8)
+    where F: FnOnce(E),
+    requires forall|e: E| result == Err::<(), CheckFailure<E>>(CheckFailure::Io(e))
+        ==> report.requires((e,)),
+    ensures match result {
+        Ok(()) => code == 0,
+        Err(CheckFailure::Child(status)) => code == status,
+        Err(CheckFailure::Io(error)) => code == 1 && report.ensures((error,), ()),
+    },
+{
+    match result {
+        Ok(()) => 0,
+        Err(CheckFailure::Child(status)) => status,
+        Err(CheckFailure::Io(error)) => {
+            report(error);
+            1
+        }
+    }
+}
+
+pub(crate) fn wait_after_spawn<C, T, E, F>(started: Result<C, E>, wait: F) -> (out: Result<T, E>)
+    where F: FnOnce(C) -> Result<T, E>,
+    requires started is Ok ==> wait.requires((started->Ok_0,)),
+    ensures match started {
+        Err(error) => out == Err::<T, E>(error),
+        Ok(child) => wait.ensures((child,), out),
+    },
+{
+    wait(started?)
+}
+
+/// Only the legacy entry runs its command fixture. Each failure stops the sequence.
+pub(crate) fn preflight<E, L, F, B>(legacy: bool, fixture: L, fmt: F, build: B)
+    -> (out: Result<(), E>)
+    where L: FnOnce() -> Result<(), E>, F: FnOnce() -> Result<(), E>,
+        B: FnOnce() -> Result<(), E>,
+    requires
+        legacy ==> fixture.requires(()),
+        !legacy || fixture.ensures((), Ok::<(), E>(())) ==> fmt.requires(()),
+        (!legacy || fixture.ensures((), Ok::<(), E>(()))) && fmt.ensures((), Ok::<(), E>(()))
+            ==> build.requires(()),
+    ensures
+        (legacy && out is Err && fixture.ensures((), out))
+        || ((!legacy || fixture.ensures((), Ok::<(), E>(())))
+            && ((out is Err && fmt.ensures((), out))
+                || (fmt.ensures((), Ok::<(), E>(())) && build.ensures((), out)))),
+{
+    if legacy { fixture()?; }
+    fmt()?;
+    build()
+}
+
 /// Terminate a record only after its original stream was successfully collected.
 pub(crate) fn collect<E, F, G>(original: bool, run: F, terminate: G) -> (out: Result<(), E>)
     where F: FnOnce(&'static str, bool, usize) -> Result<(), E>, G: FnOnce() -> Result<(), E>,
@@ -53,8 +110,11 @@ const COMMIT: &str = "d8ac11accc6e2977d3f2b528d81cca437b47f18f";
 #[cfg(not(verus_keep_ghost))]
 trait Launch {
     fn spawn_at(&mut self, line: usize) -> Result<std::process::Child, Failure>;
+    // verus-boundary e2192ab8d0746091eef271bd92ba85bbde6c9e59c5cb032429599ae6762773bf Bind the process spawn and native wait calls to wait_after_spawn.
     fn status_at(&mut self, line: usize) -> Result<ExitStatus, Failure> {
-        Ok(self.spawn_at(line)?.wait()?)
+        wait_after_spawn(self.spawn_at(line), |mut child| {
+            child.wait().map_err(Failure::Io)
+        })
     }
 }
 
@@ -98,16 +158,14 @@ struct Commands {
 
 #[cfg(not(verus_keep_ghost))]
 impl Commands {
+    // verus-boundary 5c255c9d7e89b1d2fd0814f704c90b9696e87b91ce927f22d2036d6da5f45e76 Supply command environment and native stderr descriptor duplication to route_progress.
     fn prepare(&self, program: impl AsRef<OsStr>) -> io::Result<Command> {
         let mut command = Command::new(program);
         command.envs(&self.environment);
-        if matches!(
-            policy::progress_stream(self.contract),
-            policy::ProgressStream::Stderr
-        ) {
+        policy::route_progress(self.contract, command, |mut command| {
             command.stdout(io::stderr().as_fd().try_clone_to_owned()?);
-        }
-        Ok(command)
+            Ok(command)
+        })
     }
 }
 
@@ -141,31 +199,38 @@ fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
         ]),
         contract,
     };
-    if legacy {
-        success(
-            commands
-                .prepare("python3")?
-                .args(["-B", ".chrono-harness/test-native-check.py"])
-                .status_at(14)?,
-        )?;
-    }
-    success(
-        commands
-            .prepare("cargo")?
-            .args(["fmt", "--check", "--all"])
-            .status_at(15)?,
+    preflight(
+        legacy,
+        || {
+            success(
+                commands
+                    .prepare("python3")?
+                    .args(["-B", ".chrono-harness/test-native-check.py"])
+                    .status_at(14)?,
+            )
+        },
+        || {
+            success(
+                commands
+                    .prepare("cargo")?
+                    .args(["fmt", "--check", "--all"])
+                    .status_at(15)?,
+            )
+        },
+        || {
+            let mut build = commands.prepare("cargo")?;
+            build
+                .args([
+                    "build",
+                    "--locked",
+                    "--message-format=json-render-diagnostics",
+                    "--package",
+                    "chrono-harness",
+                ])
+                .stdout(fs::File::create(scratch.join("native.jsonl"))?);
+            success(build.status_at(16)?)
+        },
     )?;
-    let mut build = commands.prepare("cargo")?;
-    build
-        .args([
-            "build",
-            "--locked",
-            "--message-format=json-render-diagnostics",
-            "--package",
-            "chrono-harness",
-        ])
-        .stdout(fs::File::create(scratch.join("native.jsonl"))?);
-    success(build.status_at(16)?)?;
     for (name, variable) in [
         ("chrono-test-git", "CHRONO_TEST_GIT"),
         ("chrono-test-git-profile", "CHRONO_TEST_GIT_PROFILE_BIN"),
@@ -320,23 +385,21 @@ fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2a8c31376dbe00a01e7d6d0d984a6a1a4a0cf17baf2572fde7b4593e3f41520b Forward the current native invocation to run and finish.
 pub fn native(arguments: Vec<OsString>) -> ExitCode {
     finish(run(arguments, false))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d4b5719d92a7c92e130fcf4cc353f4f40b2b3b1d1bab2ab7fcb27819bdcd5411 Forward the legacy invocation to run and finish.
 pub fn legacy_native(arguments: Vec<OsString>) -> ExitCode {
     finish(run(arguments, true))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4500dfd701484f711abdec826edd99f3be5599121f63f21afd904bedb134f478 Render the I/O error selected by native_status and convert its exit byte.
 fn finish(result: Result<(), Failure>) -> ExitCode {
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(Failure::Child(code)) => ExitCode::from(code),
-        Err(Failure::Io(error)) => {
-            eprintln!("native check: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    ExitCode::from(native_status(result, |error| {
+        eprintln!("native check: {error}");
+    }))
 }

@@ -34,6 +34,12 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn exec_failure_code(missing: bool) -> (code: u8)
+    ensures code == if missing { 127u8 } else { 126u8 },
+{
+    if missing { 127 } else { 126 }
+}
+
 /// Unix child exits take precedence over signals. The caller reports the low byte.
 pub(crate) fn child_code(exit: Option<i32>, signal: Option<i32>) -> (out: u8)
     ensures out == match exit {
@@ -52,24 +58,24 @@ pub(crate) fn child_code(exit: Option<i32>, signal: Option<i32>) -> (out: u8)
 }
 
 #[cfg(not(verus_keep_ghost))]
-enum Failure {
-    Child(u8),
-    Io(io::Error),
-}
+type Failure = native::CheckFailure<io::Error>;
 
 #[cfg(not(verus_keep_ghost))]
 impl From<io::Error> for Failure {
+    // verus-boundary 83dbb1fbe3703df53aec7d737c48725b06eda27a3ed9f0ad7df0e134821fcbbd Wrap the original OS error without changing its contents.
     fn from(value: io::Error) -> Self {
         Self::Io(value)
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e5e5e36e44e3b59a5edf4b7e39952c51427a64e348ad05466f07be7c96ef3d51 Supply Unix exit observations to child_code and command_result and wrap the rejected code.
 fn succeeded(status: ExitStatus) -> Result<(), Failure> {
     policy::command_result(child_code(status.code(), status.signal())).map_err(Failure::Child)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5021be7d6bc99ceb3fd48737e8f22bacfea948353f37496ebb9deb414e84ae7d Print the supplied message and construct the platform exit code.
 fn fail(message: &str, status: u8) -> ExitCode {
     eprintln!("{message}");
     ExitCode::from(status)
@@ -90,12 +96,13 @@ fn find(name: &OsStr) -> Option<PathBuf> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3ac6e2c6a61e274f68ac148baeb3eb4f98bef39de08ccd6097aa3b9e01baeb88 Invoke exec and pass its missing-file observation to exec_failure_code for the diagnostic.
 fn start(command: &mut Command) -> ExitCode {
     let error = command.exec();
     let missing = error.kind() == io::ErrorKind::NotFound;
     fail(
         &format!("{}: {error}", command.get_program().to_string_lossy()),
-        if missing { 127 } else { 126 },
+        exec_failure_code(missing),
     )
 }
 

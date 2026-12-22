@@ -76,6 +76,18 @@ pub fn progress_stream(collecting: bool) -> (route: ProgressStream)
     if collecting { ProgressStream::Stderr } else { ProgressStream::Stdout }
 }
 
+pub fn route_progress<C, E, F>(collecting: bool, command: C, redirect: F) -> (out: Result<C, E>)
+    where F: FnOnce(C) -> Result<C, E>,
+    requires collecting ==> redirect.requires((command,)),
+    ensures if collecting { redirect.ensures((command,), out) }
+        else { out == Ok::<C, E>(command) },
+{
+    match progress_stream(collecting) {
+        ProgressStream::Stdout => Ok(command),
+        ProgressStream::Stderr => redirect(command),
+    }
+}
+
 pub fn same_parent(observed: &[u8], expected: &[u8]) -> (matches: bool)
     ensures matches == (observed@ == expected@),
 { identifiers::equal_bytes(observed, expected) }

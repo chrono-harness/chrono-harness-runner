@@ -213,6 +213,46 @@ fn empty_proof_sources_stop_before_collection() {
 }
 
 #[test]
+fn native_preflight_stops_before_next_command_and_preserves_diagnostics() {
+    let legacy = Host::new();
+    symlink(
+        env!("CARGO_BIN_EXE_chrono-test-check-command"),
+        legacy.bin.join("python3"),
+    )
+    .unwrap();
+    fs::write(legacy.root.path().join("reject"), "python3 -B").unwrap();
+    let out = legacy.invoke(&["--legacy-native"]);
+    assert_eq!(out.status.code(), Some(37));
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.stderr, b"original command failure\n");
+    let calls = legacy.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]["args"],
+        serde_json::json!(["-B", ".chrono-harness/test-native-check.py"])
+    );
+    assert!(!legacy.scratch.join("native.jsonl").exists());
+
+    for (rejected, count) in [("fmt", 1), ("build", 2)] {
+        let host = Host::new();
+        fs::write(host.root.path().join("reject"), format!("cargo {rejected}")).unwrap();
+        let out = host.invoke(&["--in-native-scratch", "--cargo-verus-roots", "a"]);
+        assert_eq!(out.status.code(), Some(37));
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr.ends_with(b"original command failure\n"));
+        let calls = host.calls();
+        assert_eq!(calls.len(), count);
+        assert_eq!(
+            calls[0]["args"],
+            serde_json::json!(["fmt", "--check", "--all"])
+        );
+        assert_eq!(calls[count - 1]["args"][0], rejected);
+        assert_eq!(host.scratch.join("native.jsonl").exists(), count == 2);
+        assert!(!host.scratch.join("cargo-roots.jsonl").exists());
+    }
+}
+
+#[test]
 fn native_child_failure_preserves_exit_stream_and_stops_collection() {
     let host = Host::new();
     fs::write(
