@@ -342,10 +342,211 @@ pub(crate) fn create_after_parent<P,R,C>(parent: Result<(),String>, reserve: R, 
     assert(reserve.ensures((),path));
     create(path?)
 }
+/// Keep the acquired value alive until the dependent operation finishes. In
+/// particular, a successful empty lease still requires the inventory recheck.
+pub(crate) fn held<T,F>(acquired: Result<T,String>, effect: F) -> (out: Result<T,String>)
+    where F: FnOnce(&T) -> Result<(),String>,
+    requires acquired is Ok ==> effect.requires((&acquired->Ok_0,)),
+    ensures match acquired {
+        Err(e) => out == Err::<T,String>(e),
+        Ok(value) => exists|status:Result<(),String>| #[trigger] effect.ensures((&value,),status)
+            && match status {
+                Err(e) => out == Err::<T,String>(e),
+                Ok(()) => out == Ok::<T,String>(value),
+            },
+    },
+{
+    let value = acquired?;
+    let status = effect(&value);
+    assert(effect.ensures((&value,),status));
+    status?;
+    Ok(value)
+}
+
+pub(crate) fn claim_slot<T,L,A,G>(path: Result<(),String>, adopt: A, lock: G)
+    -> (out: Result<Option<L>,String>)
+    where A: FnOnce() -> Result<Option<T>,String>, G: FnOnce(T) -> Result<L,String>,
+    requires path is Ok ==> adopt.requires(()),
+        forall|t:T| path is Ok && #[trigger] adopt.ensures((),Ok::<Option<T>,String>(Some(t)))
+            ==> lock.requires((t,)),
+    ensures match path {
+        Err(e) => out == Err::<Option<L>,String>(e),
+        Ok(()) => exists|inventory:Result<Option<T>,String>| #[trigger] adopt.ensures((),inventory)
+            && match inventory {
+                Err(e) => out == Err::<Option<L>,String>(e),
+                Ok(None) => out == Ok::<Option<L>,String>(None),
+                Ok(Some(t)) => exists|lease:Result<L,String>| #[trigger] lock.ensures((t,),lease)
+                    && match lease {
+                        Err(e) => out == Err::<Option<L>,String>(e),
+                        Ok(l) => out == Ok::<Option<L>,String>(Some(l)),
+                    },
+            },
+    },
+{
+    path?;
+    let inventory = adopt();
+    assert(adopt.ensures((),inventory));
+    let Some(t) = inventory? else { return Ok(None); };
+    let lease = lock(t);
+    assert(lock.ensures((t,),lease));
+    Ok(Some(lease?))
+}
+
+pub(crate) enum ReportRoot { Current, Delivery, Diagnostic, Publication }
+
+pub(crate) fn report_root(kind: ReportRoot, id: &str) -> (name: String)
+    ensures name@ == (match kind {
+        ReportRoot::Current => "current-report:"@,
+        ReportRoot::Delivery => "native-delivery:"@,
+        ReportRoot::Diagnostic => "consumer:report-recheck:"@,
+        ReportRoot::Publication => "consumer:publication-recheck:"@,
+    }) + id@,
+{
+    let mut name = match kind {
+        ReportRoot::Current => "current-report:",
+        ReportRoot::Delivery => "native-delivery:",
+        ReportRoot::Diagnostic => "consumer:report-recheck:",
+        ReportRoot::Publication => "consumer:publication-recheck:",
+    }.to_string();
+    name.push_str(id);
+    name
+}
+
+pub(crate) fn slot_role<H>(slot: &[u8], hash: H) -> (role: String)
+    where H: FnOnce(&[u8]) -> String,
+    requires hash.requires((slot,)),
+    ensures exists|digest:String| #[trigger] hash.ensures((slot,),digest)
+        && role@ == "current-report:"@ + digest@,
+{
+    let digest = hash(slot);
+    assert(hash.ensures((slot,),digest));
+    report_root(ReportRoot::Current,&digest)
+}
+
+/// Extend the slot before publishing, without replacing the prior generation.
+/// Only the optional delivery root points to the new original alone.
+pub(crate) fn stage_report<E,D>(edges: Result<(),String>, original: &str, pending: Option<&str>,
+    extend: E, deliver: D) -> (out: Result<(),String>)
+    where E: FnOnce(&str) -> Result<(),String>, D: FnOnce(String,&str) -> Result<(),String>,
+    requires edges is Ok ==> extend.requires((original,)),
+        forall|role:String| edges is Ok && extend.ensures((original,),Ok::<(),String>(()))
+            && pending is Some && role@ == "native-delivery:"@ + pending->Some_0@
+            ==> deliver.requires((role,original)),
+    ensures match edges {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(()) => exists|next:Result<(),String>| #[trigger] extend.ensures((original,),next)
+            && match next {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(()) => match pending {
+                    None => out is Ok,
+                    Some(id) => exists|role:String| role@ == "native-delivery:"@ + id@
+                        && #[trigger] deliver.ensures((role,original),out),
+                },
+            },
+    },
+{
+    edges?;
+    let next = extend(original);
+    assert(extend.ensures((original,),next));
+    next?;
+    if let Some(id) = pending {
+        return deliver(report_root(ReportRoot::Delivery,id),original);
+    }
+    Ok(())
+}
+
+/// Only an original in a terminal or sealing phase can surrender a diagnostic
+/// recheck. An unrelated row must still surrender its publication recheck.
+pub(crate) fn settle_row<K,R,P>(path: &str, original: &str, phase: &str, rooted: bool,
+    succeeded: bool, keep: K, release: R, finish: P) -> (out: Result<(),String>)
+    where K: FnOnce() -> Result<(),String>, R: FnOnce() -> Result<(),String>,
+          P: FnOnce() -> Result<(),String>,
+    requires ({
+        let hit = path@ == original@ && (phase@ == "released"@ || phase@ == "sealing"@) && rooted;
+        &&& hit && !succeeded ==> keep.requires(())
+        &&& hit && (succeeded || keep.ensures((),Ok::<(),String>(()))) ==> release.requires(())
+        &&& !hit || ((succeeded || keep.ensures((),Ok::<(),String>(())))
+            && release.ensures((),Ok::<(),String>(()))) ==> finish.requires(())
+    }),
+    ensures if path@ == original@ && (phase@ == "released"@ || phase@ == "sealing"@) && rooted {
+        ||| !succeeded && out is Err && keep.ensures((),out)
+        ||| (succeeded || keep.ensures((),Ok::<(),String>(())))
+            && ((out is Err && release.ensures((),out))
+                || (release.ensures((),Ok::<(),String>(())) && finish.ensures((),out)))
+    } else { finish.ensures((),out) },
+{
+    if path == original && (phase == "released" || phase == "sealing") && rooted {
+        if !succeeded { keep()?; }
+        release()?;
+    }
+    finish()
+}
+
+pub(crate) fn delivery_identity<F>(artifact: u64, valid: F) -> (out: Result<(),String>)
+    where F: FnOnce() -> bool,
+    requires artifact != 0 ==> valid.requires(()),
+    ensures if artifact == 0 { out is Err } else { valid.ensures((),out.is_ok()) },
+        out is Err ==> out->Err_0@ == "native artifact delivery identity missing"@,
+{
+    if artifact == 0 || !valid() {
+        return Err("native artifact delivery identity missing".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn checked_report<T,F>(actual: &str, expected: &str, decode: F)
+    -> (out: Result<T,String>)
+    where F: FnOnce() -> Result<T,String>,
+    requires actual@ == expected@ ==> decode.requires(()),
+    ensures if actual@ != expected@ {
+        out is Err && out->Err_0@ == "native delivery report digest differs"@
+    } else { decode.ensures((),out) },
+{
+    if actual != expected { return Err("native delivery report digest differs".to_string()); }
+    decode()
+}
+
+pub(crate) fn delivery_role(nested: Option<&str>, direct: Option<&str>) -> (out: Result<String,String>)
+    ensures match nested {
+        Some(id) => out is Ok && out->Ok_0@ == "native-delivery:"@ + id@,
+        None => match direct {
+            Some(id) => out is Ok && out->Ok_0@ == "native-delivery:"@ + id@,
+            None => out is Err && out->Err_0@ == "native delivery request identity"@,
+        },
+    },
+{
+    let id = match nested {
+        Some(id) => id,
+        None => match direct {
+            Some(id) => id,
+            None => return Err("native delivery request identity".to_string()),
+        },
+    };
+    Ok(report_root(ReportRoot::Delivery,id))
+}
+
+pub(crate) fn delivery_member<'a,T>(members: Option<&[String]>, output: Option<(&'a T,&str)>)
+    -> (out: Result<&'a T,String>)
+    ensures match output {
+        None => out is Err && out->Err_0@ == "native delivery output not enrolled"@,
+        Some((row,id)) => if members matches Some(xs) && xs.len() == 1 && xs@[0]@ == id@ {
+            out == Ok::<&T,String>(row)
+        } else { out is Err && out->Err_0@ == "native delivery root differs or already released"@ },
+    },
+{
+    let Some((row,id)) = output else { return Err("native delivery output not enrolled".to_string()); };
+    if accounting::sole_member(members,id).is_err() {
+        return Err("native delivery root differs or already released".to_string());
+    }
+    Ok(row)
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
-use super::{Consumer, OriginalIdentity, Publication, Value, identity, no_symlink_parents};
+use super::{
+    Consumer, Inventory, Lease, OriginalIdentity, Publication, Value, decode, identity, json,
+    no_symlink_parents, read_guard, sha256,
+};
 #[cfg(not(verus_keep_ghost))]
 use std::{
     fs,
@@ -683,4 +884,150 @@ pub fn directory_adopted(publication: Option<&Publication>, output: &Path) -> Re
         |p| p.create_directory(output),
         || fs::create_dir_all(output).map_err(|e| e.to_string()),
     )
+}
+
+/// Commit the dependency edges and extend the fixed slot before publishing.
+/// Keep the publisher capability through the caller's pointer replacement.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 08cf758b4488727f89e6405fc853d7829f9e5f3e749cef1449b4bd665f7d46c2 Passes the slot capability and the inventory recheck to held; capability lifetime depends on the native lease.
+pub fn reference_report(
+    root: &Path,
+    slot: &str,
+    original: &str,
+    originals: &[String],
+    pending_native: Option<&str>,
+) -> Result<Option<Lease>, String> {
+    held(report_slot(root, slot), |_| {
+        reference_report_held(root, slot, original, originals, pending_native)
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 81bf5d8a6f11019dffbf67543d039ad47b054b46d931703a201465f6c7a560a4 Supplies relative-path validation, inventory opening and the slot gate to claim_slot.
+pub(crate) fn report_slot(root: &Path, slot: &str) -> Result<Option<Lease>, String> {
+    claim_slot(
+        crate::relative_path(slot),
+        || Inventory::adopted(root),
+        |inventory| inventory.address_gate("slot", slot),
+    )
+}
+
+/// The caller holds report_slot through intent creation, publication and settlement.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 92e5a6969d9ee612b3892bc0dac949e77eabecce30c79961e93c2b7021e792c4 Binds adopted and stage_report to dependency insertion, slot extension and single-path delivery in the inventory.
+pub(crate) fn reference_report_held(
+    root: &Path,
+    slot: &str,
+    original: &str,
+    originals: &[String],
+    pending_native: Option<&str>,
+) -> Result<(), String> {
+    adopted(
+        Inventory::adopted(root)?,
+        |inventory| {
+            stage_report(
+                inventory.dependencies_paths(original, originals),
+                original,
+                pending_native,
+                |path| inventory.extend_reference_path(&current_report_role(slot), path),
+                |role, path| inventory.reference_paths(&role, &[path.into()]),
+            )
+        },
+        || Ok(()),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary ef6fa4cdf72cb70c237427fcb4c3eecc2edad59e9a8cce1bda7d8cbc887ac390 Supplies the native SHA-256 implementation for the slot bytes in slot_role.
+pub fn current_report_role(slot: &str) -> String {
+    slot_role(slot.as_bytes(), sha256)
+}
+
+/// Only after the pointer is durable may the old slot membership be replaced.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary d309ba89333ece9fd2c33d2ed0ee3dc84d1b5f5ac00947a80eb3ccb1f0bc6607 Connects inventory and gate lifetime to adopted, sync_after and check_rows; settle_row governs retention and release on each observation.
+pub fn settle_report(root: &Path, slot: &str, original: &str) -> Result<(), String> {
+    use super::manifest::seal_policy::check_rows;
+    adopted(
+        Inventory::adopted(root)?,
+        |inventory| {
+            sync_after(
+                inventory.reference_paths(&current_report_role(slot), &[original.into()]),
+                || {
+                    let gate = inventory.addressed_gate(
+                        &[],
+                        &[original.into()],
+                        &[],
+                        None,
+                        false,
+                        true,
+                    )?;
+                    let ledger = inventory.load(&gate)?;
+                    // Rechecking a row can take the same gate again.
+                    drop(gate);
+                    check_rows(&ledger.outputs, (), |(), output| {
+                        let diagnostic = report_root(ReportRoot::Diagnostic, &output.id);
+                        settle_row(
+                            &output.path,
+                            original,
+                            &output.phase,
+                            ledger.roots.contains_key(&diagnostic),
+                            output.outcome["exit_code"] == 0,
+                            || inventory.retain_diagnostic_path(&output.path),
+                            || inventory.reference(&diagnostic, &[]),
+                            || {
+                                inventory.reference(
+                                    &report_root(ReportRoot::Publication, &output.id),
+                                    &[],
+                                )
+                            },
+                        )
+                    })
+                },
+            )
+        },
+        || Ok(()),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Inventory {
+    // verus-boundary 3ae450e4f2f9a11d585730e5aac9e5924188f6746e5d9f392dfd259393639f1c Binds file, JSON and ledger I/O to delivery_identity, checked_report, delivery_role, first_match, delivery_member, summary_excess and held.
+    pub fn acknowledge_delivery(
+        &self,
+        path: &str,
+        digest: &str,
+        artifact_id: u64,
+        artifact_digest: &str,
+    ) -> Result<Value, String> {
+        use super::manifest::seal_policy::{first_match, summary_excess};
+        delivery_identity(artifact_id, || crate::wire::is_digest(artifact_digest))?;
+        let _original = read_guard(&self.root, path)?;
+        let raw = fs::read(no_symlink_parents(&self.root, path)?).map_err(|e| e.to_string())?;
+        let report: Value = checked_report(&sha256(&raw), digest, || decode(&raw))?;
+        let role = delivery_role(
+            report["request"]["request_id"].as_str(),
+            report["request_id"].as_str(),
+        )?;
+        let gate = self.addressed_gate(&[], &[path.into()], &[role.clone()], None, false, true)?;
+        let mut ledger = self.load(&gate)?;
+        let output = first_match(&ledger.outputs, |o| o.path == path).map(|i| &ledger.outputs[i]);
+        let member = delivery_member(
+            ledger.roots.get(&role).map(Vec::as_slice),
+            output.map(|o| (o, o.id.as_str())),
+        )?;
+        let receipt = json!({
+            "schema": "chrono-native-delivery/v1", "report": path, "report_sha256": digest,
+            "artifact_id": artifact_id, "artifact_digest": artifact_digest,
+            "original_outcome": member.outcome, "effects": "delivery-root-release-only",
+            "completion": "not-established"
+        });
+        held(Ok(receipt), |acknowledgement| {
+            ledger.roots.remove(&role);
+            ledger.summaries.push(acknowledgement.clone());
+            let excess = summary_excess(ledger.summaries.len(), self.policy.max_summaries);
+            ledger.summaries.drain(..excess);
+            self.save(&ledger, &gate)
+        })
+    }
 }

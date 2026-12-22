@@ -3956,45 +3956,6 @@ impl Inventory {
         output.creation = None;
         Ok(())
     }
-    pub fn acknowledge_delivery(
-        &self,
-        path: &str,
-        digest: &str,
-        artifact_id: u64,
-        artifact_digest: &str,
-    ) -> Result<Value, String> {
-        if artifact_id == 0 || !crate::wire::is_digest(artifact_digest) {
-            return Err("native artifact delivery identity missing".into());
-        }
-        let _original = read_guard(&self.root, path)?;
-        let raw = fs::read(no_symlink_parents(&self.root, path)?).map_err(|e| e.to_string())?;
-        if sha256(&raw) != digest {
-            return Err("native delivery report digest differs".into());
-        }
-        let report: Value = decode(&raw)?;
-        let request_id = report["request"]["request_id"]
-            .as_str()
-            .or(report["request_id"].as_str())
-            .ok_or("native delivery request identity")?;
-        let role = format!("native-delivery:{request_id}");
-        let gate = self.addressed_gate(&[], &[path.into()], &[role.clone()], None, false, true)?;
-        let mut l = self.load(&gate)?;
-        let o = l
-            .outputs
-            .iter()
-            .find(|o| o.path == path)
-            .ok_or("native delivery output not enrolled")?;
-        if l.roots.get(&role) != Some(&vec![o.id.clone()]) {
-            return Err("native delivery root differs or already released".into());
-        }
-        let acknowledgement = json!({"schema":"chrono-native-delivery/v1","report":path,"report_sha256":digest,"artifact_id":artifact_id,"artifact_digest":artifact_digest,"original_outcome":o.outcome,"effects":"delivery-root-release-only","completion":"not-established"});
-        l.roots.remove(&role);
-        l.summaries.push(acknowledgement.clone());
-        let excess = l.summaries.len().saturating_sub(self.policy.max_summaries);
-        l.summaries.drain(..excess);
-        self.save(&l, &gate)?;
-        Ok(acknowledgement)
-    }
     /// Actual consumers use a shared capability while reading an original.
     pub fn consume(&self, id: &str) -> Result<Lease, String> {
         let gate = self.member_gate(&[id.into()], &[])?;
@@ -4341,7 +4302,12 @@ pub fn unique_path(directory: &Path, prefix: &str, suffix: &str) -> Result<PathB
 #[path = "publication_write.rs"]
 mod publication_write;
 #[cfg(not(verus_keep_ghost))]
-pub use publication_write::{copy_adopted, directory_adopted, write_adopted};
+pub use publication_write::{
+    copy_adopted, current_report_role, directory_adopted, reference_report, settle_report,
+    write_adopted,
+};
+#[cfg(not(verus_keep_ghost))]
+pub(crate) use publication_write::{reference_report_held, report_slot};
 
 /// A registered reader protects an enrolled original. Unknown legacy evidence retains old semantics.
 #[cfg(not(verus_keep_ghost))]
@@ -4981,83 +4947,6 @@ fn publish_original_file(
         true,
         Some(input),
     )
-}
-
-/// Commit exact report edges and the current fixed report slot before publishing its pointer.
-/// Pending native delivery is a distinct explicit root; only its owner may acknowledge/release it.
-#[cfg(not(verus_keep_ghost))]
-pub fn reference_report(
-    root: &Path,
-    slot: &str,
-    original: &str,
-    originals: &[String],
-    pending_native: Option<&str>,
-) -> Result<Option<Lease>, String> {
-    let publisher = report_slot(root, slot)?;
-    reference_report_held(root, slot, original, originals, pending_native)?;
-    Ok(publisher)
-}
-
-#[cfg(not(verus_keep_ghost))]
-pub(crate) fn report_slot(root: &Path, slot: &str) -> Result<Option<Lease>, String> {
-    crate::relative_path(slot)?;
-    Inventory::adopted(root)?
-        .map(|inventory| inventory.address_gate("slot", slot))
-        .transpose()
-}
-
-/// The caller holds report_slot through intent creation, publication and settlement.
-#[cfg(not(verus_keep_ghost))]
-pub(crate) fn reference_report_held(
-    root: &Path,
-    slot: &str,
-    original: &str,
-    originals: &[String],
-    pending_native: Option<&str>,
-) -> Result<(), String> {
-    let Some(inventory) = Inventory::adopted(root)? else {
-        return Ok(());
-    };
-    inventory.dependencies_paths(original, originals)?;
-    // Both old and new originals stay rooted until the fixed pointer was written.
-    inventory.extend_reference_path(&current_report_role(slot), original)?;
-    if let Some(identity) = pending_native {
-        inventory.reference_paths(&format!("native-delivery:{identity}"), &[original.into()])?;
-    }
-    Ok(())
-}
-/// Name of the existing owner of the originals published to a fixed report slot.
-#[cfg(not(verus_keep_ghost))]
-pub fn current_report_role(slot: &str) -> String {
-    format!("current-report:{}", sha256(slot.as_bytes()))
-}
-
-/// Release the previous fixed-slot reference only after its replacement is durably published.
-#[cfg(not(verus_keep_ghost))]
-pub fn settle_report(root: &Path, slot: &str, original: &str) -> Result<(), String> {
-    if let Some(inventory) = Inventory::adopted(root)? {
-        let role = current_report_role(slot);
-        inventory.reference_paths(&role, &[original.into()])?;
-        let gate = inventory.addressed_gate(&[], &[original.into()], &[], None, false, true)?;
-        let ledger = inventory.load(&gate)?;
-        let outputs = ledger.outputs;
-        drop(gate);
-        for output in outputs {
-            let id = &output.id;
-            let diagnostic = format!("consumer:report-recheck:{id}");
-            if output.path == original
-                && matches!(output.phase.as_str(), "released" | "sealing")
-                && ledger.roots.contains_key(&diagnostic)
-            {
-                if output.outcome["exit_code"] != 0 {
-                    inventory.retain_diagnostic_path(&output.path)?;
-                }
-                inventory.reference(&diagnostic, &[])?;
-            }
-            inventory.reference(&format!("consumer:publication-recheck:{id}"), &[])?;
-        }
-    }
-    Ok(())
 }
 
 /// A second domain may remove a copied body/cache only when the final-original

@@ -5072,6 +5072,14 @@
         },
         {
           "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
           "to": "test:read-access-tests"
         }
       ],

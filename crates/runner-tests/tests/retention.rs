@@ -7865,15 +7865,29 @@ fn native_delivery_acknowledgement_releases_only_its_exact_original_and_keeps_fa
     let h = report_host();
     let path = ".chrono-harness/state/preparation/native-delivery.json";
     let raw = serde_json::to_vec(
-        &json!({"request":{"request_id":"native-1"},"response":{"status":"failed"}}),
+        &json!({"request":{"request_id":"native-1"},"request_id":"other","response":{"status":"failed"}}),
     )
     .unwrap();
     publish_owned_original(h.path(), "check-original", path, &raw, json!({"exit":1})).unwrap();
     let slot = ".chrono-harness/state/current.json";
     let slot_owner = reference_report(h.path(), slot, path, &[], Some("native-1")).unwrap();
+    assert!(slot_owner.is_some());
     settle_report(h.path(), slot, path).unwrap();
     drop(slot_owner);
     let inventory = inventory(h.path());
+    assert_eq!(
+        inventory
+            .acknowledge_delivery("missing", "wrong", 0, &"a".repeat(64))
+            .unwrap_err(),
+        "native artifact delivery identity missing"
+    );
+    let current = format!("current-report:{}", chrono_harness::sha256(slot.as_bytes()));
+    let before = ledger(h.path())["roots"][&current].clone();
+    assert_eq!(before.as_array().unwrap().len(), 1);
+    assert_eq!(
+        before,
+        ledger(h.path())["roots"]["native-delivery:native-1"]
+    );
     assert!(
         inventory
             .acknowledge_delivery(path, &"0".repeat(64), 55, &"a".repeat(64))
@@ -7888,6 +7902,15 @@ fn native_delivery_acknowledgement_releases_only_its_exact_original_and_keeps_fa
         .acknowledge_delivery(path, &chrono_harness::sha256(&raw), 55, &"a".repeat(64))
         .unwrap();
     assert_eq!(receipt["original_outcome"]["exit"], 1);
+    assert_eq!(receipt["effects"], "delivery-root-release-only");
+    assert_eq!(receipt["completion"], "not-established");
+    assert_eq!(
+        inventory
+            .acknowledge_delivery(path, &chrono_harness::sha256(&raw), 55, &"a".repeat(64))
+            .unwrap_err(),
+        "native delivery root differs or already released"
+    );
+    assert_eq!(ledger(h.path())["roots"][&current], before);
     assert!(
         ledger(h.path())["roots"]
             .get("native-delivery:native-1")
