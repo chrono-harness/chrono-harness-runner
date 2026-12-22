@@ -29,6 +29,9 @@ fn main() -> ExitCode {
         .open("calls.jsonl")
         .unwrap();
     let row = json!({"name":name,"args":args,"cwd":env::current_dir().unwrap(),
+        "verus":env::var("VERUS").ok(),"home":env::var("HOME").ok(),
+        "cargo_home":env::var("CARGO_HOME").ok(),"rustup_home":env::var("RUSTUP_HOME").ok(),
+        "target":env::var("CARGO_TARGET_DIR").ok(),
         "tmp":env::var("TMPDIR").ok(),"git":env::var("CHRONO_TEST_GIT").ok(),
         "profile":env::var("CHRONO_TEST_GIT_PROFILE_BIN").ok(),"sentinel":env::var("CHECK_TEST_SENTINEL").ok()});
     writeln!(output, "{row}").unwrap();
