@@ -163,16 +163,12 @@ impl SweepReport {
             }),
         }
     }
+    // verus-boundary 619c83632612cb32c5670b2caba93c13c8565894c48982172d6390fdc780d44a Read and update a JSON counter using sweep_counter for format and checked addition.
     fn add(value: &mut Value, amount: u64) -> Result<(), String> {
-        *value = json!(
-            value
-                .as_u64()
-                .ok_or("sweep counter format")?
-                .checked_add(amount)
-                .ok_or("sweep counter overflow; completion not established")?
-        );
+        *value = json!(verified::sweep_counter(value.as_u64(), amount)?);
         Ok(())
     }
+    // verus-boundary a6c9eaec176e4ab0bb5a0dd98471f54be223bccfad5e265a421723ecdc63adb9 Serialize a real observation and pass its byte length and sample counters to sweep_sample. Append or charge the omitted counter as selected.
     fn observation(
         &mut self,
         namespace: &str,
@@ -187,75 +183,85 @@ impl SweepReport {
             .map_err(|e| e.to_string())?
             .len() as u64;
         let samples = &mut self.value["samples"];
-        if verified::observation_bytes_fit(
-            samples["payload_bytes"]
-                .as_u64()
-                .ok_or("sweep sample bytes")?,
+        let used = samples["payload_bytes"].as_u64();
+        let limit = samples["payload_byte_limit"].as_u64();
+        verified::sweep_sample(
+            samples,
+            used,
             bytes,
-            samples["payload_byte_limit"]
-                .as_u64()
-                .ok_or("sweep sample limit")?,
-        ) {
-            Self::add(&mut samples["payload_bytes"], bytes)?;
-            samples["items"]
-                .as_array_mut()
-                .ok_or("sweep samples")?
-                .push(sample);
-        } else {
-            Self::add(&mut samples["omitted"], 1)?;
-        }
-        Ok(())
+            limit,
+            |samples, total| {
+                samples["payload_bytes"] = json!(total);
+                samples["items"]
+                    .as_array_mut()
+                    .ok_or("sweep samples")?
+                    .push(sample);
+                Ok(())
+            },
+            |samples| Self::add(&mut samples["omitted"], 1),
+        )
     }
+    // verus-boundary 23e8f8d6512eff45e56e55636a8c78eb7b86a7769a7ce16c57b4849ee9fdf466 Project the attempted counter and original round through sweep_round. Bind check_rows to ordered costs, retirements and observations, applying sweep_maximum to each measured field.
     fn round(
         &mut self,
         namespace: &str,
         address: &str,
         round: Result<Value, String>,
     ) -> Result<(), String> {
-        Self::add(&mut self.value["observed_work"]["attempted_rounds"], 1)?;
-        let round = match round {
-            Ok(round) => round,
-            Err(error) => {
-                Self::add(&mut self.value["observed_work"]["failed_rounds"], 1)?;
-                return self.observation(
+        let attempt = Self::add(&mut self.value["observed_work"]["attempted_rounds"], 1);
+        verified::sweep_round(
+            attempt.map(|()| self),
+            round,
+            |sweep, round| {
+                Self::add(&mut sweep.value["observed_work"]["reported_rounds"], 1)?;
+                let costs = ["nodes", "metadata_bytes", "verified_bytes"];
+                let sweep = declarations::check_rows(&costs, sweep, |sweep, &field| {
+                    let amount = round[field].as_u64().ok_or("sweep round cost")?;
+                    Self::add(&mut sweep.value["observed_work"][field], amount)?;
+                    let prev = sweep.value["round_maxima"][field].as_u64();
+                    sweep.value["round_maxima"][field] =
+                        json!(verified::sweep_maximum(prev, amount)?);
+                    Ok(sweep)
+                })?;
+                Self::add(
+                    &mut sweep.value["removed_logical_bytes"],
+                    round["removed_logical_bytes"]
+                        .as_u64()
+                        .ok_or("sweep removed logical bytes")?,
+                )?;
+                let retired = round["retired_object_metadata"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let sweep = declarations::check_rows(retired, sweep, |sweep, id| {
+                    sweep.observation(
+                        namespace,
+                        Some(address),
+                        "disposed",
+                        json!({"kind":"object-metadata","id":id,"original":"verified-absent"}),
+                    )?;
+                    Ok(sweep)
+                })?;
+                let kinds = ["disposed", "protected", "accounting_errors"];
+                declarations::check_rows(&kinds, sweep, |sweep, &kind| {
+                    let rows = round[kind].as_array().ok_or("sweep round observations")?;
+                    declarations::check_rows(rows, sweep, |sweep, observation| {
+                        sweep.observation(namespace, Some(address), kind, observation.clone())?;
+                        Ok(sweep)
+                    })
+                })?;
+                Ok(())
+            },
+            |sweep, error| {
+                Self::add(&mut sweep.value["observed_work"]["failed_rounds"], 1)?;
+                sweep.observation(
                     namespace,
                     Some(address),
                     "accounting_errors",
                     json!({"reason":error,"completion":"not-established"}),
-                );
-            }
-        };
-        Self::add(&mut self.value["observed_work"]["reported_rounds"], 1)?;
-        for field in ["nodes", "metadata_bytes", "verified_bytes"] {
-            let amount = round[field].as_u64().ok_or("sweep round cost")?;
-            Self::add(&mut self.value["observed_work"][field], amount)?;
-            let maximum = self.value["round_maxima"][field]
-                .as_u64()
-                .ok_or("sweep round maximum")?;
-            self.value["round_maxima"][field] = json!(maximum.max(amount));
-        }
-        Self::add(
-            &mut self.value["removed_logical_bytes"],
-            round["removed_logical_bytes"]
-                .as_u64()
-                .ok_or("sweep removed logical bytes")?,
-        )?;
-        if let Some(retired) = round["retired_object_metadata"].as_array() {
-            for id in retired {
-                self.observation(
-                    namespace,
-                    Some(address),
-                    "disposed",
-                    json!({"kind":"object-metadata","id":id,"original":"verified-absent"}),
-                )?;
-            }
-        }
-        for kind in ["disposed", "protected", "accounting_errors"] {
-            for observation in round[kind].as_array().ok_or("sweep round observations")? {
-                self.observation(namespace, Some(address), kind, observation.clone())?;
-            }
-        }
-        Ok(())
+                )
+            },
+        )
     }
 }
 
@@ -910,11 +916,15 @@ impl Inventory {
         Ok(true)
     }
 
+    // verus-boundary abb9130cad7a51e9e848a1ae06fa9e9c1674a56e0b4f6162135a7d46bbe4550b Supply the live allowance and monotonic clock to metadata_step after the node check.
     fn metadata_step_available(&self, nodes: usize) -> bool {
-        nodes < self.policy.max_nodes_per_round
-            && self.metadata_room()
-            && self.round_began.get().unwrap().elapsed().as_millis()
-                < self.policy.max_millis_per_round as u128
+        verified::metadata_step(
+            nodes,
+            self.policy.max_nodes_per_round,
+            self.policy.max_millis_per_round,
+            || self.metadata_room(),
+            || self.round_began.get().unwrap().elapsed().as_millis(),
+        )
     }
 
     // Only the external removal owner creates this empty directory. It carries
@@ -1501,6 +1511,7 @@ impl Inventory {
         Ok(errors)
     }
 
+    // verus-boundary 61eecc5d465176d941b43e6a8cf542bebdd7356df02f79b47f67fb7b1b3f6588 Expose the actual budgeted metadata attempt to metadata_result and render the selected fact with the native usage counters.
     fn metadata_round(
         &self,
         action: impl FnOnce(&mut usize) -> Result<bool, String>,
@@ -1512,59 +1523,70 @@ impl Inventory {
                 self.policy.max_metadata_bytes_per_round - self.round_metadata.get().unwrap_or(0),
                 "verified_bytes":0,"removed_logical_bytes":0,
                 "disposed":[],"protected":[],"accounting_errors":[]});
-            match attempt {
-                Ok(true) => round["disposed"] = json!([{"kind":"metadata","original":"verified-absent"}]),
-                Ok(false) => round["protected"] = json!([{"kind":"metadata","reason":"preserved by existing owner guards or round budget"}]),
-                Err(error) => round["accounting_errors"] = json!([{"reason":error,"completion":"not-established"}]),
-            }
+            let (field, fact) = verified::metadata_result(
+                attempt,
+                || ("disposed", json!({"kind":"metadata","original":"verified-absent"})),
+                || ("protected", json!({"kind":"metadata","reason":"preserved by existing owner guards or round budget"})),
+                |error| ("accounting_errors", json!({"reason":error,"completion":"not-established"})),
+            );
+            round[field] = json!([fact]);
             Ok(round)
         })
     }
 
     /// One streamed explicit pass. Each declared address gets one existing
     /// bounded round, without a global cursor, admission lock or retry loop.
+    // verus-boundary 335cd0d31221e89720aefbc4ff0ab280ead2a06c825111180e48082a48660b97 Call the ordinary slot_request path with no selected slots and no observer.
     pub fn maintain_explicit(&self) -> Result<Value, String> {
-        self.maintain_explicit_reporting_at(now()?, None)
+        self.maintain_slots_reporting(&[], None)
     }
     /// Explicitly selected fixed pointers cease to be consumers at the original
     /// creation deadline. Merely changing a maintenance request never changes
     /// the policy digest already bound to existing originals.
+    // verus-boundary 34f2b5e2bc33ff5cdad743b5549d69a500da44394fd765c5bae513f015d8db92 Forward the exact command slot slice to maintain_slots_reporting without a streaming observer.
     pub(crate) fn maintain_local_check_slots(&self, slots: &[String]) -> Result<Value, String> {
         self.maintain_slots_reporting(slots, None)
     }
 
+    // verus-boundary acf0d254a62f7f3227ff22f2bee29351bfa15a1072bd25d1b6fcab2a69f8475b Bind slot_request and slot_sweep to check_rows over the actual paths, clock, per-slot leases and sweep observer. Render each slot_decision in the ordered JSON map.
     pub(crate) fn maintain_slots_reporting(
         &self,
         slots: &[String],
         observer: Option<&mut dyn FnMut(&Value) -> Result<(), String>>,
     ) -> Result<Value, String> {
-        if slots.is_empty() {
-            return self.maintain_explicit_reporting_at(now()?, observer);
-        }
-        if self.policy.max_lifetime_seconds.is_none()
-            || !crate::verified_release::unique_selection(slots, self.policy.max_related_outputs)
-            || slots.len() > self.policy.max_nodes_per_round
-        {
-            return Err("expiring local check slots require a finite creation deadline and a bounded, unique selection".into());
-        }
-        for slot in slots {
-            crate::units::artifact_path(slot)?;
-        }
-        let observed = now()?;
-        let mut decisions = BTreeMap::new();
-        for slot in slots {
-            let outcome = self.with_round_budget(|| self.expire_local_check_slot(slot, observed));
-            decisions.insert(
-                slot,
-                match outcome {
-                    Ok(status) => json!({"status":status}),
-                    Err(error) => json!({"status":"not-established","reason":error}),
+        let selected = verified::slot_request(
+            slots,
+            self.policy.max_lifetime_seconds.is_some(),
+            self.policy.max_related_outputs,
+            self.policy.max_nodes_per_round,
+            |slots| {
+                declarations::check_rows(slots, (), |(), slot| crate::units::artifact_path(slot))
+            },
+        )?;
+        verified::after_observation(now(), |observed| {
+            verified::slot_sweep(
+                selected,
+                observed,
+                |slots, at| {
+                    declarations::check_rows(slots, BTreeMap::new(), |mut decisions, slot| {
+                        let outcome =
+                            self.with_round_budget(|| self.expire_local_check_slot(slot, at));
+                        let (status, reason) = verified::slot_decision(outcome);
+                        let mut decision = json!({"status":status});
+                        if let Some(error) = reason {
+                            decision["reason"] = json!(error);
+                        }
+                        decisions.insert(slot, decision);
+                        Ok(decisions)
+                    })
                 },
-            );
-        }
-        let mut sweep = self.maintain_explicit_reporting_at(observed, observer)?;
-        sweep["local_check_slots"] = json!(decisions);
-        Ok(sweep)
+                |at| self.maintain_explicit_reporting_at(at, observer),
+                |mut sweep, decisions| {
+                    sweep["local_check_slots"] = json!(decisions);
+                    sweep
+                },
+            )
+        })
     }
 
     fn expire_local_check_slot(&self, slot: &str, observed: u64) -> Result<&'static str, String> {
@@ -1737,11 +1759,12 @@ impl Inventory {
 
     /// Stream every declared member and its unabridged original round to the
     /// actual maintain report. The compact sweep's sample ceiling is unchanged.
+    // verus-boundary 2b8359b05d37f1dcaf57a934a485c7d5c5e6be14b663eb26cbe61e1fe4c8b6fe Forward the live observer and an empty slot selection through the ordinary slot_request path.
     pub fn maintain_explicit_observed(
         &self,
         mut observer: impl FnMut(&Value) -> Result<(), String>,
     ) -> Result<Value, String> {
-        self.maintain_explicit_reporting_at(now()?, Some(&mut observer))
+        self.maintain_slots_reporting(&[], Some(&mut observer))
     }
 
     // The explicit sweep already visits every declared object. Quota inputs

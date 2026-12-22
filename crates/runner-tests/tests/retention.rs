@@ -9573,19 +9573,58 @@ fn check_slot_release(local_case: Option<&str>) {
             let (_, plain) = observed_maintenance(root, json!({"operation":"observe-maintenance"}));
             assert!(plain.get("local_check_slots").is_none());
             assert!(root.join(slot).exists());
+            // A valid expired pointer must survive a later invalid path. The
+            // first invalid path is outside state, the second is not relative.
+            let invalid = consumer_call(
+                root,
+                json!({"operation":"maintain","expire_local_check_slots":[slot,"outside.json","../unsafe"]}),
+            );
+            assert_ne!(invalid.exit_code, 0);
+            assert!(
+                invalid
+                    .stderr
+                    .contains("unit reports and collection manifests"),
+                "{}",
+                invalid.stderr
+            );
+            assert!(root.join(slot).exists());
+            let duplicate = consumer_call(
+                root,
+                json!({"operation":"maintain","expire_local_check_slots":[slot,slot]}),
+            );
+            assert_ne!(duplicate.exit_code, 0);
+            assert!(
+                duplicate.stderr.contains("bounded, unique selection"),
+                "{}",
+                duplicate.stderr
+            );
+            assert!(root.join(slot).exists());
+            let other = ".chrono-harness/state/absent.json";
             let request =
-                json!({"operation":"observe-maintenance","expire_local_check_slots":[slot]});
+                json!({"operation":"observe-maintenance","expire_local_check_slots":[slot,other]});
             let busy = inv.consume(&child_id).unwrap();
             let (_, blocked) = observed_maintenance(root, request.clone());
             assert_eq!(
                 blocked["local_check_slots"][slot]["status"],
                 "not-established"
             );
+            assert!(blocked["local_check_slots"][slot]["reason"].is_string());
+            assert_eq!(
+                blocked["local_check_slots"][other],
+                json!({"status":"unoccupied"})
+            );
             assert!(root.join(slot).exists());
             drop(busy);
             let (_, summary) = observed_maintenance(root, request);
             assert!(!root.join(slot).exists(), "{summary}");
-            assert_eq!(summary["local_check_slots"][slot]["status"], "released");
+            assert_eq!(
+                summary["local_check_slots"][slot],
+                json!({"status":"released"})
+            );
+            assert_eq!(
+                summary["local_check_slots"][other],
+                json!({"status":"unoccupied"})
+            );
             assert!(ledger(root)["roots"].get(&role).is_none());
             assert_eq!(fs::read(root.join(&member)).unwrap(), b"judge output");
             return;

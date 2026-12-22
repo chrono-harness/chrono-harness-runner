@@ -1332,6 +1332,166 @@ pub fn global_maintenance(originals: Option<&[String]>) -> (global: bool)
     match originals { None => true, Some(_) => false }
 }
 
+/// An empty request is an ordinary sweep, even without a lifetime policy.
+/// Check every selected path before consulting the clock or touching a slot.
+pub(crate) fn slot_request<'a,V>(slots: &'a [String], finite: bool, related: usize, nodes: usize,
+    validate: V) -> (out: Result<Option<&'a [String]>,String>)
+    where V: FnOnce(&'a [String]) -> Result<(),String>,
+    requires validate.requires((slots,)),
+    ensures if slots.len() == 0 { out == Ok::<Option<&'a [String]>,String>(None) }
+        else if !finite || slots.len() > related || slots.len() > nodes || !unique(slots@) {
+            out is Err && out->Err_0@ == "expiring local check slots require a finite creation deadline and a bounded, unique selection"@
+        } else {
+            match out {
+                Ok(chosen) => chosen == Some(slots) && validate.ensures((slots,),Ok::<(),String>(())),
+                Err(e) => validate.ensures((slots,),Err::<(),String>(e)),
+            }
+        },
+{
+    if slots.is_empty() { return Ok(None); }
+    if !finite || !unique_selection(slots,related) || slots.len() > nodes {
+        return Err("expiring local check slots require a finite creation deadline and a bounded, unique selection".to_string());
+    }
+    validate(slots)?;
+    Ok(Some(slots))
+}
+
+/// A busy slot is a reported decision. It cannot abort other slots or
+/// establish that this generation was released.
+pub(crate) fn slot_decision(attempt: Result<&'static str,String>)
+    -> (out: (&'static str,Option<String>))
+    ensures match attempt {
+        Ok(status) => out == (status,None::<String>),
+        Err(e) => out.0@ == "not-established"@ && out.1 == Some(e),
+    },
+{
+    match attempt {
+        Ok(status) => (status,None),
+        Err(e) => ("not-established",Some(e)),
+    }
+}
+
+/// Expiry and the following sweep use one time observation. Only a successful
+/// sweep can publish slot decisions, and an ordinary sweep has no slot field.
+pub(crate) fn slot_sweep<'a,D,T,E,S,A>(selected: Option<&'a [String]>, observed: u64, expire: E, sweep: S, attach: A)
+    -> (out: Result<T,String>)
+    where E: FnOnce(&'a [String],u64) -> Result<D,String>, S: FnOnce(u64) -> Result<T,String>,
+        A: FnOnce(T,D) -> T,
+    requires selected is Some ==> expire.requires((selected->Some_0,observed)), sweep.requires((observed,)),
+        forall|t:T,d:D| attach.requires((t,d)),
+    ensures if selected is None { sweep.ensures((observed,),out) } else {
+        match out {
+            Err(e) => expire.ensures((selected->Some_0,observed),Err::<D,String>(e))
+                || ((exists|d:D| #[trigger] expire.ensures((selected->Some_0,observed),Ok::<D,String>(d)))
+                    && sweep.ensures((observed,),Err::<T,String>(e))),
+            Ok(report) => exists|d:D,t:T| #[trigger] expire.ensures((selected->Some_0,observed),Ok::<D,String>(d))
+                && #[trigger] sweep.ensures((observed,),Ok::<T,String>(t))
+                && attach.ensures((t,d),report),
+        }
+    },
+{
+    let Some(slots) = selected else { return sweep(observed); };
+    let decisions = expire(slots,observed)?;
+    let report = sweep(observed)?;
+    Ok(attach(report,decisions))
+}
+
+/// Once the node or metadata allowance is exhausted, no deadline observation
+/// is needed. Equality with the deadline already denies a metadata step.
+pub(crate) fn metadata_step<R,C>(nodes: usize, limit: usize, millis: u64,
+    room: R, elapsed: C) -> (ok: bool)
+    where R: FnOnce() -> bool, C: FnOnce() -> u128,
+    requires room.requires(()), elapsed.requires(()),
+    ensures if nodes >= limit { !ok }
+        else { (room.ensures((),false) && !ok)
+            || (room.ensures((),true) && exists|t:u128|
+                #[trigger] elapsed.ensures((),t) && ok == (t < millis)) },
+{
+    nodes < limit && room() && retirement_time_available(false,elapsed(),millis)
+}
+
+pub(crate) fn metadata_result<T,D,P,F>(attempt: Result<bool,String>, disposed: D, protected: P,
+    failed: F) -> (out: T)
+    where D: FnOnce() -> T, P: FnOnce() -> T, F: FnOnce(String) -> T,
+    requires disposed.requires(()), protected.requires(()), forall|e:String| failed.requires((e,)),
+    ensures match attempt {
+        Ok(true) => disposed.ensures((),out),
+        Ok(false) => protected.ensures((),out),
+        Err(e) => failed.ensures((e,),out),
+    },
+{
+    match attempt {
+        Ok(true) => disposed(),
+        Ok(false) => protected(),
+        Err(e) => failed(e),
+    }
+}
+
+pub(crate) fn sweep_counter(current: Option<u64>, amount: u64) -> (out: Result<u64,String>)
+    ensures match current {
+        None => out is Err && out->Err_0@ == "sweep counter format"@,
+        Some(n) => if n as int + amount <= u64::MAX {
+            out is Ok && out->Ok_0 == n as int + amount
+        } else { out is Err && out->Err_0@ == "sweep counter overflow; completion not established"@ },
+    },
+{
+    let Some(n) = current else { return Err("sweep counter format".to_string()); };
+    if amount > u64::MAX - n {
+        return Err("sweep counter overflow; completion not established".to_string());
+    }
+    Ok(n + amount)
+}
+
+/// Charge a whole serialized sample or count one omission. A missing
+/// counter takes precedence over a missing limit.
+pub(crate) fn sweep_sample<S,A,O>(state: S, used: Option<u64>, bytes: u64, limit: Option<u64>,
+    append: A, omit: O) -> (out: Result<(),String>)
+    where A: FnOnce(S,u64) -> Result<(),String>, O: FnOnce(S) -> Result<(),String>,
+    requires forall|n:u64| append.requires((state,n)), omit.requires((state,)),
+    ensures match (used,limit) {
+        (None,_) => out is Err && out->Err_0@ == "sweep sample bytes"@,
+        (Some(_),None) => out is Err && out->Err_0@ == "sweep sample limit"@,
+        (Some(n),Some(max)) => if n as int + bytes <= max {
+            append.ensures((state, (n+bytes) as u64),out)
+        } else { omit.ensures((state,),out) },
+    },
+{
+    let Some(n) = used else { return Err("sweep sample bytes".to_string()); };
+    let Some(max) = limit else { return Err("sweep sample limit".to_string()); };
+    if observation_bytes_fit(n,bytes,max) { append(state,n + bytes) } else { omit(state) }
+}
+
+/// The attempted counter is charged before the outcome is inspected.
+/// Failed rounds never supply successful work measurements.
+pub(crate) fn sweep_round<S,T,R,F>(attempt: Result<S,String>, round: Result<T,String>,
+    reported: R, failed: F) -> (out: Result<(),String>)
+    where R: FnOnce(S,T) -> Result<(),String>, F: FnOnce(S,String) -> Result<(),String>,
+    requires forall|s:S,t:T| reported.requires((s,t)), forall|s:S,e:String| failed.requires((s,e)),
+    ensures match attempt {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(s) => match round {
+            Ok(t) => reported.ensures((s,t),out),
+            Err(e) => failed.ensures((s,e),out),
+        },
+    },
+{
+    let state = attempt?;
+    match round {
+        Ok(t) => reported(state,t),
+        Err(e) => failed(state,e),
+    }
+}
+
+pub(crate) fn sweep_maximum(previous: Option<u64>, amount: u64) -> (out: Result<u64,String>)
+    ensures match previous {
+        None => out is Err && out->Err_0@ == "sweep round maximum"@,
+        Some(n) => out == Ok::<u64,String>(if n >= amount { n } else { amount }),
+    },
+{
+    let Some(n) = previous else { return Err("sweep round maximum".to_string()); };
+    Ok(if amount > n { amount } else { n })
+}
+
 /// The explicit sweep retains bounded observation bytes, without overflowing
 /// when an individual observation cannot fit its remaining report capacity.
 pub fn observation_bytes_fit(used: u64, next: u64, maximum: u64) -> (fits: bool)
