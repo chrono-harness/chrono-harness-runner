@@ -6,8 +6,7 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-#[path = "../../../crates/proofs/identifiers/src/lib.rs"]
-mod identifiers;
+use super::identifiers;
 #[cfg(not(verus_keep_ghost))]
 use chrono_identifiers as identifiers;
 

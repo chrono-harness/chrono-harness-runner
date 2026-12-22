@@ -8,6 +8,9 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 #[path = "../../../.chrono-harness/runner-check/src/policy.rs"]
 mod checkout_policy;
+#[cfg(verus_keep_ghost)]
+#[path = "../../proofs/identifiers/src/lib.rs"]
+mod identifiers;
 
 #[cfg(not(verus_keep_ghost))]
 #[path = "support/cargo_archive_case.rs"]
@@ -63,6 +66,26 @@ fn a_single_unknown_argument_does_not_start_the_native_pipeline(first: &str)
 {
     let kind = checkout_policy::invocation(1, first, "");
     assert(kind is Usage);
+}
+
+#[cfg(verus_keep_ghost)]
+fn sealed_receipts_survive_a_failed_aggregate_without_replaying_runner() {
+    proof {
+        reveal_strlit("passed");
+        reveal_strlit("failed");
+        assert("passed"@[0] != "failed"@[0]);
+    }
+    let rows = vec![
+        ("runner.verify".to_owned(), "failed".to_owned()),
+        ("verify.sealed-member".to_owned(), "passed".to_owned()),
+    ];
+    let (replay, retain) = checkout_policy::report_actions("failed", &rows);
+    assert(!replay);
+    assert(checkout_policy::receipt_id(rows@[1].0@));
+    assert(retain);
+    let failed = vec![("verify.sealed-member".to_owned(), "failed".to_owned())];
+    let (retry, archive) = checkout_policy::report_actions("passed", &failed);
+    assert(!retry && !archive);
 }
 
 fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)

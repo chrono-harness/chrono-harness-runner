@@ -130,6 +130,12 @@ pub mod verified_release;
 pub mod verified_shallow_reads;
 #[cfg(not(all(verus_keep_ghost, feature = "linked-identifiers")))]
 pub mod verified_status;
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+use verified_status::identifiers;
+// The self-check binary runs this policy before dispatching the registered roots.
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+#[path = "../../../.chrono-harness/runner-check/src/policy.rs"]
+mod runner_check_policy;
 // The isolated retention tests use the same identifier and custody checks.
 #[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
 #[path = "../../test-process/src/lib.rs"]
