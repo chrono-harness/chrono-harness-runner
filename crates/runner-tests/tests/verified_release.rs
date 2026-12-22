@@ -804,6 +804,125 @@ fn retirement_selection_preserves_complete_ids_and_duplicate_observations() {
     expect_retirement_id(&pending[2], "");
 }
 
+#[cfg(verus_keep_ghost)]
+fn snapshot_observes_exact_length_and_keeps_the_guard_on_failure() {
+    use policy::scoped_report::{slot_snapshot, snapshot_under_lease};
+    let skip = |_: u64| -> (r: Result<(u8,u64),u8>) requires false, { Err(3u8) };
+    let absent = slot_snapshot(Err((true, 4u8)), skip, 7);
+    let denied = slot_snapshot(Err((false, 4u8)), skip, 7);
+    let directory = slot_snapshot(Ok(None), skip, 7);
+    assert(absent == Ok::<Option<u8>,u8>(None) && directory == absent);
+    assert(denied == Err::<Option<u8>,u8>(4));
+    let changed = slot_snapshot(Ok(Some(7)), |n: u64| -> (r: Result<(u8,u64),u8>)
+        requires n == 8, ensures r == Ok::<(u8,u64),u8>((2,8)), { Ok((2u8,n)) }, 9);
+    let maximum = slot_snapshot(Ok(Some(u64::MAX)), |n: u64| -> (r: Result<(u8,u64),u8>)
+        requires n == u64::MAX, ensures r == Ok::<(u8,u64),u8>((3,u64::MAX)), { Ok((3u8,n)) }, 9);
+    assert(changed == Err::<Option<u8>,u8>(9));
+    assert(maximum == Ok::<Option<u8>,u8>(Some(3)));
+    let failed = snapshot_under_lease(Ok(Some(3u8)), || -> (r: Result<Option<u8>,u8>)
+        ensures r == Err::<Option<u8>,u8>(11), { Err(11u8) });
+    assert(failed == (Some(3u8), None::<u8>, Some(11u8)));
+    let busy = snapshot_under_lease(Err::<Option<u8>,u8>(6),
+        || -> (r: Result<Option<u8>,u8>) requires false, { Ok(None) });
+    assert(busy == (None::<u8>, None::<u8>, Some(6u8)));
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_streams_preserve_only_the_trusted_prefix() {
+    use policy::scoped_report::{stream_pair, before_launch, process_evidence};
+    let skip = || -> (r: Result<u8,u8>) requires false, { Ok(1u8) };
+    let first = stream_pair(Err(3u8), skip);
+    let second = stream_pair(Ok(1u8), || -> (r: Result<u8,u8>)
+        ensures r == Err::<u8,u8>(4), { Err(4u8) });
+    assert(first is Err && first->Err_0.1 == 3 && first->Err_0.2 is None);
+    assert(second is Err && second->Err_0.1 == 4 && second->Err_0.2 == Some(1u8));
+    proof { reveal_strlit("a"); reveal_strlit("b"); assert("a"@[0] != "b"@[0]); }
+    let bad = before_launch(&3u8, ("a","b"), ("b","a"), 7u8, 8u8, skip);
+    let later = before_launch(&3u8, ("a","b"), ("a","a"), 7u8, 8u8, skip);
+    assert(bad is Err && bad->Err_0.1 == 7 && bad->Err_0.2 is None);
+    assert(later is Err && later->Err_0.1 == 8 && later->Err_0.2 == Some(&3u8));
+    let preserved = process_evidence(9u8, Err(11u8));
+    assert(preserved == 9);
+}
+
+#[cfg(verus_keep_ghost)]
+fn restore_rejects_inline_or_wrong_digests_before_later_reads() {
+    use policy::scoped_report::{has_inline, restore_streams, check_stream, restore_launch};
+    broadcast use vstd::array::group_array_axioms;
+    let inline = has_inline([false, false, false, true]);
+    let denied = restore_streams(inline, 1u8, 9u8,
+        |_: u8, _: &'static str| -> (r: Result<u8,u8>) requires false, { Ok(2u8) });
+    assert(denied == Err::<u8,u8>(9));
+    let failed = restore_streams(false, 1u8, 9u8,
+        |state: u8, stream: &'static str| -> (r: Result<u8,u8>)
+            requires state == 1 && stream@ == "stdout"@,
+            ensures r == Err::<u8,u8>(5), { Err(5u8) });
+    assert(failed == Err::<u8,u8>(5));
+    let missing = check_stream("a", "a", None);
+    let exact = check_stream("a", "a", Some("a"));
+    assert(missing is Err && exact is Ok);
+    let unchecked = restore_launch(None, |_: u8| -> (r: Result<(),u8>) requires false, { Err(1u8) });
+    assert(unchecked is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn recovery_checks_seal_and_full_producer_before_reading() {
+    use policy::scoped_report::{read_sealed, large_report, full_bytes};
+    let skip = || -> (r: Result<u8,String>) requires false, { Ok(0u8) };
+    let no_full = |_: u64| -> (r: Result<u8,String>) requires false, { Ok(0u8) };
+    let blocked = read_sealed(false, 67108865, skip, no_full);
+    let exact = read_sealed(true, 67108864, || -> (r: Result<u8,String>)
+        ensures r == Ok::<u8,String>(1), { Ok(1u8) }, no_full);
+    let large = read_sealed(true, 67108865, skip, |n: u64| -> (r: Result<u8,String>)
+        requires n == 67108865, ensures r == Ok::<u8,String>(2), { Ok(2u8) });
+    assert(blocked is Err && exact == Ok::<u8,String>(1) && large == Ok::<u8,String>(2));
+    let admitted = large_report(67108865, Some(67108865), Some(1));
+    let over = large_report(67108865, Some(67108864), Some(1));
+    let duplicate = large_report(67108865, Some(67108865), Some(2));
+    let short = full_bytes(67108864, 67108865, || -> (r: bool) requires false, { true });
+    assert(admitted is Ok && over is Err && duplicate is Err && short is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn transport_failure_skips_only_the_response() {
+    use policy::scoped_report::{recover_identity, validate_local, validate_judge, recovery_bytes};
+    let denied = validate_local(false, false, || -> (r: Result<(),String>) requires false, { Ok(()) });
+    assert(denied is Err);
+    let identity = recover_identity(true, 2, |retained: bool| -> (r: Result<u8,String>)
+        requires retained, ensures r == Ok::<u8,String>(6), { Ok(6u8) },
+        || -> (r: Result<u8,String>) requires false, { Ok(7u8) });
+    assert(identity is Ok && identity->Ok_0.0@ == "check-original"@ && identity->Ok_0.1 == 6);
+    let restored = validate_judge(true, true,
+        || -> (r: Result<u8,u8>) ensures r == Ok::<u8,u8>(2), { Ok(2u8) },
+        || -> (r: Result<u8,u8>) requires false, { Ok(1u8) },
+        |p: &u8| -> (r: Result<(),u8>) requires *p == 2, ensures r == Err::<(),u8>(7), { Err(7u8) },
+        |_: &u8| -> (r: Result<(),u8>) requires false, { Ok(()) });
+    assert(restored == Err::<(),u8>(7));
+    let full = recovery_bytes(3, 5u8, || -> (r: Result<u8,u8>) requires false, { Err(2u8) });
+    assert(full == Ok::<u8,u8>(5));
+}
+
+#[cfg(verus_keep_ghost)]
+fn recovery_does_not_rewrite_or_clear_after_an_error() {
+    use policy::scoped_report::{publish_recovered, clear_recovery};
+    let skip = || -> (r: Result<(),String>) requires false, { Ok(()) };
+    let blocked = publish_recovered(policy::ReportSlot { allowed: false, already_published: false },
+        Some(8u8), |_: Option<u8>| -> (r: Result<(),String>) requires false, { Ok(()) }, skip, skip, skip);
+    assert(blocked is Err);
+    let reused = publish_recovered(policy::ReportSlot { allowed: true, already_published: true },
+        Some(8u8), |d: Option<u8>| -> (r: Result<(),String>) requires d is None, ensures r is Ok, { Ok(()) },
+        skip, || -> (r: Result<(),String>) ensures r is Ok, { Ok(()) },
+        || -> (r: Result<(),String>) ensures r is Ok, { Ok(()) });
+    assert(reused == Ok::<bool,String>(true));
+    let failed = publish_recovered(policy::ReportSlot { allowed: true, already_published: false },
+        Some(8u8), |d: Option<u8>| -> (r: Result<(),String>) requires d == Some(8u8), ensures r is Ok, { Ok(()) },
+        || -> (r: Result<(),String>) ensures r is Err && r->Err_0@ == "disk"@, { Err("disk".to_owned()) },
+        skip, skip);
+    let kept = clear_recovery(failed, Some(3u8),
+        |_: u8| -> (r: Result<(),String>) requires false, { Ok(()) });
+    assert(kept is Err && kept->Err_0@ == "disk"@);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn report_recovery_checks_current_formats_and_exit_boundaries() {
     proof {

@@ -230,6 +230,160 @@ fn scoped_stream_storage_preserves_raw_process_identity_and_detects_bad_original
 }
 
 #[test]
+#[cfg(not(verus_keep_ghost))]
+fn scoped_evidence_preserves_the_first_read_failure_and_the_exact_receipt() {
+    use chrono_harness::scoped_report::{retain_process, retain_process_evidence};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let process = run_process(
+        root,
+        &CommandSpec {
+            program: CHILD.into(),
+            args: vec!["pipe".into()],
+            env: Default::default(),
+            timeout_seconds: 15,
+            output_limit_bytes: 4096,
+        },
+        b"raw\xff",
+    )
+    .unwrap();
+    assert_eq!(process.stdout_bytes, b"EOF:raw\xff");
+    let record = retain_process(root, ".chrono-harness/state/preparation/", &process).unwrap();
+    let out = record["stdout_original"]["path"].as_str().unwrap();
+    let err = record["stderr_original"]["path"].as_str().unwrap();
+    let mut with_launch = record.clone();
+    with_launch["launch_original"] = json!({
+        "path": "launch", "sha256": chrono_harness::sha256(b"{}")
+    });
+    for (raw, expected) in [
+        (
+            &b"damaged"[..],
+            "judge launch original digest mismatch: launch",
+        ),
+        (&b"{}"[..], "launch evidence decode"),
+    ] {
+        let mut paths = Vec::new();
+        let error = chrono_harness::scoped_report::restore_process(&with_launch, |original| {
+            paths.push(original.path.clone());
+            match original.path.as_str() {
+                "launch" => Ok(raw.to_vec()),
+                _ => chrono_harness::prepared::read_original(root, original, None),
+            }
+        })
+        .unwrap_err();
+        assert!(error.starts_with(expected), "{error}");
+        assert_eq!(paths, [out, err, "launch"]);
+    }
+    let failure = |receipt: &chrono_harness::ProcessResult, stderr: &str| -> Value {
+        let error = retain_process_evidence(
+            root,
+            receipt,
+            out,
+            stderr,
+            ".chrono-harness/state/missing.launch",
+        )
+        .unwrap_err();
+        serde_json::from_str(error.strip_prefix("E_PROCESS_EVIDENCE: ").unwrap()).unwrap()
+    };
+
+    let mut wrong = process.clone();
+    wrong.stdout_sha256 = "0".repeat(64);
+    wrong.stderr_sha256 = "1".repeat(64);
+    let missing = failure(&wrong, ".chrono-harness/state/missing.stderr");
+    assert!(
+        missing["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("cannot retain judge stderr")
+    );
+    assert_eq!(missing["stdout_original"], record["stdout_original"]);
+    assert_eq!(
+        missing["process"],
+        json!(wrong),
+        "a codec error cannot replace the original"
+    );
+
+    let both = failure(&wrong, err);
+    assert!(
+        both["message"]
+            .as_str()
+            .unwrap()
+            .contains("pre-registered stdout digest")
+    );
+    assert!(both["stdout_original"].is_null());
+    wrong.stdout_sha256 = process.stdout_sha256.clone();
+    let second = failure(&wrong, err);
+    assert!(
+        second["message"]
+            .as_str()
+            .unwrap()
+            .contains("pre-registered stderr digest")
+    );
+    assert_eq!(second["stdout_original"], record["stdout_original"]);
+    let launch = failure(&process, err);
+    assert!(
+        launch["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("cannot retain judge launch")
+    );
+    assert_eq!(launch["stdout_original"], record["stdout_original"]);
+    assert_eq!(launch["evidence_paths"]["stderr"], err);
+    assert_eq!(
+        launch["evidence_paths"]["launch"],
+        ".chrono-harness/state/missing.launch"
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn scoped_restore_reads_in_order_and_stops_on_the_first_invalid_original() {
+    use chrono_harness::scoped_report::restore_process;
+    use chrono_harness::sha256;
+    let mut record = json!({
+        "stdout_original": {"path": "out", "sha256": sha256(b"out")},
+        "stderr_original": {"path": "err", "sha256": sha256(b"err")},
+        "stdout_sha256": sha256(b"out"),
+        "stderr_sha256": sha256(b"err")
+    });
+    for key in ["stdout", "stderr", "stdout_bytes", "stderr_bytes"] {
+        record[key] = Value::Null;
+        let error =
+            restore_process(&record, |_| panic!("inline stream caused a read")).unwrap_err();
+        assert_eq!(
+            error,
+            "retained judge process cannot contain inline streams"
+        );
+        record.as_object_mut().unwrap().remove(key);
+    }
+    let mut calls = Vec::new();
+    let error = restore_process(&record, |o| {
+        calls.push(o.path.clone());
+        Err("read failed".into())
+    })
+    .unwrap_err();
+    assert_eq!(error, "read failed");
+    assert_eq!(calls, ["out"]);
+    calls.clear();
+    let error = restore_process(&record, |o| {
+        calls.push(o.path.clone());
+        Ok(b"out".to_vec())
+    })
+    .unwrap_err();
+    assert_eq!(error, "judge stderr original digest mismatch: err");
+    assert_eq!(calls, ["out", "err"]);
+    calls.clear();
+    record["stdout_sha256"] = json!(123);
+    let error = restore_process(&record, |o| {
+        calls.push(o.path.clone());
+        Ok(b"out".to_vec())
+    })
+    .unwrap_err();
+    assert_eq!(error, "judge stdout original digest mismatch: out");
+    assert_eq!(calls, ["out"]);
+}
+
+#[test]
 fn collection_reader_admits_original_lengths_before_consuming_binary_frames() {
     use chrono_harness::{prepared, retained_artifacts::session, scoped_report};
     let dir = tempfile::tempdir().unwrap();
