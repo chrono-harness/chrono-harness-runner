@@ -2398,6 +2398,19 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
     );
     fs::remove_file(&original_file).unwrap();
     fs::rename(&saved_file, &original_file).unwrap();
+    let mut wrong_field = recovery.clone();
+    wrong_field["recovery"] = wrong_field["report"].take();
+    fs::write(&request_path, serde_json::to_vec(&wrong_field).unwrap()).unwrap();
+    assert_eq!(recover().status.code(), Some(2));
+    let mut bounded = serde_json::to_vec(&recovery).unwrap();
+    assert!(bounded.len() < 65536);
+    bounded.resize(65537, b' ');
+    fs::write(&request_path, &bounded).unwrap();
+    let oversized = recover();
+    assert_eq!(oversized.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&oversized.stderr).contains("retention request bound"));
+    assert_eq!(fs::read(&slot).unwrap(), previous);
+    fs::write(&request_path, &bounded[..65536]).unwrap();
     let recovered = recover();
     assert!(
         recovered.status.success(),
@@ -2405,6 +2418,12 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         String::from_utf8_lossy(&recovered.stderr)
     );
     let receipt: Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert_eq!(receipt["schema"], "chrono-report-recovery/v1");
+    assert_eq!(receipt["status"], "recovered");
+    assert_eq!(receipt["report"], recovery["report"]);
+    assert_eq!(receipt["slot"], ".chrono-harness/state/check.json");
+    assert_eq!(receipt["judge_dispatch"], "not-performed");
+    assert_eq!(receipt["already_published"], false);
     assert_eq!(receipt["original_exit_code"], 0);
     let reference: Value = serde_json::from_slice(&fs::read(&slot).unwrap()).unwrap();
     assert_eq!(reference["original"], recovery["report"]);
@@ -2413,6 +2432,7 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         original_raw
     );
     let report: Value = serde_json::from_slice(&original_raw).unwrap();
+    assert_eq!(receipt["request_id"], report["request"]["request_id"]);
     let stream = &report["judge"]["stdout_original"];
     let stream_path = dir.path().join(stream["path"].as_str().unwrap());
     let stream_raw = fs::read(&stream_path).unwrap();
@@ -2423,10 +2443,15 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         "stream corruption rejects even an existing pointer"
     );
     fs::write(&stream_path, stream_raw).unwrap();
+    let replay = recover();
     assert!(
-        recover().status.success(),
+        replay.status.success(),
         "same-original recovery is idempotent"
     );
+    let repeated: Value = serde_json::from_slice(&replay.stdout).unwrap();
+    assert_eq!(repeated["already_published"], true);
+    assert_eq!(repeated["report"], receipt["report"]);
+    assert_eq!(repeated["judge_dispatch"], "not-performed");
     let unfinished = ".chrono-harness/state/preparation/unfinished-report.json";
     let publication = chrono_harness::retained_artifacts::retention::create_adopted_for_consumer(
         dir.path(),

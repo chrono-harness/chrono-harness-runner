@@ -805,6 +805,99 @@ fn retirement_selection_preserves_complete_ids_and_duplicate_observations() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn recovery_dispatch_preserves_the_original_and_its_only_receipt(original: u64, receipt: Result<u8,u8>) {
+    use policy::commands::{Request, Evidence, machine_guard, dispatch};
+    let request: Request<u8,u8,u8,u64> = Request::RecoverReport { recovery: original };
+    let guard = machine_guard(&request, || -> (out: Result<u8,String>) requires false, { Ok(0) });
+    assert(guard == Ok::<Option<u8>, String>(None));
+    let response = dispatch(request,
+        |_: Option<Vec<String>>, _: Vec<String>| -> (out: Result<u8,u8>) requires false, { Ok(1) },
+        |_: Evidence, _: Option<Vec<String>>| -> (out: Result<u8,u8>) requires false, { Ok(2) },
+        |_: Evidence| -> (out: Result<u8,u8>) requires false, { Ok(3) },
+        |_: Evidence, _: Evidence, _: String| -> (out: Result<u8,u8>) requires false, { Ok(4) },
+        |_: u8, _: Vec<String>, _: u8, _: String, _: String, _: u64, _: Option<u8>, _: bool,
+            _: String| -> (out: Result<u8,u8>) requires false, { Ok(5) },
+        |_: String, _: String, _: u64, _: String| -> (out: Result<u8,u8>) requires false, { Ok(6) },
+        |id: u64| -> (out: Result<u8,u8>) requires id == original, ensures out == receipt, { receipt });
+    assert(response == receipt);
+}
+
+#[cfg(verus_keep_ghost)]
+fn maintenance_lock_and_expiry_reject_conflicts(slots: Vec<String>)
+    requires slots.len() > 0,
+{
+    use policy::commands::{maintenance, acquire_root};
+    let skip = || -> (r: Result<u8,String>) requires false, { Ok(0) };
+    let no_paths = |_: Vec<String>| -> (r: Result<u8,String>) requires false, { Ok(1) };
+    let nested = acquire_root(true, skip);
+    assert(nested is Err);
+    let conflict = maintenance(Some(Vec::new()), slots, no_paths, skip, no_paths);
+    assert(conflict is Err && conflict->Err_0@ == "a selected-original round cannot expire local report slots"@);
+    let selected = maintenance(Some(Vec::new()), Vec::new(),
+        |paths: Vec<String>| -> (r: Result<u8,String>) requires paths.len() == 0,
+            ensures r == Ok::<u8,String>(2), { Ok(2) }, skip, no_paths);
+    assert(selected == Ok::<u8,String>(2));
+}
+
+#[cfg(verus_keep_ghost)]
+fn release_requires_only_the_three_exact_fields(name: &str, sha: &str, other: &str)
+    requires sha@ != other@,
+{
+    use policy::commands::release_receipt;
+    let skip = || -> (r: Result<u8,String>) requires false, { Ok(1) };
+    let extra = release_receipt(4, Some(name), Some(sha), Some("released"), name, sha, skip);
+    let rebound = release_receipt(3, Some(name), Some(other), Some("released"), name, sha, skip);
+    let valid = release_receipt(3, Some(name), Some(sha), Some("released"), name, sha,
+        || -> (r: Result<u8,String>) ensures r == Ok::<u8,String>(7), { Ok(7) });
+    assert(extra is Err && rebound is Err && valid == Ok::<u8,String>(7));
+}
+
+#[cfg(verus_keep_ghost)]
+fn retention_limits_short_circuit_before_read_or_decode(bytes: Vec<u8>, request: &[u8])
+    requires bytes.len() == 9, request.len() == 65537,
+{
+    use policy::commands::{bounded_input, read_limit, request_bytes};
+    let maximum = read_limit(u64::MAX);
+    assert(maximum == u64::MAX);
+    let skip = |_: u64| -> (r: Result<Vec<u8>,String>) requires false, { Ok(Vec::new()) };
+    let denied = bounded_input(false, 0, 8, "file", "size", skip);
+    let large = bounded_input(true, 9, 8, "file", "size", skip);
+    let grown = bounded_input(true, 8, 8, "file", "size",
+        |limit: u64| -> (r: Result<Vec<u8>,String>) requires limit == 9,
+            ensures r == Ok::<Vec<u8>,String>(bytes), { Ok(bytes) });
+    assert(denied is Err && denied->Err_0@ == "file"@ && large is Err && large->Err_0@ == "file"@);
+    assert(grown is Err && grown->Err_0@ == "size"@);
+    let invalid = request_bytes(request, |_: &[u8]| -> (r: Result<u8,String>) requires false, { Ok(0) });
+    assert(invalid is Err && invalid->Err_0@ == "retention request bound"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn delivery_retains_reference_failure_before_artifact_identity(error: String, path: &str) {
+    use policy::commands::{delivery_path, delivery_source, upload_identity};
+    let slot = delivery_path("collect", Some(path), Some("fallback"), None, None, None);
+    assert(slot == Ok::<&str,&str>(path));
+    let failed = delivery_source(Some("ref"), "ref", Some(path), Some("fallback"),
+        || -> (r: Result<u8,String>) ensures r == Err::<u8,String>(error), { Err(error) },
+        |_: &str| -> (r: Result<u8,String>) requires false, { Ok(1) });
+    assert(failed == Err::<u8,String>(error));
+    let skip = || -> (r: Option<String>) requires false, { None };
+    let absent = upload_identity(None, skip);
+    let invalid = upload_identity(Some(Err(())), skip);
+    assert(absent == Err::<(u64,String),&str>("upload action artifact id missing"));
+    assert(invalid == Err::<(u64,String),&str>("upload action artifact id invalid"));
+}
+
+#[cfg(verus_keep_ghost)]
+fn default_policy_preserves_staging_failure(error: String) {
+    use policy::commands::install_policy;
+    let failed = install_policy(true, String::new(), String::new(),
+        || -> (r: Result<u8,String>) ensures r == Err::<u8,String>(error), { Err(error) },
+        |_: u8| -> (r: bool) requires false, { false },
+        || -> (r: bool) requires false, { true });
+    assert(failed == Err::<(),String>(error));
+}
+
+#[cfg(verus_keep_ghost)]
 fn snapshot_observes_exact_length_and_keeps_the_guard_on_failure() {
     use policy::scoped_report::{slot_snapshot, snapshot_under_lease};
     let skip = |_: u64| -> (r: Result<(u8,u64),u8>) requires false, { Err(3u8) };

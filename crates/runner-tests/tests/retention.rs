@@ -8033,6 +8033,12 @@ fn native_upload_cli_consumes_current_reference_and_rejects_pointer_digest_drift
             .get("native-delivery:native-cli")
             .is_some()
     );
+    let mixed =
+        json!({"schema":chrono_harness::units::REPORT_REFERENCE,"retained_report":original});
+    fs::write(h.path().join(slot), serde_json::to_vec(&mixed).unwrap()).unwrap();
+    let bad_reference = call("all");
+    assert_eq!(bad_reference.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_reference.stderr).contains("delivery report reference"));
     fs::write(h.path().join(slot), pointer("0".repeat(64))).unwrap();
     assert_eq!(call("all").status.code(), Some(2));
     assert!(
@@ -8064,6 +8070,11 @@ fn native_upload_cli_consumes_current_reference_and_rejects_pointer_digest_drift
     );
     let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(receipt["original_outcome"]["exit"], 1);
+    assert_eq!(receipt["report"], original);
+    assert_eq!(receipt["report_sha256"], chrono_harness::sha256(&raw));
+    assert_eq!(receipt["artifact_digest"], "a".repeat(64));
+    assert_eq!(receipt["effects"], "delivery-root-release-only");
+    assert_eq!(receipt["completion"], "not-established");
     assert_eq!(receipt["artifact_id"], 1234);
     assert!(
         ledger(h.path())["roots"]
@@ -10442,6 +10453,30 @@ fn declared_consumer_cli_protects_existing_original_and_requires_real_release() 
     assert_eq!(maintain_fixture_to(h.path(), 1), 1);
     let not_released = consumer_release(h.path(), &declaration, "unresolved");
     assert_eq!(consumer_call(h.path(), not_released).exit_code, 2);
+    let mut wrong_pointer = consumer_release(h.path(), &declaration, "released");
+    wrong_pointer["pointer"] = json!("/missing");
+    assert_eq!(consumer_call(h.path(), wrong_pointer).exit_code, 2);
+    let receipt_path = h.path().join("repair-result.json");
+    let exact: Value = serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    for field in ["consumer", "declaration_sha256", "extra"] {
+        let mut value = exact.clone();
+        value["repair"][field] = json!("different");
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let mut wrong = consumer_release(h.path(), &declaration, "released");
+        fs::write(&receipt_path, &bytes).unwrap();
+        wrong["receipt"]["sha256"] = json!(chrono_harness::sha256(&bytes));
+        let rejected = consumer_call(h.path(), wrong);
+        assert_eq!(rejected.exit_code, 2);
+        assert!(
+            rejected
+                .stderr
+                .contains("responsible consumer has not released this exact declaration")
+        );
+        assert_eq!(
+            ledger(h.path())["roots"]["consumer:required-recheck"],
+            json!([id])
+        );
+    }
     let reader = inventory(h.path()).consume(&id).unwrap();
     let release = consumer_release(h.path(), &declaration, "released");
     assert_eq!(consumer_call(h.path(), release.clone()).exit_code, 2);
