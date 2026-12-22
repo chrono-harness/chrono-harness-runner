@@ -120,4 +120,148 @@ fn existing_capability_is_reused_at_capacity() {
     assert(same is Ok && full is Err && failed is Err && failed->Err_0@ == "duplicate"@);
 }
 
+fn frontier_counts_distinct_parents_and_the_current_output() {
+    let exact = graph_room(1,2,4);
+    let extra = graph_room(1,3,4);
+    let huge = graph_room(1,usize::MAX,usize::MAX);
+    let full = graph_room(4,0,4);
+    assert(exact && !extra && !huge && !full);
+    let failed = search(0u8,4,|_:u8| -> (r:Result<Visit<u8,u8>,String>)
+        ensures r is Err && r->Err_0@ == "read failed"@, { Err("read failed".to_string()) });
+    assert(failed is Err);
+}
+
+fn old_incoming_edges_are_not_authority() {
+    let unused = |_:u8| -> Result<Visit<u8,u8>,String> requires false, { panic!(); };
+    let stale = discover(4u8,true,false,"publishing",false,unused);
+    let unsealed = discover(4u8,false,false,"released",false,unused);
+    let wrong_phase = discover(4u8,true,true,"sealing",true,unused);
+    assert(stale == Ok::<Visit<u8,u8>,String>(Visit::Skip(4)));
+    assert(unsealed is Err && wrong_phase is Err);
+    let direct = preferred(Some(7u8),Some(1u8));
+    let next = preferred(None,Some(1u8));
+    assert(direct == Some(7u8) && next == Some(1u8));
+}
+
+fn discovery_does_not_grant_a_lease_to_an_ancestor() {
+    let row = Address { path:"a", physical:"i", lease:"p", lease_id:"v", window:None };
+    let replaced = Address { path:"a", physical:"i", lease:"p", lease_id:"x", window:None };
+    let no_lease = || -> Result<u8,String> requires false, { panic!(); };
+    let old = original_lease(Some(9u8),"parent","leaf",&replaced,&row,no_lease);
+    let bad = original_lease(None,"leaf","leaf",&replaced,&row,no_lease);
+    let ok = original_lease(None,"leaf","leaf",&row,&row,
+        || -> (out:Result<u8,String>) ensures out == Ok::<u8,String>(6), { Ok(6) });
+    let physical = recovery_identity("new","old");
+    assert(old == Ok::<Option<u8>,String>(Some(9)));
+    assert(bad is Err && physical is Err && ok == Ok::<Option<u8>,String>(Some(6)));
+}
+
+fn direct_members_need_the_reverse_role() {
+    let no_more = |_:u8| -> (u8,usize) requires false, { panic!(); };
+    let no_check = |_:u8| -> Result<u8,String> requires false, { panic!(); };
+    let one_way = owner_or_parents(5u8,true,false,no_more,no_check);
+    let member = owner_or_parents(5u8,true,true,no_more,
+        |s:u8| -> (out:Result<u8,String>) requires s == 5,
+            ensures out is Err && out->Err_0@ == "path"@, { Err("path".to_string()) });
+    let indirect = owner_or_parents(5u8,false,true,
+        |s:u8| -> (out:(u8,usize)) requires s == 5, ensures out == (6u8,2usize), { (6,2) },no_check);
+    assert(one_way is Err && one_way->Err_0@ == "existing consumer membership is not reciprocal"@);
+    assert(member is Err && member->Err_0@ == "path"@);
+    assert(indirect == Ok::<Visit<u8,u8>,String>(Visit::Expand(6,2)));
+}
+
+fn the_path_must_end_at_the_original() {
+    let terminal = |_:&'static str| -> (r:Option<Option<&'static str>>)
+        ensures r == Some(None::<&str>), { Some(None) };
+    let direct = recovery_path("leaf","leaf",1,terminal);
+    let wrong = recovery_path("owner","leaf",1,terminal);
+    let no_slot = recovery_path("leaf","leaf",0,terminal);
+    let missing = recovery_path("leaf","leaf",1,
+        |_:&'static str| -> (r:Option<Option<&'static str>>) ensures r is None, { None });
+    proof {
+        assert forall|ids:Seq<&'static str>, member:&str|
+            #[trigger] chain(ids,member,terminal) implies ids.len() == 1 by {
+            if ids.len() > 1 {
+                assert(terminal.ensures((ids[0],),Some(Some(ids[1]))));
+            }
+        }
+    }
+    assert(direct is Ok && direct->Ok_0.len() == 1);
+    assert(wrong is Err && wrong->Err_0@ == "existing consumer reference path is incomplete"@);
+    assert(missing is Err && no_slot is Err);
+    assert(no_slot->Err_0@ == "existing consumer path exceeds related retention graph capacity"@);
+}
+
+fn changed_lifetime_only_matters_at_the_locked_original() {
+    let prior = Address { path:"p", physical:"i", lease:"m", lease_id:"l", window:Some((Some(1),2)) };
+    let later = Address { path:"p", physical:"i", lease:"m", lease_id:"l", window:Some((Some(1),3)) };
+    let lost = Address { path:"p", physical:"i", lease:"m", lease_id:"l", window:Some((None,2)) };
+    let initial = matches_address(&prior,&later,false);
+    let missing_birth = matches_address(&prior,&lost,true);
+    let leaf = recheck_row("released",true,false,Some(true),None,"leaf","leaf",&later,&prior);
+    let ancestor = recheck_row("released",true,true,None,Some(true),"root","leaf",&later,&prior);
+    let direct = recheck_row("released",true,true,None,None,"leaf","leaf",&prior,&prior);
+    assert(initial && !missing_birth && direct is Ok && ancestor is Ok);
+    assert(leaf is Err && leaf->Err_0@ == "existing consumer original address or lifetime changed"@);
+}
+
+fn locked_policy_seal_membership_and_edges_fail_in_order() {
+    let row = Address { path:"p", physical:"i", lease:"m", lease_id:"l", window:None };
+    let policy = recovery_output("old","new",None::<u8>);
+    let absent = recovery_output("old","old",None::<u8>);
+    let phase = recheck_row("released",false,false,None,Some(false),"a","b",&row,&row);
+    let role = recheck_row("released",true,false,None,Some(false),"a","b",&row,&row);
+    let parent = recheck_row("released",true,false,Some(false),Some(true),"a","b",&row,&row);
+    let child = recheck_row("released",true,true,Some(true),Some(false),"a","b",&row,&row);
+    assert(policy is Err && policy->Err_0@ == "retention policy migration required; original record preserved"@);
+    assert(absent is Err && absent->Err_0@ == "existing consumer original unavailable"@);
+    assert(phase is Err && phase->Err_0@ == "existing consumer original is not a sealed released output"@);
+    assert(role is Err && role->Err_0@ == "existing consumer membership is not reciprocal"@);
+    assert(parent is Err && child is Err && parent->Err_0@ == "existing consumer reference path changed"@);
+}
+
+fn locked_reads_cannot_skip_a_failed_middle_row() {
+    let ids = vec!["root","middle","leaf"];
+    let read = |p:Option<&str>, id:&str, c:Option<&str>| -> (r:Result<(),String>)
+        ensures if id@ == "middle"@ && p is Some && p->Some_0@ == "root"@
+            && c is Some && c->Some_0@ == "leaf"@ {
+            r is Err && r->Err_0@ == "middle failed"@
+        } else { r is Ok },
+    {
+        if let (Some(a),Some(b)) = (p,c) {
+            if id == "middle" && a == "root" && b == "leaf" { return Err("middle failed".to_string()); }
+        }
+        Ok(())
+    };
+    let gone = recheck_path(false,&ids,read);
+    let error = recheck_path(true,&ids,read);
+    assert(gone is Err && gone->Err_0@ == "existing consumer membership changed"@);
+    proof {
+        if error is Ok {
+            assert(read.ensures(neighbors(ids@,1),Ok(())));
+        } else {
+            let index = choose|i:int| 0 <= i < ids.len()
+                && read.ensures(#[trigger] neighbors(ids@,i),Err(error->Err_0));
+            assert(index == 0 || index == 1 || index == 2);
+        }
+    }
+    assert(error is Err && error->Err_0@ == "middle failed"@);
+}
+
+fn recovery_stops_before_owner_or_descriptor_handoff() {
+    let no_owner = || -> Result<(),String> requires false, { panic!(); };
+    let owner = || -> (r:Result<(),String>) ensures r is Ok, { Ok(()) };
+    let descriptor = |_:&u8| -> (r:Result<(),String>) ensures r is Ok, { Ok(()) };
+    let bad = finish_recovery(Err("path".to_string()),no_owner,Some(5u8),descriptor);
+    let stale = finish_recovery(Ok(()),|| -> (r:Result<(),String>)
+        ensures r is Err && r->Err_0@ == "owner"@, { Err("owner".to_string()) },None,descriptor);
+    let absent = finish_recovery(Ok(()),owner,None,descriptor);
+    let busy = finish_recovery(Ok(()),owner,Some(5u8),|v:&u8| -> (r:Result<(),String>)
+        requires *v == 5, ensures r is Err && r->Err_0@ == "lease"@, { Err("lease".to_string()) });
+    let granted = finish_recovery(Ok(()),owner,Some(5u8),descriptor);
+    assert(bad is Err && bad->Err_0@ == "path"@ && stale is Err && stale->Err_0@ == "owner"@);
+    assert(absent is Err && busy is Err && busy->Err_0@ == "lease"@);
+    assert(granted == Ok::<u8,String>(5));
+}
+
 }
