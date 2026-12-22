@@ -109,6 +109,49 @@ fn only_a_requested_first_source_is_an_original(first: String, dep: String, a: V
 }
 
 #[cfg(verus_keep_ghost)]
+fn native_preflight_keeps_the_first_failure() {
+    let fixture = || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(14), { Err(14u8) };
+    let fmt = || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(15), { Err(15u8) };
+    let build = || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(16), { Err(16u8) };
+    let ok = || -> (r: Result<(), u8>) ensures r is Ok, { Ok(()) };
+    let skip = || -> (r: Result<(), u8>) requires false, { Ok(()) };
+    let first = native::preflight(true, fixture, skip, skip);
+    let second = native::preflight(true, ok, fmt, skip);
+    let current = native::preflight(false, skip, fmt, skip);
+    let last = native::preflight(false, skip, ok, build);
+    let all = native::preflight(true, ok, ok, ok);
+    assert(first == Err::<(), u8>(14));
+    assert(second == Err::<(), u8>(15) && current == second);
+    assert(last == Err::<(), u8>(16) && all is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn native_launch_and_progress_preserve_the_first_error() {
+    let skip = |_: u8| -> (r: Result<u8, u8>) requires false, { Ok(0u8) };
+    let reject = |value: u8| -> (r: Result<u8, u8>)
+        ensures r == Err::<u8, u8>(value), { Err(value) };
+    let spawn = native::wait_after_spawn(Err(37u8), skip);
+    let wait = native::wait_after_spawn(Ok(9u8), reject);
+    let ordinary = policy::route_progress(false, 4u8, skip);
+    let redirected = policy::route_progress(true, 5u8, reject);
+    assert(spawn == Err::<u8, u8>(37) && wait == Err::<u8, u8>(9));
+    assert(ordinary == Ok::<u8, u8>(4) && redirected == Err::<u8, u8>(5));
+}
+
+#[cfg(verus_keep_ghost)]
+fn native_completion_distinguishes_child_status_and_io() {
+    use native::CheckFailure;
+    let silent = |_: u8| requires false, {};
+    let ok = native::native_status(Ok(()), silent);
+    let child = native::native_status(Err(CheckFailure::Child(37)), silent);
+    let io = native::native_status(Err(CheckFailure::Io(17u8)), |e: u8| requires e == 17, {});
+    assert(ok == 0 && child == 37 && io == 1);
+    let missing = runner_check_main::exec_failure_code(true);
+    let denied = runner_check_main::exec_failure_code(false);
+    assert(missing == 127 && denied == 126);
+}
+
+#[cfg(verus_keep_ghost)]
 fn original_collection_stops_at_the_first_failure() {
     let append = || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(19), { Err(19u8) };
     let failed = native::collect(true,
