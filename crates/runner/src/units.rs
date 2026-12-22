@@ -42,6 +42,8 @@ use vstd::std_specs::btree::{btree_map_wf, btree_set_inv};
 use vstd::std_specs::cmp::OrdSpec;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::iter::IteratorSpec;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 #[cfg(not(verus_keep_ghost))]
 pub const PROTOCOL: &str = "chrono-ci-judge/v2";
@@ -58,6 +60,7 @@ pub struct ReportReference {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0431f176435e62aaca2594edb4c59fab877473f21c1983acfeca6816d126ce7f Decode the optional JSON string for publication_mode and own its error text.
 pub fn reference_publication(config: &CheckConfig) -> Result<bool, String> {
     publication_mode(
         &config.schema,
@@ -358,9 +361,117 @@ pub fn reserved_family(path: &[u8]) -> (reserved: bool)
         || literal_prefix(path, ".chrono-harness/state/base-".as_bytes())
 }
 
+pub fn admit_id(value: &str) -> (out: Result<(), &str>)
+    ensures match out {
+        Ok(()) => identifiers::identifier(value.spec_bytes()),
+        Err(bad) => !identifiers::identifier(value.spec_bytes()) && bad@ == value@,
+    },
+{
+    if identifiers::valid_id(value.as_bytes()) { Ok(()) } else { Err(value) }
+}
+
+pub open spec fn state_prefix(path: &str) -> bool {
+    byte_prefix(path.spec_bytes(), vstd::utf8::encode_utf8(".chrono-harness/state/"@))
+}
+
+pub open spec fn artifact_result(path: &str, relative: Result<(), String>,
+    out: Result<(), String>) -> bool
+{
+    if relative is Err || state_prefix(path) { out == relative }
+    else { out is Err && out->Err_0@ ==
+        "unit reports and collection manifests must reside in .chrono-harness/state/"@ }
+}
+
+/// Preserve the relative-path error even if the state prefix is also absent.
+pub fn admit_artifact(path: &str, relative: Result<(), String>) -> (out: Result<(), String>)
+    ensures artifact_result(path, relative, out),
+{
+    if relative.is_err() { return relative; }
+    if !literal_prefix(path.as_bytes(), ".chrono-harness/state/".as_bytes()) {
+        return Err("unit reports and collection manifests must reside in .chrono-harness/state/".to_string());
+    }
+    relative
+}
+
+#[verifier::prophetic]
+pub open spec fn projected<'a, F>(split: F, value: String, parts: Vec<&'a [u8]>) -> bool
+    where F: Fn(&'a str) -> Vec<&'a [u8]>,
+{
+    exists|s: &'a str| s@ == value@ && #[trigger] split.ensures((s,), parts)
+}
+
+#[verifier::prophetic]
+pub open spec fn collection_result<'a, F>(manifest: &'a str, report: &'a str,
+    units: &'a [String], split: F, paths: Seq<Vec<&'a [u8]>>, out: Result<(), String>) -> bool
+    where F: Fn(&'a str) -> Vec<&'a [u8]>,
+{
+    paths.len() == units.len() + 2
+        && split.ensures((manifest,), paths[0]) && split.ensures((report,), paths[1])
+        && (forall|i: int| 0 <= i < units.len() ==>
+            #[trigger] projected(split, units@[i], paths[i + 2]))
+        && if forall|i: int| 0 <= i < paths.len() ==>
+            disjoint_before((#[trigger] paths[i])@, paths, i)
+        { out is Ok } else { out is Err && out->Err_0@ == "collection manifest overlaps publication path"@ }
+}
+
+pub fn admit_collection<'a, R, F>(manifest: &'a str, report: &'a str, units: &'a [String],
+    relative: R, split: F) -> (out: Result<(), String>)
+    where R: Fn(&'a str) -> Result<(), String>, F: Fn(&'a str) -> Vec<&'a [u8]>,
+    requires relative.requires((manifest,)), relative.requires((report,)),
+        forall|s: &'a str| split.requires((s,)),
+    ensures exists|m: Result<(), String>, checked_m: Result<(), String>|
+        relative.ensures((manifest,), m) && #[trigger] artifact_result(manifest, m, checked_m)
+        && if checked_m is Err { out == checked_m }
+        else { exists|r: Result<(), String>, checked_r: Result<(), String>|
+            relative.ensures((report,), r) && #[trigger] artifact_result(report, r, checked_r)
+            && if checked_r is Err { out == checked_r }
+            else { exists|paths: Seq<Vec<&'a [u8]>>|
+                collection_result(manifest, report, units, split, paths, out) } },
+{
+    let m = relative(manifest);
+    let checked_m = admit_artifact(manifest, m);
+    if checked_m.is_err() { return checked_m; }
+    let r = relative(report);
+    let checked_r = admit_artifact(report, r);
+    if checked_r.is_err() { return checked_r; }
+    let mut paths = vec![split(manifest), split(report)];
+    let mut i = 0;
+    while i < units.len()
+        invariant i <= units.len(), paths.len() == i + 2,
+            forall|s: &'a str| split.requires((s,)),
+            split.ensures((manifest,), paths@[0]), split.ensures((report,), paths@[1]),
+            forall|j: int| 0 <= j < i ==>
+                #[trigger] projected(split, units@[j], paths@[j + 2]),
+        decreases units.len() - i,
+    {
+        let path = units[i].as_str();
+        let parts = split(path);
+        assert(projected(split, units@[i as int], parts));
+        let ghost prior = paths@;
+        paths.push(parts);
+        assert forall|j: int| 0 <= j <= i implies
+            #[trigger] projected(split, units@[j], paths@[j + 2]) by {
+            if j < i {
+                assert(projected(split, units@[j], prior[j + 2]));
+            }
+        }
+        i += 1;
+    }
+    let empty: &[Vec<&[u8]>] = &[];
+    let ok = disjoint_publications(&paths, empty);
+    assert(ok == (forall|j: int| 0 <= j < paths.len() ==>
+        disjoint_before((#[trigger] paths@[j])@, paths@, j)));
+    let out = if !ok {
+        Err("collection manifest overlaps publication path".to_string())
+    } else { Ok(()) };
+    assert(collection_result(manifest, report, units, split, paths@, out));
+    out
+}
+
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c16303a23b2cec6b08403b1535eedccb1191cdaa74594c0dcd0672348e986cc9 Borrow the platform path components and their native byte encoding.
 fn components(path: &str) -> Vec<&[u8]> {
     std::path::Path::new(path)
         .components()
@@ -369,6 +480,7 @@ fn components(path: &str) -> Vec<&[u8]> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary baabd91f705e0194b63404b3026e558da2b8bdc7edfc34cb33986e1c55971969 Supply both native component lists to overlapping_components.
 pub fn overlap(a: &str, b: &str) -> bool {
     overlapping_components(&components(a), &components(b))
 }
@@ -377,19 +489,13 @@ pub fn overlap(a: &str, b: &str) -> bool {
 /// publication destination. This is the single path owner used by the scoped
 /// adapter, full runner and offline collector.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary bd48ed0ff4f8623984448bf40effd0b845fed6d7883c8067994c30dc35c3a81c Bind relative_path and native component projection to admit_collection.
 pub fn validate_collection_paths(
     manifest: &str,
     report_path: &str,
     unit_paths: &[String],
 ) -> Result<(), String> {
-    artifact_path(manifest)?;
-    artifact_path(report_path)?;
-    let mut paths = vec![components(manifest), components(report_path)];
-    paths.extend(unit_paths.iter().map(|path| components(path)));
-    if !disjoint_publications(&paths, &[]) {
-        return Err("collection manifest overlaps publication path".into());
-    }
-    Ok(())
+    admit_collection(manifest, report_path, unit_paths, relative_path, components)
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn report_paths(profile: &serde_json::Value, evidence: Option<&str>) -> Result<(), String> {
@@ -499,27 +605,21 @@ pub fn full_execution_units(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d9d913d7ca0c966b698cd922c4cf3c30bc1745a956b2494c74b11fa202e17981 Format the rejected ID returned by admit_id.
 pub fn id(s: &str) -> Result<(), String> {
-    if !crate::verified_identifiers::valid_id(s.as_bytes()) {
-        return Err(invalid_id(s));
-    }
-    Ok(())
+    admit_id(s).map_err(invalid_id)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7ff5117757e54286ee697e2001615f087b9bbf0288da4e51af3311d9ea924315 Render a rejected CI unit ID with Rust debug escaping.
 pub(crate) fn invalid_id(s: &str) -> String {
     format!("invalid CI unit ID: {s:?}")
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d2d8eeef5458c5a7ab14658c09bde3a5e11a542da13f583a39a75c63a4f379e6 Supply the formatted relative_path verdict for this path to admit_artifact.
 pub fn artifact_path(path: &str) -> Result<(), String> {
-    relative_path(path)?;
-    if !path.starts_with(".chrono-harness/state/") {
-        return Err(
-            "unit reports and collection manifests must reside in .chrono-harness/state/".into(),
-        );
-    }
-    Ok(())
+    admit_artifact(path, relative_path(path))
 }
 
 #[cfg(not(verus_keep_ghost))]

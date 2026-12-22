@@ -65,6 +65,22 @@ fn full_unit_limits_include_both_endpoints() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn collection_admission_keeps_errors_and_accepts_the_exact_state_prefix(path: &str, error: String) {
+    use policy::units::{admit_artifact, admit_id};
+    let rejected = admit_artifact(path, Err(error));
+    assert(rejected == Err::<(), String>(error));
+    let root = ".chrono-harness/state/";
+    let bytes = root.as_bytes();
+    assert(bytes@.take(bytes.len() as int) =~= bytes@);
+    expect_true(admit_artifact(root, Ok(())).is_ok());
+    proof {
+        reveal_strlit("");
+        vstd::utf8::encode_utf8_decode_utf8(""@);
+    }
+    expect_true(admit_id("").is_err());
+}
+
+#[cfg(verus_keep_ghost)]
 fn equal_and_ancestor_destinations_conflict<'a>(root: &'a [u8], child: &'a [u8], neighbor: &'a [u8])
     requires root@ != neighbor@,
 {
