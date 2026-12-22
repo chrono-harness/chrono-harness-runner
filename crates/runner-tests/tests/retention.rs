@@ -766,7 +766,9 @@ fn consumer_recovery_rechecks_membership_before_the_original_lifetime() {
     let output = inv.begin("fixture", path, json!({})).unwrap();
     let id = output.id().to_owned();
     output.complete_sealed(json!({"exit_code":0})).unwrap();
-    inv.reference("owner", std::slice::from_ref(&id)).unwrap();
+    inventory(h.path())
+        .reference("owner", std::slice::from_ref(&id))
+        .unwrap();
     let file = retention_state::object_path(h.path(), &id);
     let mut before: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     before["output"]["lifetime"] = json!({"created_at":1,"deadline":2});
