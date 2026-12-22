@@ -2987,6 +2987,42 @@ fn retained_entry_validation_reaches_raw_paths_and_missing_members_offline() {
 }
 
 #[test]
+fn collection_admission_preserves_first_error_and_checks_the_last_unit() {
+    use chrono_harness::units::{artifact_path, id, validate_collection_paths};
+    let manifest = ".chrono-harness/state/inputs";
+    let report = ".chrono-harness/state/result";
+    let units = [
+        ".chrono-harness/state/unit".into(),
+        ".chrono-harness/state/unit-other".into(),
+        ".chrono-harness/state/nested/./one".into(),
+    ];
+    assert_eq!(validate_collection_paths(manifest, report, &units), Ok(()));
+    let mut conflict = units;
+    conflict[2] = ".chrono-harness/state//unit/./child".into();
+    assert_eq!(
+        validate_collection_paths(manifest, report, &conflict),
+        Err("collection manifest overlaps publication path".into())
+    );
+    assert_eq!(
+        validate_collection_paths("../manifest", "../report", &conflict),
+        Err("invalid relative path: \"../manifest\"".into())
+    );
+    assert_eq!(
+        validate_collection_paths("outside", "../report", &conflict),
+        Err("unit reports and collection manifests must reside in .chrono-harness/state/".into())
+    );
+    assert_eq!(
+        validate_collection_paths(manifest, "../report", &conflict),
+        Err("invalid relative path: \"../report\"".into())
+    );
+    assert_eq!(artifact_path(".chrono-harness/state/"), Ok(()));
+    assert!(artifact_path(".chrono-harness/state-other/report").is_err());
+    assert!(artifact_path(".chrono-harness/state/../report").is_err());
+    assert_eq!(id("ci-9._"), Ok(()));
+    assert_eq!(id("a\nb"), Err("invalid CI unit ID: \"a\\nb\"".into()));
+}
+
+#[test]
 fn collection_manifest_repeated_separators_are_filesystem_aliases() {
     use chrono_harness::units::{overlap, validate_collection_paths};
     for (a, b) in [
