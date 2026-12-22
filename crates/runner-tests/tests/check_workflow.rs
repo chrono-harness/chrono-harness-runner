@@ -16,12 +16,18 @@ mod identifiers;
 #[cfg(verus_keep_ghost)]
 #[path = "../../../.chrono-harness/runner-check/src/native.rs"]
 mod native;
+#[cfg(any(verus_keep_ghost, test))]
+#[path = "../../../.chrono-harness/native-commands/src/main.rs"]
+mod native_commands;
 #[cfg(verus_keep_ghost)]
 #[path = "../../../.chrono-harness/runner-check/src/roots.rs"]
 mod roots;
 #[cfg(verus_keep_ghost)]
 #[path = "../../../.chrono-harness/runner-check/src/github.rs"]
 mod runner_check_github;
+#[cfg(verus_keep_ghost)]
+#[path = "../../../.chrono-harness/runner-check/src/legacy.rs"]
+mod runner_check_legacy;
 #[cfg(verus_keep_ghost)]
 #[path = "../../../.chrono-harness/runner-check/src/main.rs"]
 mod runner_check_main;
@@ -115,6 +121,34 @@ fn original_collection_stops_at_the_first_failure() {
     assert(write_failed == Err::<(), u8>(19));
     let ordinary = native::collect(false, success, append);
     assert(ordinary is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn native_dispatch_preserves_arguments_and_rejects_incomplete_maintenance() {
+    use native_commands::{Action, dispatch};
+    let list = dispatch::<u8>("--legacy-list", None, None);
+    assert(list == Action::<u8>::List);
+    let extra = dispatch("--legacy-list", Some(5u8), None);
+    assert(extra == Action::<u8>::Usage);
+    let case = dispatch("--legacy-case", Some(7u8), None);
+    assert(case == Action::Case(7u8));
+    let dev = dispatch("development", Some(4u8), Some(9u8));
+    assert(dev == Action::Development(4u8));
+    let invalid = dispatch("maintain", Some(3u8), None);
+    assert(invalid == Action::<u8>::Usage);
+    let valid = dispatch("maintain", Some(3u8), Some(8u8));
+    assert(valid == Action::Maintain(3u8, 8u8));
+}
+
+#[cfg(verus_keep_ghost)]
+fn archive_frames_keep_selection_and_path_errors_distinct() {
+    use runner_check_legacy::archive_frame;
+    let selection = archive_frame("Cargo proof root selection differs from its registration", false);
+    assert(selection == Some((102usize, 8usize)));
+    let path = archive_frame("{}", true);
+    assert(path == Some((97usize, 8usize)));
+    let other = archive_frame("{}", false);
+    assert(other is None);
 }
 
 #[cfg(verus_keep_ghost)]
@@ -243,6 +277,25 @@ fn matches_deployed_contract(digest: &String) -> (matches: bool)
 {
     *digest == "ee656018eb528b1246f7819954766e5693233d5d9bf79cf245ae6009df11734d".to_string()
 }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn native_dispatch_keeps_non_utf8_arguments_and_requires_maintenance_seconds() {
+    use native_commands::{Action, dispatch};
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let root = OsString::from_vec(vec![b'/', 0xff]);
+    assert!(matches!(
+        dispatch("maintain", Some(root.clone()), None),
+        Action::Usage
+    ));
+    let seconds = OsString::from("60");
+    match dispatch("maintain", Some(root.clone()), Some(seconds.clone())) {
+        Action::Maintain(path, keep) => assert_eq!((path, keep), (root, seconds)),
+        _ => panic!("maintenance arguments were lost"),
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]

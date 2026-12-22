@@ -91,6 +91,32 @@ impl Host {
 }
 
 #[test]
+fn legacy_archive_distinguishes_selection_failure_from_other_errors() {
+    let host = Host::new();
+    let records = host.root.path().join("records");
+    fs::write(&records, b"").unwrap();
+    let result = host.invoke(&["--legacy-cargo", "records", "missing.rs"]);
+    assert_eq!(result.status.code(), Some(65));
+    assert!(result.stdout.is_empty());
+    let error: Value = serde_json::from_slice(&result.stderr).unwrap();
+    assert_eq!(
+        error["message"],
+        "Cargo proof root selection differs from its registration"
+    );
+    let frame = &error["frames"][1];
+    assert_eq!(frame[0], 102);
+    assert_eq!(frame[1], "pack_cargo_roots");
+    assert_eq!(frame[3], 8);
+    assert!(error["relative_to"].is_null());
+
+    fs::write(records, b"[]\n").unwrap();
+    let other = host.invoke(&["--legacy-cargo", "records", "missing.rs"]);
+    assert_eq!(other.status.code(), Some(1));
+    assert!(other.stdout.is_empty());
+    assert_eq!(other.stderr, b"expected Cargo original object\n");
+}
+
+#[test]
 fn contracted_collection_routes_only_the_bundle_to_stdout() {
     let host = Host::new();
     let root = "crates/proofs/verifier/src/lib.rs";
