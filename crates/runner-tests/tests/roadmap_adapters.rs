@@ -21,7 +21,7 @@ fn deployed_tool_installer_matches_the_selected_template() {
         .collect::<String>();
     assert!(
         installer_digest_matches(&digest),
-        "the launcher or its request differs from the selected host installation"
+        "the launcher, request or mise receipt reader differs from the selected host installation"
     );
 }
 

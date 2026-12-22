@@ -63,17 +63,21 @@ pub fn mise_manifest() -> (s: &'static str)
     include_str!("../../.config/mise/conf.d/chrono-harness.toml")
 }
 
-/// The launcher and request determine how this checkout installs its selected tools.
+/// Bind the launcher, installation request and mise reader of the verified receipt.
 pub fn deployed_tool_installer() -> (source: &'static str)
-    ensures source@ == concat!(include_str!("../install-tools.sh"), "\0", include_str!("../installer/request.json"))@,
+    ensures source@ == concat!(include_str!("../install-tools.sh"), "\0",
+        include_str!("../installer/request.json"), "\0",
+        include_str!("../../.config/mise/conf.d/selected-chrono-harness.toml"))@,
 {
-    concat!(include_str!("../install-tools.sh"), "\0", include_str!("../installer/request.json"))
+    concat!(include_str!("../install-tools.sh"), "\0",
+        include_str!("../installer/request.json"), "\0",
+        include_str!("../../.config/mise/conf.d/selected-chrono-harness.toml"))
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "9516e645420e84f6d5bd9f4f3d9b0a4da8d80aacc7d5369cf8c8ad4ac68e043d"@),
+    ensures accepted == (digest@ == "c692455c2e3e21ce153b64d76f6a1c6e18ca5c2ea0f465fd4f8faa0ecb280228"@),
 {
-    *digest == "9516e645420e84f6d5bd9f4f3d9b0a4da8d80aacc7d5369cf8c8ad4ac68e043d".to_string()
+    *digest == "c692455c2e3e21ce153b64d76f6a1c6e18ca5c2ea0f465fd4f8faa0ecb280228".to_string()
 }
 
 /// Both deployed files are inputs to this proof compilation and its native test.
