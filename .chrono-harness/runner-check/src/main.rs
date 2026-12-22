@@ -82,17 +82,32 @@ fn fail(message: &str, status: u8) -> ExitCode {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary dc66c952abd45688755dfada335ccee6b98de738c271dcd25f78a48675165a24 Supply the OS PATH directories and joined path observations in order to first_result.
+fn search_path(program: &OsStr, accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    let directories: Vec<_> = env::split_paths(&path).collect();
+    policy::first_result(&directories, |directory| {
+        let candidate = directory.join(program);
+        accept(&candidate).then_some(candidate)
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 15235644362ddbe3b11055e009d1abe80ef85c86ac3130981efcf8d24aa8d88a Bind Unix names and filesystem metadata to resolve_program and executable.
 fn find(name: &OsStr) -> Option<PathBuf> {
     let path = Path::new(name);
     let executable = |file: &Path| {
-        fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        policy::executable(
+            fs::metadata(file)
+                .ok()
+                .map(|m| (m.is_file(), m.permissions().mode())),
+        )
     };
-    if name.as_bytes().contains(&b'/') {
-        return executable(path).then(|| path.to_owned());
-    }
-    env::split_paths(&env::var_os("PATH")?)
-        .map(|dir| dir.join(path))
-        .find(|p| executable(p))
+    policy::resolve_program(
+        name.as_bytes(),
+        || executable(path).then(|| path.to_owned()),
+        || search_path(name, executable),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]

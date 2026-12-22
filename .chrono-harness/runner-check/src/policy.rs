@@ -11,6 +11,63 @@ use super::identifiers;
 use chrono_identifiers as identifiers;
 
 verus! {
+/// A slash anywhere in the Unix program name bypasses PATH lookup.
+pub fn explicit_program(name: &[u8]) -> (explicit: bool)
+    ensures explicit == name@.contains(47u8),
+{
+    let mut i = 0;
+    while i < name.len()
+        invariant i <= name.len(), forall|j: int| 0 <= j < i ==> name@[j] != 47,
+        decreases name.len() - i,
+    {
+        if name[i] == b'/' { return true; }
+        i += 1;
+    }
+    false
+}
+
+pub fn executable(metadata: Option<(bool, u32)>) -> (yes: bool)
+    ensures yes == (metadata is Some && metadata->Some_0.0 && (metadata->Some_0.1 & 0o111u32) != 0),
+{
+    match metadata {
+        Some((file, mode)) => file && mode & 0o111 != 0,
+        None => false,
+    }
+}
+
+/// Stop at the first matching directory in the original PATH order.
+pub fn first_result<T, V, F>(rows: &[T], visit: F) -> (out: Option<V>)
+    where F: Fn(&T) -> Option<V>,
+    requires forall|row: &T| visit.requires((row,)),
+    ensures match out {
+        None => forall|i: int| 0 <= i < rows.len() ==>
+            #[trigger] visit.ensures((&rows@[i],), None),
+        Some(_) => exists|i: int| 0 <= i < rows.len() &&
+            #[trigger] visit.ensures((&rows@[i],), out) &&
+            forall|j: int| 0 <= j < i ==> #[trigger] visit.ensures((&rows@[j],), None),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), forall|row: &T| visit.requires((row,)),
+            forall|j: int| 0 <= j < i ==> #[trigger] visit.ensures((&rows@[j],), None),
+        decreases rows.len() - i,
+    {
+        let value = visit(&rows[i]);
+        if value.is_some() { return value; }
+        i += 1;
+    }
+    None
+}
+
+pub fn resolve_program<P, D, S>(name: &[u8], direct: D, search: S) -> (out: Option<P>)
+    where D: FnOnce() -> Option<P>, S: FnOnce() -> Option<P>,
+    requires if name@.contains(47u8) { direct.requires(()) } else { search.requires(()) },
+    ensures if name@.contains(47u8) { direct.ensures((), out) } else { search.ensures((), out) },
+{
+    if explicit_program(name) { direct() } else { search() }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Invocation { Development, Native, Proofs, Scoped, Maintenance, Usage }
 

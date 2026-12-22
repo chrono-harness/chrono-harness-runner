@@ -1,7 +1,8 @@
 //! Compile-bound native source checks and ordered Cargo proof collection for the runner.
 #![allow(unexpected_cfgs)]
+use super::policy;
 #[cfg(not(verus_keep_ghost))]
-use crate::{Failure, policy, roots, succeeded as success};
+use crate::{Failure, roots, succeeded as success};
 
 use std::collections::BTreeMap;
 use std::env;
@@ -22,6 +23,37 @@ verus! {
 pub(crate) enum CheckFailure<E> {
     Child(u8),
     Io(E),
+}
+
+/// Only a denied bare program consults PATH to expand the displayed name.
+pub(crate) fn launch_failure<E, P, S, R>(error: E, missing: bool, denied: bool,
+    program: &[u8], search: S, render: R) -> (out: CheckFailure<E>)
+    where S: FnOnce() -> Option<P>, R: FnOnce(Option<P>, &'static str),
+    requires !missing && denied && !program@.contains(47u8) ==> search.requires(()),
+        forall|path: Option<P>, msg: &'static str| render.requires((path, msg)),
+    ensures if missing {
+        out == CheckFailure::<E>::Child(127) && render.ensures((None,
+            if program@.contains(47u8) { "No such file or directory" } else { "command not found" }), ())
+    } else if denied {
+        out == CheckFailure::<E>::Child(126)
+            && if program@.contains(47u8) { render.ensures((None, "Permission denied"), ()) }
+            else { exists|path: Option<P>| #[trigger] search.ensures((), path)
+                && render.ensures((path, "Permission denied"), ()) }
+    } else { out == CheckFailure::Io(error) },
+{
+    if missing {
+        let message = if policy::explicit_program(program) {
+            "No such file or directory"
+        } else { "command not found" };
+        render(None, message);
+        CheckFailure::Child(127)
+    } else if denied {
+        let path = if policy::explicit_program(program) { None } else { search() };
+        render(path, "Permission denied");
+        CheckFailure::Child(126)
+    } else {
+        CheckFailure::Io(error)
+    }
 }
 
 pub(crate) fn native_status<E, F>(result: Result<(), CheckFailure<E>>, report: F) -> (code: u8)
@@ -76,6 +108,43 @@ pub(crate) fn preflight<E, L, F, B>(legacy: bool, fixture: L, fmt: F, build: B)
     build()
 }
 
+#[verifier::prophetic]
+pub open spec fn passed_before<T, E, F>(rows: &[T], check: F, end: int) -> bool
+    where F: Fn(&T) -> Result<(), E>,
+{
+    forall|i: int| 0 <= i < end ==> #[trigger] check.ensures((&rows@[i],), Ok::<(), E>(()))
+}
+
+pub(crate) fn check_group<T, E, V, F, G>(rows: &[T], check: F, finish: G) -> (out: Result<V, E>)
+    where F: Fn(&T) -> Result<(), E>, G: FnOnce() -> Result<V, E>,
+    requires forall|i: int| 0 <= i < rows.len() && passed_before(rows, check, i) ==>
+            #[trigger] check.requires((&rows@[i],)),
+        passed_before(rows, check, rows.len() as int) ==> finish.requires(()),
+    ensures (out is Err && exists|i: int| 0 <= i < rows.len()
+        && passed_before(rows, check, i) && #[trigger] check.ensures((&rows@[i],), Err::<(), E>(out->Err_0)))
+        || (passed_before(rows, check, rows.len() as int) && finish.ensures((), out)),
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), passed_before(rows, check, i as int),
+            forall|j: int| 0 <= j < rows.len() && passed_before(rows, check, j) ==>
+                #[trigger] check.requires((&rows@[j],)),
+        decreases rows.len() - i,
+    {
+        check(&rows[i])?;
+        i += 1;
+    }
+    finish()
+}
+
+pub(crate) fn pack_requested<E, F>(requests: usize, pack: F) -> (out: Result<(), E>)
+    where F: FnOnce() -> Result<(), E>,
+    requires requests > 0 ==> pack.requires(()),
+    ensures if requests > 0 { pack.ensures((), out) } else { out is Ok },
+{
+    if requests > 0 { pack() } else { Ok(()) }
+}
+
 /// Terminate a record only after its original stream was successfully collected.
 pub(crate) fn collect<E, F, G>(original: bool, run: F, terminate: G) -> (out: Result<(), E>)
     where F: FnOnce(&'static str, bool, usize) -> Result<(), E>, G: FnOnce() -> Result<(), E>,
@@ -120,32 +189,25 @@ trait Launch {
 
 #[cfg(not(verus_keep_ghost))]
 impl Launch for Command {
+    // verus-boundary 62adc7102307668c8160307bbed31148b8730312b5df3c7fff35c6f4df7568ed Supply the spawn error, native program bytes, existence probes and diagnostic renderer to launch_failure.
     fn spawn_at(&mut self, line: usize) -> Result<std::process::Child, Failure> {
         self.spawn().map_err(|error| {
             let program = self.get_program();
-            let (description, status) = match error.kind() {
-                io::ErrorKind::NotFound if !program.as_bytes().contains(&b'/') => {
-                    ("command not found", 127)
-                }
-                io::ErrorKind::NotFound => ("No such file or directory", 127),
-                io::ErrorKind::PermissionDenied => ("Permission denied", 126),
-                _ => return Failure::Io(error),
-            };
-            let denied = if status == 126 && !program.as_bytes().contains(&b'/') {
-                env::var_os("PATH").and_then(|path| {
-                    env::split_paths(&path)
-                        .map(|dir| dir.join(program))
-                        .find(|p| p.exists())
-                })
-            } else {
-                None
-            };
-            let name = denied.as_deref().map(Path::as_os_str).unwrap_or(program);
-            eprintln!(
-                ".chrono-harness/native-check.sh: line {line}: {}: {description}",
-                name.to_string_lossy()
-            );
-            Failure::Child(status)
+            let kind = error.kind();
+            launch_failure(
+                error,
+                kind == io::ErrorKind::NotFound,
+                kind == io::ErrorKind::PermissionDenied,
+                program.as_bytes(),
+                || super::search_path(program, Path::exists),
+                |denied, description| {
+                    let name = denied.as_deref().map(Path::as_os_str).unwrap_or(program);
+                    eprintln!(
+                        ".chrono-harness/native-check.sh: line {line}: {}: {description}",
+                        name.to_string_lossy()
+                    );
+                },
+            )
         })
     }
 }
@@ -288,100 +350,110 @@ fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
     let sources: roots::Sources =
         serde_json::from_reader(fs::File::open(".chrono-harness/runner-check/sources.json")?)
             .map_err(io::Error::from)?;
-    for entry in sources.native {
-        let mut select = bootstrap()?;
-        select
-            .arg("select-native-cargo-library")
-            .arg(root.join(entry.package).join("Cargo.toml"))
-            .arg(scratch.join("native.jsonl"))
-            .stdout(Stdio::piped());
-        let child = select.spawn_at(32)?.wait_with_output()?;
-        success(child.status)?;
-        let mut stem = child.stdout;
-        while stem.last() == Some(&b'\n') {
-            stem.pop();
-        }
-        let status = bootstrap()?
-            .args(["check-compiler-sources", "native"])
-            .arg(OsString::from_vec(stem))
-            .args(entry.sources)
-            .status_at(33)?;
-        success(status)?;
-    }
-    let verifier = env::var_os("VERUS")
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "verus".into());
-    let Some(verifier) = super::find(&verifier) else {
-        return Err(Failure::Child(1));
-    };
-    let cargo_verus = verifier
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("cargo-verus");
-    let status = bootstrap()?
-        .arg("run-cargo-proofs")
-        .arg(&scratch)
-        .arg("runner-proofs")
-        .arg(&cargo_verus)
-        .args([
-            "Cargo.toml",
-            "chrono-identifiers",
-            "chrono-verifier",
-            "chrono-runner-proof-expectations",
-        ])
-        .status_at(52)?;
-    success(status)?;
+    let cargo_verus = check_group(
+        &sources.native,
+        |entry| {
+            let mut select = bootstrap()?;
+            select
+                .arg("select-native-cargo-library")
+                .arg(root.join(&entry.package).join("Cargo.toml"))
+                .arg(scratch.join("native.jsonl"))
+                .stdout(Stdio::piped());
+            let child = select.spawn_at(32)?.wait_with_output()?;
+            success(child.status)?;
+            let mut stem = child.stdout;
+            while stem.last() == Some(&b'\n') {
+                stem.pop();
+            }
+            let status = bootstrap()?
+                .args(["check-compiler-sources", "native"])
+                .arg(OsString::from_vec(stem))
+                .args(&entry.sources)
+                .status_at(33)?;
+            success(status)
+        },
+        || {
+            let verifier = env::var_os("VERUS")
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "verus".into());
+            let Some(verifier) = super::find(&verifier) else {
+                return Err(Failure::Child(1));
+            };
+            let cargo_verus = verifier
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("cargo-verus");
+            let status = bootstrap()?
+                .arg("run-cargo-proofs")
+                .arg(&scratch)
+                .arg("runner-proofs")
+                .arg(&cargo_verus)
+                .args([
+                    "Cargo.toml",
+                    "chrono-identifiers",
+                    "chrono-verifier",
+                    "chrono-runner-proof-expectations",
+                ])
+                .status_at(52)?;
+            success(status)?;
+            Ok(cargo_verus)
+        },
+    )?;
     let records = scratch.join("cargo-roots.jsonl");
-    for proof in sources.proofs {
-        let (first, original) = proof
-            .selection(&requests)
-            .ok_or_else(|| io::Error::other("empty registered Cargo proof sources"))?;
-        eprintln!("{} ({first})", proof.package);
-        collect(
-            original,
-            |mode, record, line| {
-                let mut command = bootstrap()?;
-                command
-                    .arg(mode)
-                    .arg(&scratch)
-                    .arg("runner-proofs")
-                    .arg(&cargo_verus)
-                    .args([
-                        "Cargo.toml",
-                        proof.package.as_str(),
-                        VERSION,
-                        COMMIT,
-                        proof.manifest.as_str(),
-                    ])
-                    .args(&proof.sources);
-                if record {
-                    let output = OpenOptions::new()
+    check_group(
+        &sources.proofs,
+        |proof| {
+            let (first, original) = proof
+                .selection(&requests)
+                .ok_or_else(|| io::Error::other("empty registered Cargo proof sources"))?;
+            eprintln!("{} ({first})", proof.package);
+            collect(
+                original,
+                |mode, record, line| {
+                    let mut command = bootstrap()?;
+                    command
+                        .arg(mode)
+                        .arg(&scratch)
+                        .arg("runner-proofs")
+                        .arg(&cargo_verus)
+                        .args([
+                            "Cargo.toml",
+                            proof.package.as_str(),
+                            VERSION,
+                            COMMIT,
+                            proof.manifest.as_str(),
+                        ])
+                        .args(&proof.sources);
+                    if record {
+                        let output = OpenOptions::new()
+                            .append(true)
+                            .create(true)
+                            .open(&records)?;
+                        command.stdout(output);
+                    }
+                    success(command.status_at(line)?)
+                },
+                || {
+                    OpenOptions::new()
                         .append(true)
-                        .create(true)
-                        .open(&records)?;
-                    command.stdout(output);
-                }
-                success(command.status_at(line)?)
-            },
-            || {
-                OpenOptions::new()
-                    .append(true)
-                    .open(&records)?
-                    .write_all(b"\n")?;
-                Ok(())
-            },
-        )?;
-    }
-    if !arguments.is_empty() {
-        let status = Command::new(cargo_target.join("debug/chrono-harness"))
-            .args(["compiler-output-v1", "pack-cargo-roots"])
-            .arg(&records)
-            .args(arguments)
-            .envs(&commands.environment)
-            .status_at(118)?;
-        success(status)?;
-    }
-    Ok(())
+                        .open(&records)?
+                        .write_all(b"\n")?;
+                    Ok(())
+                },
+            )
+        },
+        || {
+            pack_requested(arguments.len(), || {
+                let status = Command::new(cargo_target.join("debug/chrono-harness"))
+                    .args(["compiler-output-v1", "pack-cargo-roots"])
+                    .arg(&records)
+                    .args(arguments)
+                    .envs(&commands.environment)
+                    .status_at(118)?;
+                success(status)
+            })
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
