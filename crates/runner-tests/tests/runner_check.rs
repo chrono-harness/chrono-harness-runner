@@ -72,17 +72,20 @@ impl Host {
     }
 
     fn invoke_on(&self, arguments: &[&str], path: &Path) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_chrono-test-runner-check"))
+        self.native_command(path).args(arguments).output().unwrap()
+    }
+
+    fn native_command(&self, path: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_chrono-test-runner-check"));
+        command
             .current_dir(self.root.path())
             .env_clear()
             .env("HOME", self.root.path())
             .env("PATH", path)
             .env("CHECK_TEST_SENTINEL", "caller")
             .env("CHRONO_NATIVE_SCRATCH", &self.scratch)
-            .env("CARGO_TARGET_DIR", &self.target)
-            .args(arguments)
-            .output()
-            .unwrap()
+            .env("CARGO_TARGET_DIR", &self.target);
+        command
     }
 
     fn calls(&self) -> Vec<Value> {
@@ -213,6 +216,93 @@ fn empty_proof_sources_stop_before_collection() {
             .ends_with(b"empty registered Cargo proof sources\n")
     );
     assert_eq!(host.calls().last().unwrap()["args"][0], "run-cargo-proofs");
+    assert!(!host.scratch.join("cargo-roots.jsonl").exists());
+}
+
+#[test]
+fn native_settings_reject_missing_scratch_and_stop_at_the_first_missing_tool() {
+    let host = Host::new();
+    for present in [false, true] {
+        let mut command = host.native_command(&host.bin);
+        if present {
+            command.env("CHRONO_NATIVE_SCRATCH", "");
+        } else {
+            command.env_remove("CHRONO_NATIVE_SCRATCH");
+        }
+        let out = command.arg("--in-native-scratch").output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            out.stderr,
+            b"native check: missing leased native check directory\n"
+        );
+        assert!(out.stdout.is_empty());
+        assert!(!host.root.path().join("calls.jsonl").exists());
+    }
+    for tool in ["chrono-test-git", "chrono-test-git-profile"] {
+        fs::remove_file(host.bin.join(tool)).unwrap();
+    }
+    let out = host.invoke(&["--in-native-scratch", "--cargo-verus-roots"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        out.stderr
+            .ends_with(b"chrono-test-git is required by runner tests\n")
+    );
+    assert!(out.stdout.is_empty());
+    assert_eq!(host.calls().len(), 2);
+    assert!(!host.scratch.join("mock-bin").exists());
+}
+
+#[test]
+fn native_empty_overrides_use_defaults_and_record_open_failure_skips_collection() {
+    let host = Host::new();
+    let records = host.scratch.join("cargo-roots.jsonl");
+    fs::create_dir(&records).unwrap();
+    let source = host
+        .root
+        .path()
+        .join(".chrono-harness/runner-check/sources.json");
+    let sources: Value = serde_json::from_slice(&fs::read(source).unwrap()).unwrap();
+    let first = sources["proofs"][0]["sources"][0].as_str().unwrap();
+    let out = host
+        .native_command(&host.bin)
+        .env("CARGO_TARGET_DIR", "")
+        .env("VERUS", "")
+        .args(["--in-native-scratch", "--cargo-verus-roots", first])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("native check: "));
+    assert_eq!(
+        fs::read_link(host.scratch.join("mock-bin/chrono-diagnostics")).unwrap(),
+        host.scratch.join("cargo/debug/chrono-test-diagnostics")
+    );
+    let calls = host.calls();
+    let last = calls.last().unwrap();
+    assert_eq!(last["args"][0], "run-cargo-proofs");
+    assert_eq!(
+        last["args"][3],
+        host.bin.join("cargo-verus").to_str().unwrap()
+    );
+    assert_eq!(fs::read_dir(records).unwrap().count(), 0);
+}
+
+#[test]
+fn failed_library_selection_never_checks_the_untrusted_stem() {
+    let host = Host::new();
+    fs::write(
+        host.root.path().join("reject"),
+        "chrono-host-bootstrap select-native-cargo-library",
+    )
+    .unwrap();
+    let out = host.invoke(&["--in-native-scratch", "--cargo-verus-roots", "unused"]);
+    assert_eq!(out.status.code(), Some(37));
+    assert!(out.stdout.is_empty());
+    assert!(out.stderr.ends_with(b"original command failure\n"));
+    assert_eq!(
+        host.calls().last().unwrap()["args"][0],
+        "select-native-cargo-library"
+    );
     assert!(!host.scratch.join("cargo-roots.jsonl").exists());
 }
 

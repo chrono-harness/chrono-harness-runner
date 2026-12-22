@@ -11,6 +11,61 @@ use super::identifiers;
 use chrono_identifiers as identifiers;
 
 verus! {
+/// Presence and nonemptiness are separate requirements for environment values.
+pub fn required_value<T, E, F>(input: Option<T>, missing: F) -> (out: Result<T, E>)
+    where F: FnOnce() -> E,
+    requires input is None ==> missing.requires(()),
+    ensures match input {
+        Some(value) => out == Ok::<T, E>(value),
+        None => out is Err && missing.ensures((), out->Err_0),
+    },
+{
+    match input { Some(value) => Ok(value), None => Err(missing()) }
+}
+
+pub fn nonempty_value<T, F>(input: Option<T>, empty: F) -> (out: Option<T>)
+    where F: FnOnce(&T) -> bool,
+    requires input is Some ==> empty.requires((&input->Some_0,)),
+    ensures match input {
+        None => out is None,
+        Some(value) => (out is None && empty.ensures((&value,), true))
+            || (out == Some(value) && empty.ensures((&value,), false)),
+    },
+{
+    match input {
+        Some(value) => if empty(&value) { None } else { Some(value) },
+        None => None,
+    }
+}
+
+/// Preserve arbitrary Unix bytes, including CR and interior LF. A failed
+/// producer's stdout is never a command argument.
+pub fn captured<E>(status: Result<(), E>, mut bytes: Vec<u8>) -> (out: Result<Vec<u8>, E>)
+    ensures match status {
+        Err(error) => out == Err::<Vec<u8>, E>(error),
+        Ok(()) => out is Ok && ({
+            let raw = bytes@;
+            let line = out->Ok_0@;
+            line.len() <= raw.len() && line == raw.take(line.len() as int)
+                && (line.len() == 0 || line.last() != 10)
+                && forall|j: int| line.len() <= j < raw.len() ==> raw[j] == 10
+        }),
+    },
+{
+    status?;
+    let ghost raw = bytes@;
+    while bytes.len() > 0 && bytes[bytes.len() - 1] == 10
+        invariant
+            bytes.len() <= raw.len(), bytes@ == raw.take(bytes.len() as int),
+            forall|j: int| bytes.len() <= j < raw.len() ==> raw[j] == 10,
+        decreases bytes.len(),
+    {
+        bytes.pop();
+        assert(bytes@ =~= raw.take(bytes.len() as int));
+    }
+    Ok(bytes)
+}
+
 /// A slash anywhere in the Unix program name bypasses PATH lookup.
 pub fn explicit_program(name: &[u8]) -> (explicit: bool)
     ensures explicit == name@.contains(47u8),
