@@ -137,7 +137,9 @@ fn legacy_archive_decodes_only_roots_and_rejects_an_unknown_case() {
         assert!(out.stdout.is_empty() && out.stderr.is_empty());
     }
     let raw = std::ffi::OsString::from_vec(vec![b'r', 255]);
-    fs::write(host.root.path().join(&raw), b"[]\n").unwrap();
+    // The filesystem may reject non-UTF-8 names even though argv carries the bytes.
+    // A records argument reaches the OS read, while a bad root fails before any read.
+    let read_error = fs::read(host.root.path().join(&raw)).unwrap_err();
     let path = host
         .native_command(&host.bin)
         .arg("--legacy-cargo")
@@ -145,7 +147,11 @@ fn legacy_archive_decodes_only_roots_and_rejects_an_unknown_case() {
         .output()
         .unwrap();
     assert_eq!(path.status.code(), Some(1));
-    assert_eq!(path.stderr, b"expected Cargo original object\n");
+    assert!(path.stdout.is_empty());
+    assert_eq!(
+        path.stderr,
+        format!("{}: {read_error}\n", Path::new(&raw).display()).as_bytes()
+    );
     let root = host
         .native_command(&host.bin)
         .args(["--legacy-cargo", "absent", "good.rs"])
