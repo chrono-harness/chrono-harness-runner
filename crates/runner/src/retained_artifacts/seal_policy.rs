@@ -10,6 +10,169 @@ use serde::{Deserialize, Serialize};
 
 verus! {
 
+impl SealError {
+    pub(crate) fn into_message(self) -> (message: String)
+        ensures message@ == match self {
+            Self::DirectoryCapacity => "directory identity capacity; preserve original"@,
+            Self::TreeCapacity => "tree identity manifest capacity; preserve original"@,
+            Self::Observation(error) => error@,
+        },
+    {
+        match self {
+            Self::DirectoryCapacity => "directory identity capacity; preserve original".to_owned(),
+            Self::TreeCapacity => "tree identity manifest capacity; preserve original".to_owned(),
+            Self::Observation(error) => error,
+        }
+    }
+
+    pub(crate) fn permits_overflow(&self, tree: bool) -> (permitted: bool)
+        ensures permitted == (tree && matches!(self, Self::DirectoryCapacity | Self::TreeCapacity)),
+    {
+        tree && matches!(self, Self::DirectoryCapacity | Self::TreeCapacity)
+    }
+}
+
+/// Return true only after the capacity fallback has been persisted.
+pub(crate) fn persist_seal<S, F, G>(step: Result<(), SealError>, tree: bool,
+    state: S, save: F, dispose: G) -> (out: Result<bool, String>)
+    where F: FnOnce(S) -> Result<(), String>, G: FnOnce(S) -> Result<(), String>,
+    requires save.requires((state,)), dispose.requires((state,)),
+    ensures match step {
+        Ok(()) => match out {
+            Ok(stop) => !stop && save.ensures((state,), Ok::<(), String>(())),
+            Err(e) => save.ensures((state,), Err::<(), String>(e)),
+        },
+        Err(error) => if tree && matches!(error, SealError::DirectoryCapacity | SealError::TreeCapacity) {
+            match out {
+                Ok(stop) => stop && dispose.ensures((state,), Ok::<(), String>(())),
+                Err(e) => dispose.ensures((state,), Err::<(), String>(e)),
+            }
+        } else {
+            out is Err && out->Err_0@ == match error {
+                SealError::DirectoryCapacity => "directory identity capacity; preserve original"@,
+                SealError::TreeCapacity => "tree identity manifest capacity; preserve original"@,
+                SealError::Observation(e) => e@,
+            }
+        },
+    },
+{
+    match step {
+        Ok(()) => { save(state)?; Ok(false) },
+        Err(error) => {
+            if !error.permits_overflow(tree) { return Err(error.into_message()); }
+            dispose(state)?;
+            Ok(true)
+        },
+    }
+}
+
+/// Last colon strictly before the supplied endpoint, or -1 when absent.
+pub open spec fn previous_colon(stamp: Seq<u8>, end: int) -> int
+    decreases end,
+{
+    if end <= 0 || end > stamp.len() { -1 }
+    else if stamp[end - 1] == 58 { end - 1 }
+    else { previous_colon(stamp, end - 1) }
+}
+
+pub open spec fn stamp_data_end(stamp: Seq<u8>) -> int {
+    previous_colon(stamp, previous_colon(stamp, stamp.len() as int))
+}
+
+fn last_colon(stamp: &[u8], end: usize) -> (found: Option<usize>)
+    requires end <= stamp.len(),
+    ensures match found {
+        Some(i) => i < end && i as int == previous_colon(stamp@, end as int),
+        None => previous_colon(stamp@, end as int) == -1,
+    },
+{
+    let mut i = end;
+    while i > 0
+        invariant i <= end <= stamp.len(),
+            previous_colon(stamp@, i as int) == previous_colon(stamp@, end as int),
+        decreases i,
+    {
+        if stamp[i - 1] == 58 { return Some(i - 1); }
+        i -= 1;
+    }
+    None
+}
+
+fn data_end(stamp: &[u8]) -> (found: Option<usize>)
+    ensures match found {
+        Some(i) => i < stamp.len() && i as int == stamp_data_end(stamp@),
+        None => stamp_data_end(stamp@) == -1,
+    },
+{
+    match last_colon(stamp, stamp.len()) {
+        Some(last) => last_colon(stamp, last),
+        None => None,
+    }
+}
+
+fn same_prefix(left: &[u8], right: &[u8], len: usize) -> (same: bool)
+    requires len <= left.len(), len <= right.len(),
+    ensures same == (left@.take(len as int) =~= right@.take(len as int)),
+{
+    let mut i = 0;
+    while i < len
+        invariant i <= len <= left.len(), len <= right.len(),
+            forall|k: int| 0 <= k < i ==> left@[k] == right@[k],
+        decreases len - i,
+    {
+        if left[i] != right[i] {
+            assert(left@.take(len as int)[i as int] != right@.take(len as int)[i as int]);
+            return false;
+        }
+        i += 1;
+    }
+    assert(left@.take(len as int) =~= right@.take(len as int));
+    true
+}
+
+fn same_bytes(left: &[u8], right: &[u8]) -> (same: bool)
+    ensures same == (left@ =~= right@),
+{
+    if left.len() != right.len() { return false; }
+    assert(left@.take(left.len() as int) =~= left@);
+    assert(right@.take(left.len() as int) =~= right@);
+    same_prefix(left, right, left.len())
+}
+
+pub open spec fn regular_file(identity: Seq<u8>) -> bool {
+    identity.len() >= 5 && identity[identity.len() - 5] == 58
+        && identity[identity.len() - 4] == 102 && identity[identity.len() - 3] == 105
+        && identity[identity.len() - 2] == 108 && identity[identity.len() - 1] == 101
+}
+
+fn regular_file_identity(identity: &[u8]) -> (file: bool)
+    ensures file == regular_file(identity@),
+{
+    let n = identity.len();
+    n >= 5 && identity[n - 5] == 58 && identity[n - 4] == 102
+        && identity[n - 3] == 105 && identity[n - 2] == 108 && identity[n - 1] == 101
+}
+
+pub open spec fn same_data(left: Seq<u8>, right: Seq<u8>) -> bool {
+    let end = stamp_data_end(left);
+    end >= 0 && end == stamp_data_end(right) && left.take(end) =~= right.take(end)
+}
+
+/// Compare the sealed and observed bytes before any member can be unlinked.
+pub fn sealed_member_matches(identity: &[u8], observed_identity: &[u8], directory: bool,
+    stamp: &[u8], observed_stamp: &[u8], batch_directory: bool) -> (accepted: bool)
+    ensures accepted == (identity@ == observed_identity@ && (directory || stamp@ == observed_stamp@
+        || (batch_directory && regular_file(identity@) && same_data(stamp@, observed_stamp@)))),
+{
+    if !same_bytes(identity, observed_identity) { return false; }
+    if directory || same_bytes(stamp, observed_stamp) { return true; }
+    if !batch_directory || !regular_file_identity(identity) { return false; }
+    match (data_end(stamp), data_end(observed_stamp)) {
+        (Some(left), Some(right)) => left == right && same_prefix(stamp, observed_stamp, left),
+        _ => false,
+    }
+}
+
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Serialize, Deserialize))]
 #[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
 pub struct Entry {
@@ -716,7 +879,7 @@ fn begins(name: &[u8], base: &[u8]) -> (ok: bool)
 {
     if name.len() < base.len() { return false; }
     assert(base@.take(base.len() as int) =~= base@);
-    super::same_prefix(name, base, base.len())
+    same_prefix(name, base, base.len())
 }
 
 pub(crate) fn below(name: &[u8], base: &[u8]) -> (ok: bool)
@@ -1143,7 +1306,7 @@ pub(crate) fn manifest_path<F>(base: &[u8], tree: bool, path: &[u8], insert: F)
     if path.len() <= 4096 {
         let unique = insert();
         assert(insert.ensures((),unique));
-        if unique && (super::same_bytes(path,base) || (tree && below(path,base))) { return Ok(()); }
+        if unique && (same_bytes(path,base) || (tree && below(path,base))) { return Ok(()); }
     }
     Err("invalid sealed descendant manifest; preserve originals".to_string())
 }
@@ -1597,7 +1760,7 @@ pub(crate) fn select_original<S,F>(state:S, original:&[u8], path:&[u8], tree:boo
         out is Err && out->Err_0@ == "report original disposal has started"@
     } else { out is Ok && insert.ensures((state,),out->Ok_0) },
 {
-    if !super::same_bytes(original,path) && !(tree && below(original,path)) { return Ok(state); }
+    if !same_bytes(original,path) && !(tree && below(original,path)) { return Ok(state); }
     if phase == "disposing" { return Err("report original disposal has started".to_string()); }
     Ok(insert(state))
 }
@@ -1831,7 +1994,7 @@ pub(crate) fn reference_output<'a,T,F>(rows:&'a [T], path:&[u8], project:F) -> (
     {
         let pair = project(&rows[i]);
         assert(project.ensures((&rows@[i as int],),pair));
-        if super::same_bytes(path,pair.0) || (pair.1 && below(path,pair.0)) {
+        if same_bytes(path,pair.0) || (pair.1 && below(path,pair.0)) {
             assert(path_hit(&rows@[i as int],path,project,true));
             return Some(&rows[i]);
         }
@@ -2655,13 +2818,13 @@ pub(crate) fn validate_observed(entry:&Entry, current:Result<Entry,String>, batc
             let stamp = vstd::utf8::encode_utf8(entry.stamp@);
             let seen = vstd::utf8::encode_utf8(now.stamp@);
             &&& out.is_ok() == (id == vstd::utf8::encode_utf8(now.identity@) && (entry.directory
-                || stamp == seen || (batch && super::regular_file(id) && super::same_data(stamp,seen))))
+                || stamp == seen || (batch && regular_file(id) && same_data(stamp,seen))))
             &&& out is Err ==> out->Err_0@ == "sealed descendant identity/content changed; preserve replacement"@
         },
     },
 {
     let observed = current?;
-    if !super::sealed_member_matches(entry.identity.as_str().as_bytes(),observed.identity.as_str().as_bytes(),
+    if !sealed_member_matches(entry.identity.as_str().as_bytes(),observed.identity.as_str().as_bytes(),
         entry.directory,entry.stamp.as_str().as_bytes(),observed.stamp.as_str().as_bytes(),batch) {
         return Err("sealed descendant identity/content changed; preserve replacement".to_string());
     }

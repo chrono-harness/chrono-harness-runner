@@ -3535,20 +3535,24 @@ impl Inventory {
                     && began.elapsed().as_millis() < self.policy.max_millis_per_round as u128
                 {
                     nodes += 1;
-                    if let Err(error) = l.outputs[i].manifest.step(
+                    let step = l.outputs[i].manifest.step(
                         &self.root,
                         &o.path,
                         self.policy.max_manifest_nodes,
-                    ) {
-                        if error.permits_overflow(o.tree) {
-                            l.outputs[i].overflow_disposal = true;
-                            l.outputs[i].phase = "disposing".into();
-                            self.save(&l, &gate)?;
-                            break;
-                        }
-                        return Err(error.into_message());
+                    );
+                    if manifest::seal_policy::persist_seal(
+                        step,
+                        o.tree,
+                        &mut l,
+                        |ledger| self.save(ledger, &gate),
+                        |ledger| {
+                            ledger.outputs[i].overflow_disposal = true;
+                            ledger.outputs[i].phase = "disposing".into();
+                            self.save(ledger, &gate)
+                        },
+                    )? {
+                        break;
                     }
-                    self.save(&l, &gate)?;
                 }
                 if l.outputs[i].overflow_disposal {
                     while self.metadata_room()

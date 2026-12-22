@@ -2254,6 +2254,10 @@
         "role": "program",
         "roots": [
           {
+            "path": "crates/runner/src/lib.rs",
+            "operation": "verify.runner-status"
+          },
+          {
             "path": "crates/runner-tests/tests/check_workflow.rs",
             "operation": "verify.check-workflow"
           }

@@ -999,6 +999,28 @@ fn directory_entries_and_capacity_are_distinct() {
     assert(skip is Skip && full is Full && admit is Observe);
 }
 
+#[cfg(verus_keep_ghost)]
+fn seal_progress_requires_the_correct_save_and_returns_its_error(message: String) {
+    let saved = |_: ()| -> (r: Result<(), String>) ensures r == Ok::<(), String>(()), { Ok(()) };
+    let failed = |e: String| -> (r: Result<(), String>) ensures r == Err::<(), String>(e), { Err(e) };
+    let normal = persist_seal(Ok(()), true, (), saved,
+        |_: ()| -> (r: Result<(), String>) ensures r is Err, { Err("wrong branch".to_owned()) });
+    assert(normal == Ok::<bool, String>(false));
+    let overflow = persist_seal(Err(SealError::DirectoryCapacity), true, (),
+        |_: ()| -> (r: Result<(), String>) ensures r is Err, { Err("wrong branch".to_owned()) }, saved);
+    assert(overflow == Ok::<bool, String>(true));
+    let refused = persist_seal(Err(SealError::TreeCapacity), false, (), saved, saved);
+    assert(refused is Err && refused->Err_0@ == "tree identity manifest capacity; preserve original"@);
+    let observation = persist_seal(Err(SealError::Observation(message.clone())), true, (), saved, saved);
+    assert(observation is Err && observation->Err_0@ == message@);
+    let ordinary_error = persist_seal(Ok(()), true, message.clone(), failed,
+        |_: String| -> (r: Result<(), String>) ensures r is Ok, { Ok(()) });
+    assert(ordinary_error is Err && ordinary_error->Err_0@ == message@);
+    let overflow_error = persist_seal(Err(SealError::TreeCapacity), true, message.clone(),
+        |_: String| -> (r: Result<(), String>) ensures r is Ok, { Ok(()) }, failed);
+    assert(overflow_error is Err && overflow_error->Err_0@ == message@);
+}
+
 /// Non-capacity failures keep their original text, including the capacity diagnostics.
 #[cfg(verus_keep_ghost)]
 fn overflow_requires_a_tree_and_a_local_capacity_error(message: String) {
