@@ -1590,6 +1590,81 @@ fn release_requires_closed_users_and_keeps_original_size_boundary() {
 
 
 #[cfg(verus_keep_ghost)]
+fn removal_reads_continue_after_downgrade_and_preserve_the_first_failure(error:String) {
+    use policy::PathAccess::{RemoveDirectory,Transfer};
+    let empty = policy::removal_capacity(0,1);
+    let exact = policy::removal_capacity(1,1);
+    let over = policy::removal_capacity(2,1);
+    assert(empty is Err && exact is Ok && over is Err);
+    let dir = policy::removal_kind(Ok((true,false)));
+    let link = policy::removal_kind(Ok((true,true)));
+    let missing = policy::removal_kind(Err((true,"missing".to_string())));
+    let start = policy::removal_access(RemoveDirectory,dir);
+    let absent = policy::removal_access(RemoveDirectory,missing);
+    let linked = policy::removal_access(RemoveDirectory,link);
+    assert(start == Ok::<policy::PathAccess,String>(RemoveDirectory));
+    assert(absent == Ok::<policy::PathAccess,String>(Transfer) && linked == absent);
+    let later = policy::removal_access(absent.unwrap(),Ok(Some(true)));
+    assert(later == Ok::<policy::PathAccess,String>(Transfer));
+    let failed = policy::removal_access(later.unwrap(),Err(error));
+    assert(failed == Err::<policy::PathAccess,String>(error));
+    let clear = || -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(false) { Ok(false) };
+    let busy = || -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(true) { Ok(true) };
+    let fault = || -> (r:Result<bool,String>) ensures r is Err && r->Err_0@ == "read"@
+        { Err("read".to_string()) };
+    let allowed = policy::removal_clear(Ok(false),clear);
+    let prefix = policy::removal_clear(Ok(true),clear);
+    let subtree = policy::removal_clear(Ok(false),busy);
+    let first = policy::removal_clear(Err("first".to_string()),fault);
+    let second = policy::removal_clear(Ok(true),fault);
+    assert(allowed is Ok && prefix is Err && subtree is Err);
+    assert(first is Err && first->Err_0@ == "first"@);
+    assert(second is Err && second->Err_0@ == "read"@);
+    let absent = policy::removal_marker_empty(Ok(None),fault);
+    let occupied = policy::removal_marker_empty(Ok(Some(true)),busy);
+    let marker = policy::removal_marker_empty(Ok(Some(true)),clear);
+    assert(absent == Ok::<bool,String>(false) && occupied is Err && marker == Ok::<bool,String>(true));
+}
+
+#[cfg(verus_keep_ghost)]
+fn retired_slots_only_shorten_the_locked_empty_address() {
+    let unlocked = policy::slot_directory(Some(3u8),false);
+    let missing = policy::slot_directory(None::<u8>,true);
+    let held = policy::slot_directory(Some(3u8),true);
+    assert(unlocked is Err && missing is Err && held == Ok::<u8,String>(3));
+    let write = |at:u64| -> (r:Result<(),String>) ensures r is Err && (at == 4 ==> r->Err_0@ == "write"@)
+        { Err(if at == 4 { "write".to_string() } else { "wrong time".to_string() }) };
+    let absent = policy::slot_deadline("p",None,4,write);
+    let live = policy::slot_deadline("p",Some(("p",true,None)),4,write);
+    let old = policy::slot_deadline("p",Some(("p",false,Some(3))),4,write);
+    let equal = policy::slot_deadline("p",Some(("p",false,Some(4))),4,write);
+    let later = policy::slot_deadline("p",Some(("p",false,Some(5))),4,write);
+    let unbounded = policy::slot_deadline("p",Some(("p",false,None)),4,write);
+    assert(absent is Err && absent->Err_0@ == "archived slot address is missing"@);
+    assert(live is Err && live->Err_0@ == "archived slot address changed"@);
+    assert(old is Ok && equal is Ok);
+    assert(later is Err && later->Err_0@ == "write"@);
+    assert(unbounded is Err && unbounded->Err_0@ == "write"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn retirement_charges_only_the_published_node() {
+    let mut nodes:usize = 7;
+    let publish = || -> (r:Result<u8,String>) ensures r == Ok::<u8,String>(9) { Ok(9) };
+    let skip = policy::retire_metadata(&mut nodes,false,publish);
+    assert(skip == Ok::<Option<u8>,String>(None) && nodes == 7);
+    let failed = policy::retire_metadata(&mut nodes,true,
+        || -> (r:Result<u8,String>) ensures r is Err { Err("publish".to_string()) });
+    assert(failed is Err && nodes == 7);
+    let done = policy::retire_metadata(&mut nodes,true,publish);
+    assert(done == Ok::<Option<u8>,String>(Some(9)) && nodes == 8);
+    let replaced = policy::retirement_identity(Ok("d".to_string()),"d",
+        || -> (r:Result<String,String>) ensures r is Ok && r->Ok_0@ == "new"@ { Ok("new".to_string()) },"old");
+    proof { reveal_strlit("new"); reveal_strlit("old"); assert("new"@[0] != "old"@[0]); }
+    assert(replaced is Err && replaced->Err_0@ == "empty path identity changed before retirement"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn slot_sweeps_require_complete_admission_and_keep_the_selected_generation(error:String) {
     let valid = |_:&[String]| -> (r:Result<(),String>) ensures r == Ok::<(),String>(()) { Ok(()) };
     let empty: Vec<String> = Vec::new();

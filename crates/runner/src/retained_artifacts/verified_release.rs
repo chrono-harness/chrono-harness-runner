@@ -1332,6 +1332,224 @@ pub fn global_maintenance(originals: Option<&[String]>) -> (global: bool)
     match originals { None => true, Some(_) => false }
 }
 
+/// A host without retention has no removal capability. A validation failure
+/// takes precedence even on such a host.
+pub(crate) fn removal_owner<I,G,F>(adopted: Result<Option<I>,String>, acquire: F)
+    -> (out: Result<Option<G>,String>)
+    where F: FnOnce(I) -> Result<G,String>,
+    requires forall|i:I| acquire.requires((i,)),
+    ensures match adopted {
+        Err(e) => out == Err::<Option<G>,String>(e),
+        Ok(None) => out == Ok::<Option<G>,String>(None),
+        Ok(Some(i)) => match out {
+            Ok(Some(g)) => acquire.ensures((i,),Ok::<G,String>(g)),
+            Ok(None) => false,
+            Err(e) => acquire.ensures((i,),Err::<G,String>(e)),
+        },
+    },
+{
+    let Some(inventory) = adopted? else { return Ok(None); };
+    Ok(Some(acquire(inventory)?))
+}
+
+/// The capacity applies to distinct, validated addresses before taking leases.
+pub(crate) fn removal_capacity(n: usize, maximum: usize) -> (out: Result<(),String>)
+    ensures (out is Ok) == (0 < n <= maximum),
+        out is Err ==> out->Err_0@ == "external removal scope is empty or exceeds capacity"@,
+{
+    if n == 0 || n > maximum {
+        return Err("external removal scope is empty or exceeds capacity".to_string());
+    }
+    Ok(())
+}
+
+/// Only NotFound means absence. A link cannot supply a directory capability.
+pub(crate) fn removal_kind(metadata: Result<(bool,bool),(bool,String)>)
+    -> (out: Result<Option<bool>,String>)
+    ensures match metadata {
+        Ok((directory,link)) => out == Ok::<Option<bool>,String>(Some(directory && !link)),
+        Err((missing,e)) => if missing { out == Ok::<Option<bool>,String>(None) }
+            else { out == Err::<Option<bool>,String>(e) },
+    },
+{
+    match metadata {
+        Ok((directory,link)) => Ok(Some(directory && !link)),
+        Err((true,_)) => Ok(None),
+        Err((false,e)) => Err(e),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum PathAccess {
+    Lookup,
+    Reserve,
+    Maintain,
+    Transfer,
+    RemoveDirectory,
+}
+
+/// Fold every target, including errors after a prior downgrade to Transfer.
+pub(crate) fn removal_access(prior: PathAccess, kind: Result<Option<bool>,String>)
+    -> (out: Result<PathAccess,String>)
+    ensures match kind {
+        Err(e) => out == Err::<PathAccess,String>(e),
+        Ok(k) => out == Ok::<PathAccess,String>(if prior is RemoveDirectory && k == Some(true) {
+            PathAccess::RemoveDirectory
+        } else { PathAccess::Transfer }),
+    },
+{
+    let current = kind?;
+    match (prior,current) {
+        (PathAccess::RemoveDirectory,Some(true)) => Ok(PathAccess::RemoveDirectory),
+        _ => Ok(PathAccess::Transfer),
+    }
+}
+
+/// Descendant observation is mandatory even when a prefix is occupied.
+/// Report overlap only after both reads succeeded.
+pub(crate) fn removal_clear<F>(prefix: Result<bool,String>, descendants: F)
+    -> (out: Result<(),String>)
+    where F: FnOnce() -> Result<bool,String>,
+    requires prefix is Ok ==> descendants.requires(()),
+    ensures match prefix {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(occupied) => match out {
+            Ok(()) => !occupied && descendants.ensures((),Ok::<bool,String>(false)),
+            Err(e) => descendants.ensures((),Err::<bool,String>(e))
+                || (e@ == "final-original publication overlaps fixture effect; retain until its owner retires it"@
+                    && exists|sub:bool| #[trigger] descendants.ensures((),Ok::<bool,String>(sub))
+                        && (occupied || sub)),
+        },
+    },
+{
+    let occupied = prefix?;
+    let sub = descendants()?;
+    if occupied || sub {
+        return Err("final-original publication overlaps fixture effect; retain until its owner retires it".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn removal_marker_empty<F>(kind: Result<Option<bool>,String>, entry: F)
+    -> (out: Result<bool,String>)
+    where F: FnOnce() -> Result<bool,String>,
+    requires entry.requires(()),
+    ensures match kind {
+        Err(e) => out == Err::<bool,String>(e),
+        Ok(None) => out == Ok::<bool,String>(false),
+        Ok(Some(false)) => out is Err && out->Err_0@ == "removal scope marker has an unknown type"@,
+        Ok(Some(true)) => match out {
+            Ok(empty) => empty && entry.ensures((),Ok::<bool,String>(false)),
+            Err(e) => entry.ensures((),Err::<bool,String>(e))
+                || (entry.ensures((),Ok::<bool,String>(true))
+                    && e@ == "removal scope marker contains unknown data"@),
+        },
+    },
+{
+    match kind? {
+        None => Ok(false),
+        Some(false) => Err("removal scope marker has an unknown type".to_string()),
+        Some(true) => {
+            if entry()? { return Err("removal scope marker contains unknown data".to_string()); }
+            Ok(true)
+        },
+    }
+}
+
+pub(crate) fn slot_directory<T>(mapped: Option<T>, exclusive: bool) -> (out: Result<T,String>)
+    ensures if mapped is Some && exclusive { out == Ok::<T,String>(mapped->Some_0) }
+        else { out is Err && out->Err_0@ == "archived slot requires its exclusive path lease"@ },
+{
+    match mapped {
+        Some(path) if exclusive => Ok(path),
+        _ => Err("archived slot requires its exclusive path lease".to_string()),
+    }
+}
+
+/// A retired slot can shorten the address lifetime, never renew it.
+pub(crate) fn slot_deadline<F>(slot: &str, record: Option<(&str,bool,Option<u64>)>,
+    deadline: u64, save: F) -> (out: Result<(),String>)
+    where F: FnOnce(u64) -> Result<(),String>,
+    requires save.requires((deadline,)),
+    ensures match record {
+        None => out is Err && out->Err_0@ == "archived slot address is missing"@,
+        Some((path,occupied,expires)) => if path@ != slot@ || occupied {
+            out is Err && out->Err_0@ == "archived slot address changed"@
+        } else if expires is Some && expires->Some_0 <= deadline {
+            out is Ok
+        } else { save.ensures((deadline,),out) },
+    },
+{
+    let Some((path,occupied,expires)) = record else {
+        return Err("archived slot address is missing".to_string());
+    };
+    if path != slot || occupied { return Err("archived slot address changed".to_string()); }
+    if let Some(old) = expires {
+        if old <= deadline { return Ok(()); }
+    }
+    save(deadline)
+}
+
+pub(crate) fn detach_vacant<T,B,D>(occupied: Result<bool,String>, available: B, detach: D)
+    -> (out: Result<Option<T>,String>)
+    where B: FnOnce() -> bool, D: FnOnce() -> Result<Option<T>,String>,
+    requires available.requires(()), detach.requires(()),
+    ensures match occupied {
+        Err(e) => out == Err::<Option<T>,String>(e),
+        Ok(true) => out == Ok::<Option<T>,String>(None),
+        Ok(false) => (available.ensures((),false) && out == Ok::<Option<T>,String>(None))
+            || (available.ensures((),true) && detach.ensures((),out)),
+    },
+{
+    if occupied? || !available() { return Ok(None); }
+    detach()
+}
+
+pub(crate) fn retirement_identity<M>(directory: Result<String,String>, expected: &str,
+    marker: M, expected_marker: &str) -> (out: Result<(),String>)
+    where M: FnOnce() -> Result<String,String>,
+    requires marker.requires(()),
+    ensures match directory {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(dir) => if dir@ != expected@ {
+            out is Err && out->Err_0@ == "empty path identity changed before retirement"@
+        } else {
+            exists|v:Result<String,String>| #[trigger] marker.ensures((),v) && match v {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(id) => if id@ == expected_marker@ { out is Ok }
+                    else { out is Err && out->Err_0@ == "empty path identity changed before retirement"@ },
+            }
+        },
+    },
+{
+    if directory?.as_str() != expected || marker()?.as_str() != expected_marker {
+        return Err("empty path identity changed before retirement".to_string());
+    }
+    Ok(())
+}
+
+/// Count the retirement only after the new name has been published.
+pub(crate) fn retire_metadata<T,F>(nodes: &mut usize, available: bool, publish: F)
+    -> (out: Result<Option<T>,String>)
+    where F: FnOnce() -> Result<T,String>,
+    requires publish.requires(()),
+    ensures if !available || *old(nodes) == usize::MAX {
+            out == Ok::<Option<T>,String>(None) && *final(nodes) == *old(nodes)
+        } else {
+            match out {
+                Err(e) => publish.ensures((),Err::<T,String>(e)) && *final(nodes) == *old(nodes),
+                Ok(None) => false,
+                Ok(Some(path)) => publish.ensures((),Ok::<T,String>(path))
+                    && *final(nodes) == *old(nodes) as int + 1,
+            }
+        },
+{
+    if !available || *nodes == usize::MAX { return Ok(None); }
+    let path = publish()?;
+    *nodes += 1;
+    Ok(Some(path))
+}
+
 /// An empty request is an ordinary sweep, even without a lifetime policy.
 /// Check every selected path before consulting the clock or touching a slot.
 pub(crate) fn slot_request<'a,V>(slots: &'a [String], finite: bool, related: usize, nodes: usize,

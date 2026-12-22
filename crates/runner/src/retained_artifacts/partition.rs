@@ -346,14 +346,7 @@ struct Address {
     metadata_expires: Option<u64>,
 }
 #[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Copy, PartialEq)]
-enum PathAccess {
-    Lookup,
-    Reserve,
-    Maintain,
-    Transfer,
-    RemoveDirectory,
-}
+use verified::PathAccess;
 #[cfg(not(verus_keep_ghost))]
 pub(super) struct Gate {
     leases: Vec<DirectoryLease>,
@@ -370,6 +363,7 @@ pub(super) struct Gate {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Gate {
+    // verus-boundary 1cd9622ad5adec41bbe36c49ab4b7a21b60f9f3189b4069a500b72a60a64b75b Read membership in the live exclusive lease set for slot_directory and the original owner checks.
     pub(super) fn excludes_path(&self, path: &str) -> bool {
         self.exclusive_paths.contains(path)
     }
@@ -930,6 +924,7 @@ impl Inventory {
     // Only the external removal owner creates this empty directory. It carries
     // no output or reader identity. Hash the canonical partition path so a
     // copied marker cannot authorize reclaiming a different address.
+    // verus-boundary f788c9ce51a5ff74a5aeaeee6ea3a166d42311f75f82b0596caf20270d4017ac Project the native relative directory to UTF-8 and hash it for the on-disk transient marker name.
     fn removal_marker(&self, directory: &Path) -> Result<String, String> {
         let name = directory
             .strip_prefix(&self.directory)
@@ -939,23 +934,24 @@ impl Inventory {
         Ok(format!("removal-{}", sha256(name.as_bytes())))
     }
 
+    // verus-boundary f19f48b8df058e7e46d1f71be0858ecfec2457be8e3c521144b0b8295f300c8a Project symlink_metadata and the native NotFound error kind into removal_kind.
+    fn removal_directory(path: &Path) -> Result<Option<bool>, String> {
+        verified::removal_kind(
+            fs::symlink_metadata(path)
+                .map(|m| (m.is_dir(), m.file_type().is_symlink()))
+                .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e.to_string())),
+        )
+    }
+
+    // verus-boundary b3964c30cb51aec87460a7febe6004cca55098f56b3bc1ebcc06c6026fde1ba3 Supply the checked path, directory metadata and first read_dir observation to removal_marker_empty.
     fn empty_removal_marker(&self, directory: &Path, name: &str) -> Result<bool, String> {
         let marker = no_symlink_parents(directory, name)?;
-        match fs::symlink_metadata(&marker) {
-            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {
-                if fs::read_dir(marker)
-                    .map_err(|e| e.to_string())?
-                    .next()
-                    .is_some()
-                {
-                    return Err("removal scope marker contains unknown data".into());
-                }
-                Ok(true)
-            }
-            Ok(_) => Err("removal scope marker has an unknown type".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e.to_string()),
-        }
+        verified::removal_marker_empty(Self::removal_directory(&marker), || {
+            Ok(fs::read_dir(marker)
+                .map_err(|e| e.to_string())?
+                .next()
+                .is_some())
+        })
     }
 
     fn stage_removal_scope(&self, directory: &Path, nodes: &mut usize) -> Result<bool, String> {
@@ -1071,6 +1067,7 @@ impl Inventory {
             .is_some())
     }
 
+    // verus-boundary 781d67e05be4deab610e816595970394243fcb19223e6ee6ca67505f269b5815 Bind the current occupancy, metadata allowance and hashed address to detach_vacant.
     fn detach_empty_path(
         &self,
         directory: &Path,
@@ -1078,18 +1075,23 @@ impl Inventory {
         gate: &DirectoryLease,
         nodes: &mut usize,
     ) -> Result<Option<PathBuf>, String> {
-        if self.path_metadata_occupied(directory, path)? || !self.metadata_step_available(*nodes) {
-            return Ok(None);
-        }
-        self.detach_path_metadata(
-            directory,
-            "address.json",
-            &sha256(path.as_bytes()),
-            gate,
-            nodes,
+        let used = *nodes;
+        verified::detach_vacant(
+            self.path_metadata_occupied(directory, path),
+            || self.metadata_step_available(used),
+            || {
+                self.detach_path_metadata(
+                    directory,
+                    "address.json",
+                    &sha256(path.as_bytes()),
+                    gate,
+                    nodes,
+                )
+            },
         )
     }
 
+    // verus-boundary 914ee0c4ddf63d0cc7fcf6857379349c557bfc5a8c4086b21af1143e5ef18dd1 Build the pending pathname and bind retire_metadata, charge_before and retirement_identity to lease checks, physical IDs and atomic publication.
     fn detach_path_metadata(
         &self,
         directory: &Path,
@@ -1109,16 +1111,23 @@ impl Inventory {
             .to_str()
             .ok_or("path address UTF8")?;
         no_symlink_parents(&self.directory, relative)?;
-        if !self.metadata_step_available(*nodes) {
-            return Ok(None);
-        }
-        self.stable(gate)?;
-        if identity(directory)? != dir_id || identity(&marker)? != marker_id {
-            return Err("empty path identity changed before retirement".into());
-        }
-        crate::artifact_disposal::publish_entry(directory, &pending)?;
-        *nodes += 1;
-        Ok(Some(pending))
+        let available = self.metadata_step_available(*nodes);
+        verified::retire_metadata(nodes, available, || {
+            declarations::charge_before(self.stable(gate), || {
+                declarations::charge_before(
+                    verified::retirement_identity(
+                        identity(directory),
+                        &dir_id,
+                        || identity(&marker),
+                        &marker_id,
+                    ),
+                    || {
+                        crate::artifact_disposal::publish_entry(directory, &pending)?;
+                        Ok(pending)
+                    },
+                )
+            })
+        })
     }
 
     // Stream the registered hash tree bottom-up. Revalidate each mapping in
@@ -2077,22 +2086,20 @@ impl Inventory {
             "incoming":record.incoming,"roles":record.roles,
             "retired_capabilities":record.retired_leases,"metadata_expires":record.metadata_expires})
     }
+    // verus-boundary 4d163a8b9758f2d0b2ba1874b7d638c8b8402ec2336669cc372f91943c17905f Request a blocking transfer lease for the archived slot through removal_gate_wait.
     pub(super) fn removal_gate(&self, paths: &[String]) -> Result<Gate, String> {
         self.removal_gate_wait(paths, true, PathAccess::Transfer)
     }
+    // verus-boundary a42d909cec5b22bdd7597d0433240c5ca9e90c5c8133d37fa8643a236a8d6fa3 Fold native path observations through check_rows and removal_access before requesting the selected lease mode.
     pub(super) fn external_removal_gate(&self, paths: &[String]) -> Result<Gate, String> {
-        let mut access = PathAccess::RemoveDirectory;
-        for path in paths {
-            let physical = no_symlink_parents(&self.root, path)?;
-            match fs::symlink_metadata(physical) {
-                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => (),
-                Ok(_) => access = PathAccess::Transfer,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => access = PathAccess::Transfer,
-                Err(e) => return Err(e.to_string()),
-            }
-        }
+        let access =
+            declarations::check_rows(paths, PathAccess::RemoveDirectory, |prior, path| {
+                let physical = no_symlink_parents(&self.root, path)?;
+                verified::removal_access(prior, Self::removal_directory(&physical))
+            })?;
         self.removal_gate_wait(paths, true, access)
     }
+    // verus-boundary 51ceba2333c4f341532b3cb723eebbbef863e585a5907aeaa1f971ecd68e6038 Hold the acquired leases, index explicit targets with check_rows and supply both path_ids reads to removal_clear before constructing the native Gate.
     fn removal_gate_wait(
         &self,
         paths: &[String],
@@ -2100,15 +2107,15 @@ impl Inventory {
         access: PathAccess,
     ) -> Result<Gate, String> {
         let (leases, directories) = self.path_gates(paths, wait, access)?;
-        let targets = paths
-            .iter()
-            .map(|path| Ok((path.clone(), self.path_directory(path)?)))
-            .collect::<Result<BTreeMap<_, _>, String>>()?;
-        let mut ids = self.path_ids(&directories, false)?;
-        ids.extend(self.path_ids(&targets, true)?);
-        if !ids.is_empty() {
-            return Err("final-original publication overlaps fixture effect; retain until its owner retires it".into());
-        }
+        let targets = declarations::check_rows(paths, BTreeMap::new(), |mut targets, path| {
+            targets.insert(path.clone(), self.path_directory(path)?);
+            Ok(targets)
+        })?;
+        verified::removal_clear(
+            self.path_ids(&directories, false)
+                .map(|ids| !ids.is_empty()),
+            || self.path_ids(&targets, true).map(|ids| !ids.is_empty()),
+        )?;
         Ok(Gate {
             leases,
             objects: RefCell::new(BTreeMap::new()),
@@ -2123,31 +2130,35 @@ impl Inventory {
             unvisited_relations: BTreeSet::new(),
         })
     }
+    // verus-boundary 0f8f5eb9e23427466231d2eb926ac17a1630dbc1609e6ad38bcf9d759256a90f Bind slot_directory and slot_deadline to the leased mapping, decoded address and stable write through charge_before.
     pub(super) fn expire_archived_slot_address(
         &self,
         gate: &Gate,
         slot: &str,
         deadline: u64,
     ) -> Result<(), String> {
-        let directory = gate
-            .paths
-            .get(slot)
-            .filter(|_| gate.exclusive_paths.contains(slot))
-            .ok_or("archived slot requires its exclusive path lease")?;
+        let directory = verified::slot_directory(gate.paths.get(slot), gate.excludes_path(slot))?;
         let marker = directory.join("address.json");
-        let mut address: Address = self
-            .read_metadata(&marker)?
-            .ok_or("archived slot address is missing")?;
-        if address.path != slot || address.output.is_some() {
-            return Err("archived slot address changed".into());
-        }
-        let expires = super::bounded_expiry(address.metadata_expires.unwrap_or(deadline), deadline);
-        if address.metadata_expires != Some(expires) {
-            self.stable(gate)?;
-            address.metadata_expires = Some(expires);
-            self.write_metadata(&marker, &address)?;
-        }
-        Ok(())
+        let current: Option<Address> = self.read_metadata(&marker)?;
+        verified::slot_deadline(
+            slot,
+            current
+                .as_ref()
+                .map(|a| (a.path.as_str(), a.output.is_some(), a.metadata_expires)),
+            deadline,
+            |expires| {
+                declarations::charge_before(self.stable(gate), || {
+                    self.write_metadata(
+                        &marker,
+                        &Address {
+                            path: slot.to_owned(),
+                            output: None,
+                            metadata_expires: Some(expires),
+                        },
+                    )
+                })
+            },
+        )
     }
     pub(super) fn partition_ids(&self) -> Result<Vec<String>, String> {
         let mut ids = Vec::new();
