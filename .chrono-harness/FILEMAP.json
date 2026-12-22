@@ -869,6 +869,91 @@
       }
     },
     {
+      "path": ".config/mise/conf.d/selected-chrono-harness.toml",
+      "owner": "runner",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:runner"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:resource-limits-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:sealed-member-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:shallow-reads-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-admission-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:maintenance-notice-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cargo-root-bindings-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:roadmap-adapters-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:process-ownership-exit-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:coverage-endpoints-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:git-inventory-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:cli-entry-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:publication-write-tests"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:read-access-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": ".chrono-harness/ci/host_adapters.rs",
+            "operation": "verify.roadmap-adapters"
+          }
+        ]
+      }
+    },
+    {
       "path": ".chrono-harness/pr.json",
       "owner": "runner",
       "surface": "product",

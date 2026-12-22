@@ -13,7 +13,11 @@ mise trust
 mise run harness-setup
 ```
 
-The default `pinned` policy reads the [mise recipe](../.config/mise/conf.d/chrono-harness.toml). In [template answers](template-answers.yml), `tool_versions` selects `stable`, `preview` or an exact tag per tool. To try each selected organization tool's latest preview, run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. Substitute `stable` or an exact `v` tag as needed. Restore the repository selection with ordinary setup. The same rules apply on branches, tags and detached HEAD.
+Each setup selects the latest public stable release of each selected Chrono tool. It checks the platform digests before publishing `.chrono-harness/state/tool-selection/versions.toml`. The [mise selector](../.config/mise/conf.d/selected-chrono-harness.toml) reads that receipt for subsequent commands. The [base recipe](../.config/mise/conf.d/chrono-harness.toml) supplies defaults before the first successful installation and keeps Rust paired with Verus.
+
+To try previews once, run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. This override also accepts `stable` or an exact `v` tag published for every selected tool. Run ordinary setup to restore the repository selection. For a persistent override, keep `tool_versions` in [template answers](template-answers.yml) and the corresponding [request](installer/request.json) selectors in sync. These choices apply on branches, tags and detached HEAD.
+
+If installation fails, inspect the error before retrying. The previous receipt may still be active. Check `mise which chrono-harness` and `mise exec -- chrono-harness --version`. Commit any refreshed guide with the candidate before checking it. [CI](../.github/workflows/check.yml) installs its released tools through separately pinned Actions updated by Dependabot.
 
 <a id="本仓验证"></a>
 ## Verify a change
