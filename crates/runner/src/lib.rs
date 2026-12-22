@@ -136,6 +136,14 @@ use verified_status::identifiers;
 #[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
 #[path = "../../../.chrono-harness/runner-check/src/policy.rs"]
 mod runner_check_policy;
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+use runner_check_policy as policy;
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+#[path = "../../../.chrono-harness/runner-check/src/native.rs"]
+mod runner_check_native;
+#[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
+#[path = "../../../.chrono-harness/runner-check/src/roots.rs"]
+mod runner_check_roots;
 // The isolated retention tests use the same identifier and custody checks.
 #[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
 #[path = "../../test-process/src/lib.rs"]

@@ -142,6 +142,51 @@ fn contracted_collection_routes_only_the_bundle_to_stdout() {
 }
 
 #[test]
+fn collection_failure_does_not_terminate_or_pack_a_partial_record() {
+    let host = Host::new();
+    let root = "crates/proofs/verifier/src/lib.rs";
+    fs::write(
+        host.root.path().join("reject"),
+        "chrono-host-bootstrap collect-cargo-proof-original",
+    )
+    .unwrap();
+    let out = host.invoke(&["--in-native-scratch", "--cargo-verus-roots", root]);
+    assert_eq!(out.status.code(), Some(37));
+    assert!(out.stdout.is_empty());
+    assert!(out.stderr.ends_with(b"original command failure\n"));
+    let calls = host.calls();
+    let last = &calls.last().unwrap()["args"];
+    assert_eq!(last[0], "collect-cargo-proof-original");
+    assert_eq!(last[9], root);
+    assert!(
+        fs::read(host.scratch.join("cargo-roots.jsonl"))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn empty_proof_sources_stop_before_collection() {
+    let host = Host::new();
+    let path = host
+        .root
+        .path()
+        .join(".chrono-harness/runner-check/sources.json");
+    let mut sources: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    sources["proofs"][0]["sources"] = serde_json::json!([]);
+    fs::write(path, serde_json::to_vec(&sources).unwrap()).unwrap();
+    let out = host.invoke(&["--in-native-scratch", "--cargo-verus-roots", "x"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(
+        out.stderr
+            .ends_with(b"empty registered Cargo proof sources\n")
+    );
+    assert_eq!(host.calls().last().unwrap()["args"][0], "run-cargo-proofs");
+    assert!(!host.scratch.join("cargo-roots.jsonl").exists());
+}
+
+#[test]
 fn native_child_failure_preserves_exit_stream_and_stops_collection() {
     let host = Host::new();
     fs::write(

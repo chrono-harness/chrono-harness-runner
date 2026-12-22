@@ -9,8 +9,16 @@ use vstd::prelude::*;
 #[path = "../../../.chrono-harness/runner-check/src/policy.rs"]
 mod checkout_policy;
 #[cfg(verus_keep_ghost)]
+use checkout_policy as policy;
+#[cfg(verus_keep_ghost)]
 #[path = "../../proofs/identifiers/src/lib.rs"]
 mod identifiers;
+#[cfg(verus_keep_ghost)]
+#[path = "../../../.chrono-harness/runner-check/src/native.rs"]
+mod native;
+#[cfg(verus_keep_ghost)]
+#[path = "../../../.chrono-harness/runner-check/src/roots.rs"]
+mod roots;
 
 #[cfg(not(verus_keep_ghost))]
 #[path = "support/cargo_archive_case.rs"]
@@ -66,6 +74,41 @@ fn a_single_unknown_argument_does_not_start_the_native_pipeline(first: &str)
 {
     let kind = checkout_policy::invocation(1, first, "");
     assert(kind is Usage);
+}
+
+#[cfg(verus_keep_ghost)]
+fn only_a_requested_first_source_is_an_original(first: String, dep: String, a: Vec<u8>, b: Vec<u8>)
+    requires a@ == vstd::utf8::encode_utf8(first@), b@ == vstd::utf8::encode_utf8(dep@), a@ != b@,
+{
+    let mut proof = roots::Proof {
+        package: "pkg".to_owned(), manifest: "Cargo.toml".to_owned(), sources: Vec::new(),
+    };
+    let empty = proof.selection(&[]);
+    assert(empty is None);
+    proof.sources.push(first);
+    proof.sources.push(dep);
+    let mut requests = vec![b];
+    let skipped = proof.selection(&requests);
+    assert(skipped is Some && !skipped->Some_0.1);
+    requests.push(a);
+    let selected = proof.selection(&requests);
+    assert(requests@[1]@ == vstd::utf8::encode_utf8(proof.sources@[0]@));
+    assert(selected is Some && selected->Some_0.1);
+}
+
+#[cfg(verus_keep_ghost)]
+fn original_collection_stops_at_the_first_failure() {
+    let append = || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(19), { Err(19u8) };
+    let failed = native::collect(true,
+        |_: &'static str, _: bool, _: usize| -> (r: Result<(), u8>)
+            ensures r == Err::<(), u8>(37), { Err(37u8) }, append);
+    assert(failed == Err::<(), u8>(37));
+    let success = |_: &'static str, _: bool, _: usize| -> (r: Result<(), u8>)
+        ensures r is Ok, { Ok(()) };
+    let write_failed = native::collect(true, success, append);
+    assert(write_failed == Err::<(), u8>(19));
+    let ordinary = native::collect(false, success, append);
+    assert(ordinary is Ok);
 }
 
 #[cfg(verus_keep_ghost)]

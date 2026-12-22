@@ -1,4 +1,6 @@
 //! Compile-bound native source checks and ordered Cargo proof collection for the runner.
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
 use crate::{policy, roots};
 
 use std::collections::BTreeMap;
@@ -12,15 +14,48 @@ use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
+verus! {
+/// Terminate a record only after its original stream was successfully collected.
+pub(crate) fn collect<E, F, G>(original: bool, run: F, terminate: G) -> (out: Result<(), E>)
+    where F: FnOnce(&'static str, bool, usize) -> Result<(), E>, G: FnOnce() -> Result<(), E>,
+    requires
+        original ==> run.requires(("collect-cargo-proof-original", true, 62usize)) && terminate.requires(()),
+        !original ==> run.requires(("collect-cargo-proof", false, 68usize)),
+    ensures
+        if original {
+            let args = ("collect-cargo-proof-original", true, 62usize);
+            (out is Err && run.ensures(args, out))
+                || (run.ensures(args, Ok::<(), E>(())) && terminate.ensures((), out))
+        } else {
+            run.ensures(("collect-cargo-proof", false, 68usize), out)
+        },
+{
+    if original {
+        run("collect-cargo-proof-original", true, 62)?;
+        terminate()
+    } else {
+        run("collect-cargo-proof", false, 68)
+    }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 const VERSION: &str = "0.2026.12.06.d8ac11a";
+#[cfg(not(verus_keep_ghost))]
 const COMMIT: &str = "d8ac11accc6e2977d3f2b528d81cca437b47f18f";
 
+#[cfg(not(verus_keep_ghost))]
 enum Failure {
     Child(u8),
     Io(io::Error),
 }
 
+#[cfg(not(verus_keep_ghost))]
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
@@ -29,6 +64,7 @@ impl From<io::Error> for Failure {
 
 // These diagnostics, including their original source locations, form part of
 // the public check's failure output on incomplete developer installations.
+#[cfg(not(verus_keep_ghost))]
 trait Launch {
     fn spawn_at(&mut self, line: usize) -> Result<std::process::Child, Failure>;
     fn status_at(&mut self, line: usize) -> Result<ExitStatus, Failure> {
@@ -36,6 +72,7 @@ trait Launch {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 impl Launch for Command {
     fn spawn_at(&mut self, line: usize) -> Result<std::process::Child, Failure> {
         self.spawn().map_err(|error| {
@@ -67,6 +104,7 @@ impl Launch for Command {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn success(status: ExitStatus) -> Result<(), Failure> {
     let code = status
         .code()
@@ -74,11 +112,13 @@ fn success(status: ExitStatus) -> Result<(), Failure> {
     policy::command_result(code as u8).map_err(Failure::Child)
 }
 
+#[cfg(not(verus_keep_ghost))]
 struct Commands {
     environment: BTreeMap<OsString, OsString>,
     contract: bool,
 }
 
+#[cfg(not(verus_keep_ghost))]
 impl Commands {
     fn prepare(&self, program: impl AsRef<OsStr>) -> io::Result<Command> {
         let mut command = Command::new(program);
@@ -93,6 +133,7 @@ impl Commands {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
     let scratch = PathBuf::from(
         env::var_os("CHRONO_NATIVE_SCRATCH")
@@ -249,45 +290,44 @@ fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
     success(status)?;
     let records = scratch.join("cargo-roots.jsonl");
     for proof in sources.proofs {
-        let first = proof
-            .sources
-            .first()
+        let (first, original) = proof
+            .selection(&requests)
             .ok_or_else(|| io::Error::other("empty registered Cargo proof sources"))?;
         eprintln!("{} ({first})", proof.package);
-        let original = policy::requested_root(&requests, first.as_bytes());
-        let mode = if original {
-            "collect-cargo-proof-original"
-        } else {
-            "collect-cargo-proof"
-        };
-        let mut command = bootstrap()?;
-        command
-            .arg(mode)
-            .arg(&scratch)
-            .arg("runner-proofs")
-            .arg(&cargo_verus)
-            .args([
-                "Cargo.toml",
-                proof.package.as_str(),
-                VERSION,
-                COMMIT,
-                proof.manifest.as_str(),
-            ])
-            .args(&proof.sources);
-        if original {
-            let output = OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&records)?;
-            command.stdout(output);
-        }
-        success(command.status_at(if original { 62 } else { 68 })?)?;
-        if original {
-            OpenOptions::new()
-                .append(true)
-                .open(&records)?
-                .write_all(b"\n")?;
-        }
+        collect(
+            original,
+            |mode, record, line| {
+                let mut command = bootstrap()?;
+                command
+                    .arg(mode)
+                    .arg(&scratch)
+                    .arg("runner-proofs")
+                    .arg(&cargo_verus)
+                    .args([
+                        "Cargo.toml",
+                        proof.package.as_str(),
+                        VERSION,
+                        COMMIT,
+                        proof.manifest.as_str(),
+                    ])
+                    .args(&proof.sources);
+                if record {
+                    let output = OpenOptions::new()
+                        .append(true)
+                        .create(true)
+                        .open(&records)?;
+                    command.stdout(output);
+                }
+                success(command.status_at(line)?)
+            },
+            || {
+                OpenOptions::new()
+                    .append(true)
+                    .open(&records)?
+                    .write_all(b"\n")?;
+                Ok(())
+            },
+        )?;
     }
     if !arguments.is_empty() {
         let status = Command::new(cargo_target.join("debug/chrono-harness"))
@@ -301,14 +341,17 @@ fn run(mut arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
     Ok(())
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub fn native(arguments: Vec<OsString>) -> ExitCode {
     finish(run(arguments, false))
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub fn legacy_native(arguments: Vec<OsString>) -> ExitCode {
     finish(run(arguments, true))
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn finish(result: Result<(), Failure>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
