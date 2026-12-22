@@ -124,6 +124,83 @@ fn legacy_archive_distinguishes_selection_failure_from_other_errors() {
 }
 
 #[test]
+fn legacy_archive_decodes_only_roots_and_rejects_an_unknown_case() {
+    use std::os::unix::ffi::OsStringExt;
+    let host = Host::new();
+    for args in [
+        &["--legacy-cargo"][..],
+        &["--legacy-case"],
+        &["--legacy-case", "wrong"],
+    ] {
+        let out = host.invoke(args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    }
+    let raw = std::ffi::OsString::from_vec(vec![b'r', 255]);
+    // The filesystem may reject non-UTF-8 names even though argv carries the bytes.
+    // A records argument reaches the OS read, while a bad root fails before any read.
+    let read_error = fs::read(host.root.path().join(&raw)).unwrap_err();
+    let path = host
+        .native_command(&host.bin)
+        .arg("--legacy-cargo")
+        .arg(&raw)
+        .output()
+        .unwrap();
+    assert_eq!(path.status.code(), Some(1));
+    assert!(path.stdout.is_empty());
+    assert_eq!(
+        path.stderr,
+        format!("{}: {read_error}\n", Path::new(&raw).display()).as_bytes()
+    );
+    let root = host
+        .native_command(&host.bin)
+        .args(["--legacy-cargo", "absent", "good.rs"])
+        .arg(&raw)
+        .output()
+        .unwrap();
+    assert_eq!(root.status.code(), Some(1));
+    assert!(root.stdout.is_empty());
+    assert_eq!(root.stderr, b"non-UTF-8 Cargo root\n");
+    let accepted = host.invoke(&[
+        "--legacy-case",
+        "test_pack_replays_one_stream_in_plan_order",
+    ]);
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+}
+
+#[test]
+fn legacy_archive_preserves_the_outside_source_and_relative_frame() {
+    let host = Host::new();
+    let cwd = fs::canonicalize(&host.scratch).unwrap();
+    let source = fs::canonicalize(host.root.path())
+        .unwrap()
+        .join("outside.rs");
+    fs::write(&source, b"").unwrap();
+    let receipt = host.root.path().join("receipt.json");
+    let bytes =
+        serde_json::to_vec(&serde_json::json!({"process":{"cwd":cwd, "stdout":{}}})).unwrap();
+    fs::write(&receipt, &bytes).unwrap();
+    let record = serde_json::json!({
+        "receipt":{"path":receipt,"length":bytes.len(),"sha256":chrono_harness::sha256(&bytes)},
+        "target":{"source":source}
+    });
+    fs::write(host.root.path().join("records"), record.to_string()).unwrap();
+    let err = host.invoke(&["--legacy-cargo", "records", "outside.rs"]);
+    assert_eq!(err.status.code(), Some(65));
+    assert!(err.stdout.is_empty());
+    let diagnostic: Value = serde_json::from_slice(&err.stderr).unwrap();
+    assert_eq!(diagnostic["relative_to"], serde_json::json!([source, cwd]));
+    let frame = &diagnostic["frames"][1];
+    assert_eq!(frame[0], 97);
+    assert_eq!(frame[3], 19);
+    assert_eq!(frame[4], 75);
+}
+
+#[test]
 fn contracted_collection_routes_only_the_bundle_to_stdout() {
     let host = Host::new();
     let root = "crates/proofs/verifier/src/lib.rs";
@@ -982,6 +1059,62 @@ impl Host {
 }
 
 #[test]
+fn github_unknown_job_and_first_parent_errors_stop_before_later_reads() {
+    let host = Host::new();
+    host.workflow_tools();
+    let unknown = host.workflow("check-extra", "pull_request", "pull-head");
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(!host.root.path().join("calls.jsonl").exists());
+    for (which, count) in [("HEAD", 1), ("HEAD^1", 2), ("HEAD^2", 3)] {
+        let host = Host::new();
+        host.workflow_tools();
+        fs::write(
+            host.root.path().join("reject"),
+            format!("git rev-parse {which}"),
+        )
+        .unwrap();
+        let out = host.workflow("check", "pull_request", "mismatch");
+        assert_eq!(out.status.code(), Some(37));
+        assert_eq!(out.stderr, b"original command failure\n");
+        let calls = host.calls();
+        assert_eq!(calls.len(), count);
+        assert_eq!(calls.last().unwrap()["args"][1], which);
+        assert!(!host.root.path().join("outputs").exists());
+    }
+}
+
+#[test]
+fn github_check_and_projection_failures_win_over_a_malformed_report() {
+    for (reject, last, status) in [
+        (Some("check.sh --scoped"), "check.sh", 37),
+        (
+            Some("jq {status: .response.status, results: .response.results}"),
+            "jq",
+            37,
+        ),
+        (None, "jq", 1),
+    ] {
+        let host = Host::new();
+        host.workflow_tools();
+        fs::write(host.root.path().join("released.json"), "{").unwrap();
+        if let Some(command) = reject {
+            fs::write(host.root.path().join("reject"), command).unwrap();
+        }
+        let out = host.workflow("check", "push", "unused");
+        assert_eq!(out.status.code(), Some(status));
+        if reject.is_some() {
+            assert_eq!(out.stderr, b"original command failure\n");
+        } else {
+            assert!(out.stderr.starts_with(b"runner workflow: EOF"));
+        }
+        let calls = host.calls();
+        assert_eq!(calls.last().unwrap()["name"], last);
+        assert_eq!(calls.iter().filter(|r| r["name"] == "check.sh").count(), 1);
+        assert!(!host.root.path().join("outputs").exists());
+    }
+}
+
+#[test]
 fn github_pr_checks_both_runners_and_uses_the_last_reports_receipt_decision() {
     let host = Host::new();
     host.workflow_tools();
@@ -1000,6 +1133,12 @@ fn github_pr_checks_both_runners_and_uses_the_last_reports_receipt_decision() {
         .filter(|row| row["name"] == "check.sh")
         .collect();
     assert_eq!(checks.len(), 2);
+    for check in &checks {
+        assert_eq!(check["args"][2], "base");
+        assert_eq!(check["args"][3], "checkout");
+        assert_eq!(check["verus"], "/fixture/verus");
+    }
+    assert_eq!(checks[0]["target"], checks[1]["target"]);
     assert_eq!(
         checks[0]["args"],
         serde_json::json!(["--scoped", "released", "base", "checkout"])
@@ -1087,6 +1226,72 @@ fn github_parent_mismatch_stops_and_push_receipts_use_the_original_before_commit
         b"RUNNER_CHECK_RECEIPTS=true\n"
     );
     assert_eq!(calls.last().unwrap()["name"], "jq");
+}
+
+#[test]
+fn release_build_rejects_the_first_named_package_without_a_version() {
+    let host = Host::new();
+    host.workflow_tools();
+    let rows = serde_json::json!({"packages":[
+        {"name":"other","version":"0.0.0"},
+        {"name":"chrono-harness","version":42},
+        {"name":"chrono-harness","version":"1.2.3"}
+    ]});
+    fs::write(host.root.path().join("metadata.json"), rows.to_string()).unwrap();
+    let out = host.workflow("release-build", "pull_request", "");
+    assert_eq!(out.status.code(), Some(4));
+    assert_eq!(host.calls().len(), 2);
+    assert_eq!(host.calls()[1]["args"][0], "metadata");
+    assert!(!host.scratch.join("runner-help").exists());
+    assert!(!host.scratch.join("dist").exists());
+}
+
+#[test]
+fn release_failures_stop_before_output_or_staging_and_keep_the_first_status() {
+    for (job, reject, count) in [
+        ("release-source", "chrono-host-release check-pushed-tag", 1),
+        ("release-build", "cargo build", 1),
+        ("release-build", "cargo metadata", 2),
+        ("release-build", "chrono-harness --version", 3),
+        ("release-build", "chrono-harness --help", 4),
+        ("release-build", "cargo run", 5),
+        ("release-publish", "gh release", 2),
+    ] {
+        let host = Host::new();
+        host.workflow_tools();
+        fs::write(host.root.path().join("reject"), reject).unwrap();
+        let out = host.workflow(job, "pull_request", "");
+        assert_eq!(out.status.code(), Some(37), "{reject}");
+        assert_eq!(out.stderr, b"original command failure\n");
+        assert_eq!(host.calls().len(), count, "{reject}");
+        assert!(!host.root.path().join("outputs").exists());
+        assert!(!host.scratch.join("dist").exists());
+        if count <= 3 {
+            assert!(!host.scratch.join("runner-help").exists());
+        }
+    }
+}
+
+#[test]
+fn release_build_uses_the_push_tag_without_reading_cargo_metadata() {
+    let host = Host::new();
+    host.workflow_tools();
+    fs::write(host.root.path().join("reject"), "cargo metadata").unwrap();
+    let out = host.workflow("release-build", "push", "");
+    assert!(out.status.success());
+    let calls = host.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[3]["args"][9], "chrono-harness 1.2.3");
+    assert_eq!(calls[3]["args"][10], "chrono-harness 1.2.3");
+    assert_eq!(
+        fs::read(host.scratch.join("runner-help")).unwrap(),
+        b"runner help\n"
+    );
+    assert!(
+        host.scratch
+            .join("dist/chrono-harness-linux-x86_64")
+            .is_file()
+    );
 }
 
 #[test]

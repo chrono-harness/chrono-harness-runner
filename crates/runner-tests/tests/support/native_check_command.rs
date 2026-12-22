@@ -37,6 +37,7 @@ fn main() -> ExitCode {
     writeln!(output, "{row}").unwrap();
     if fs::read_to_string("reject").is_ok_and(|s| {
         s == format!("{name} {first}")
+            || (name == "git" && first == "rev-parse" && s == format!("git rev-parse {}", args[1]))
             || (s == "check.sh candidate"
                 && name == "check.sh"
                 && first == "--scoped"
@@ -70,6 +71,9 @@ fn main() -> ExitCode {
             fs::read_to_string(".chrono-harness/state/check.json").unwrap()
         ),
         ("chrono-host-release", "check-pushed-tag") => println!("false"),
+        ("cargo", "metadata") if Path::new("metadata.json").exists() => {
+            print!("{}", fs::read_to_string("metadata.json").unwrap());
+        }
         ("cargo", "metadata") => println!(
             "{}",
             json!({"packages":[{"name":"chrono-harness","version":"1.2.3-alpha.4"}]})

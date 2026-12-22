@@ -525,6 +525,91 @@ fn child_exits_override_signals_and_preserve_failures() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn report_errors_precede_decoding_and_replay() {
+    use runner_check_github::{print_report, scoped_reports};
+    let skip = || -> (r: Result<(bool,bool),u8>) requires false, { Err(1u8) };
+    let failed = print_report(Err(37u8),
+        || -> (r: Result<(),u8>) requires false, { Ok(()) }, skip);
+    assert(failed == Err::<(bool,bool),u8>(37));
+    let jq = print_report(Ok(()),
+        || -> (r: Result<(),u8>) ensures r == Err::<(),u8>(8), { Err(8u8) }, skip);
+    assert(jq == Err::<(bool,bool),u8>(8));
+    let json = print_report(Ok(()),
+        || -> (r: Result<(),u8>) ensures r is Ok, { Ok(()) },
+        || -> (r: Result<(bool,bool),u8>) ensures r == Err::<(bool,bool),u8>(9), { Err(9u8) });
+    assert(json == Err::<(bool,bool),u8>(9));
+    let run = |runner: &u8, base: &u8, checkout: &u8| -> (r: Result<(bool,bool), u8>)
+        requires *base == 5 && *checkout == 6 && (*runner == 1 || *runner == 2),
+        ensures r == if *runner == 1 { Ok((true, true)) } else { Err(11u8) },
+    { if *runner == 1 { Ok((true, true)) } else { Err(11u8) } };
+    let replay = scoped_reports(&5u8, &6u8, &1u8, &2u8, run);
+    assert(replay == Err::<(bool,bool),u8>(11));
+}
+
+#[cfg(verus_keep_ghost)]
+fn merge_base_requires_both_parents_and_the_exact_head() {
+    use runner_check_github::check_base;
+    let skip = || -> (r: Result<Vec<u8>,u8>) requires false, { Err(1u8) };
+    let first = check_base(Err::<u8,u8>(17), skip, skip, 1);
+    assert(first == Err::<u8,u8>(17));
+    let second = check_base(Ok(3u8), || -> (r: Result<Vec<u8>,u8>)
+        ensures r == Err::<Vec<u8>,u8>(18), { Err(18u8) }, skip, 1);
+    assert(second == Err::<u8,u8>(18));
+    let parent = || -> (r: Result<Vec<u8>,u8>)
+        ensures r is Ok && r->Ok_0@ =~= seq![65u8,255u8], { Ok(vec![65u8,255]) };
+    let mismatch = check_base(Ok(3u8), parent, || -> (r: Result<Vec<u8>,u8>)
+        ensures r is Ok && r->Ok_0.len() == 1, { Ok(vec![65u8]) }, 1);
+    assert(seq![65u8,255u8].len() == 2);
+    let valid = check_base(Ok(3u8), parent, parent, 1);
+    assert(mismatch == Err::<u8,u8>(1) && valid == Ok::<u8,u8>(3));
+}
+
+#[cfg(verus_keep_ghost)]
+fn rejected_release_inputs_cannot_reach_staging_or_publication() {
+    use runner_check_github::{observe_binary, release_build, release_source, release_publish};
+    let rejected = release_source(Err(17u8), |_: &'static str, _: &'static str, _: u8| -> (r: Result<(),u8>)
+        requires false, { Ok(()) });
+    assert(rejected == Err::<(),u8>(17));
+    let version = observe_binary(Err::<u8,u8>(8),
+        || -> (r: Result<u8,u8>) requires false, { Ok(1u8) });
+    assert(version == Err::<(u8,u8),u8>(8));
+    let identity = || -> (r: Result<(u8,u8),u8>) ensures r == Ok::<(u8,u8),u8>((3,4)), { Ok((3u8,4u8)) };
+    let observe = |b: &u8| -> (r: Result<u8,u8>) requires *b == 3, ensures r == Ok::<u8,u8>(5), { Ok(5u8) };
+    let rejected = release_build(Ok(()), identity, observe,
+        |v: u8, o: &u8| -> (r: Result<(),u8>) requires v == 4 && *o == 5,
+            ensures r == Err::<(),u8>(37), { Err(37u8) },
+        |_: u8, _: u8| -> (r: Result<(),u8>) requires false, { Ok(()) });
+    assert(rejected == Err::<(),u8>(37));
+    let staged = release_build(Ok(()), identity, observe,
+        |_: u8, _: &u8| -> (r: Result<(),u8>) ensures r is Ok, { Ok(()) },
+        |b: u8, o: u8| -> (r: Result<(),u8>) requires b == 3 && o == 5, ensures r is Ok, { Ok(()) });
+    assert(staged is Ok);
+    let checksum = release_publish(
+        |_: [&'static str; 3], _: &'static str| -> (r: Result<(),u8>) ensures r == Err::<(),u8>(9), { Err(9u8) },
+        |_: [&'static str; 3], _: &'static str| -> (r: Result<(),u8>) requires false, { Ok(()) });
+    assert(checksum == Err::<(),u8>(9));
+}
+
+#[cfg(verus_keep_ghost)]
+fn archive_writer_requires_valid_arguments_and_keeps_the_original_error() {
+    use runner_check_legacy::{write_archive, run_case, PackError};
+    let skip = |_: &u8, _: Vec<String>| -> (r: Result<(),u8>) requires false, { Ok(()) };
+    let quiet = |_: usize| requires false, {};
+    let silent = |_: u8| -> (r: u8) requires false, { 0u8 };
+    let empty = write_archive(Err(PackError::MissingRecords), skip, quiet, silent);
+    let invalid = write_archive(Err(PackError::InvalidRoot(2)), skip,
+        |i: usize| requires i == 2, {}, silent);
+    assert(empty == 2 && invalid == 1);
+    let failed = write_archive(Ok((&3u8, Vec::new())),
+        |path: &u8, roots: Vec<String>| -> (r: Result<(),u8>) requires *path == 3 && roots.len() == 0,
+            ensures r == Err::<(),u8>(11), { Err(11u8) }, quiet,
+        |error: u8| -> (code: u8) requires error == 11, ensures code == 65, { 65u8 });
+    assert(failed == 65);
+    let missing = run_case(None, || requires false, {});
+    assert(missing == 2);
+}
+
+#[cfg(verus_keep_ghost)]
 fn only_the_requested_replay_supplies_the_final_receipt_flag() {
     use runner_check_github::final_report;
     let failed = || -> (r: Result<(bool, bool), u8>)
