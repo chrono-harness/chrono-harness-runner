@@ -1589,6 +1589,85 @@ fn release_requires_closed_users_and_keeps_original_size_boundary() {
 }
 
 
+#[cfg(verus_keep_ghost)]
+fn slot_sweeps_require_complete_admission_and_keep_the_selected_generation(error:String) {
+    let valid = |_:&[String]| -> (r:Result<(),String>) ensures r == Ok::<(),String>(()) { Ok(()) };
+    let empty: Vec<String> = Vec::new();
+    let plain = policy::slot_request(&empty,false,0,0,valid);
+    assert(plain is Ok && plain->Ok_0 is None);
+    let slots = vec!["a".to_string(),"b".to_string()];
+    proof {
+        reveal_strlit("a"); reveal_strlit("b");
+        assert("a"@[0] != "b"@[0]);
+        assert(policy::unique(slots@));
+    }
+    let missing = policy::slot_request(&slots,false,2,2,valid);
+    let short = policy::slot_request(&slots,true,2,1,valid);
+    let crowded = policy::slot_request(&slots,true,1,2,valid);
+    let repeated = vec!["a".to_string(),"a".to_string()];
+    assert(!policy::unique(repeated@)) by { assert(repeated@[0]@ == repeated@[1]@); }
+    let duplicate = policy::slot_request(&repeated,true,2,2,valid);
+    assert(missing is Err && short is Err && crowded is Err && duplicate is Err);
+    let selected = policy::slot_request(&slots,true,2,2,valid);
+    assert(selected is Ok && selected->Ok_0 is Some && selected->Ok_0->Some_0@ == slots@);
+    let visit = |_:&[String],at:u64| -> (r:Result<u64,String>)
+        ensures r == Ok::<u64,String>(at) { Ok(at) };
+    let run = |at:u64| -> (r:Result<u64,String>) ensures r == Ok::<u64,String>(at) { Ok(at) };
+    let attach = |at:u64,earlier:u64| -> (n:u64) ensures n == if at == earlier { 1u64 } else { 0u64 }
+        { if at == earlier { 1u64 } else { 0u64 } };
+    let normal = policy::slot_sweep(plain.unwrap(),37,visit,run,attach);
+    let combined = policy::slot_sweep(selected.unwrap(),37,visit,run,attach);
+    assert(normal == Ok::<u64,String>(37) && combined == Ok::<u64,String>(1));
+    let (status,reason) = policy::slot_decision(Err(error));
+    assert(status@ == "not-established"@ && reason == Some(error));
+}
+
+#[cfg(verus_keep_ghost)]
+fn report_bounds_preserve_the_first_error_and_exact_fit(error:String) {
+    let malformed = policy::sweep_counter(None,1);
+    let full = policy::sweep_counter(Some(u64::MAX),0);
+    let overflow = policy::sweep_counter(Some(u64::MAX),1);
+    assert(malformed is Err && malformed->Err_0@ == "sweep counter format"@);
+    assert(full == Ok::<u64,String>(u64::MAX) && overflow is Err);
+    let keep = policy::sweep_maximum(Some(20),19);
+    let increase = policy::sweep_maximum(Some(19),20);
+    assert(keep == Ok::<u64,String>(20) && increase == keep);
+    let accept = |_:(),n:u64| -> (r:Result<(),String>)
+        ensures r is Ok <==> n == 65536 { if n == 65536 { Ok(()) } else { Err("size".to_string()) } };
+    let omit = |_:()| -> (r:Result<(),String>)
+        ensures r is Err && r->Err_0@ == "omitted"@ { Err("omitted".to_string()) };
+    let bad = policy::sweep_sample((),None,1,None,accept,omit);
+    let equal = policy::sweep_sample((),Some(65535),1,Some(65536),accept,omit);
+    let beyond = policy::sweep_sample((),Some(u64::MAX),1,Some(u64::MAX),accept,omit);
+    assert(bad is Err && bad->Err_0@ == "sweep sample bytes"@);
+    assert(equal is Ok && beyond is Err && beyond->Err_0@ == "omitted"@);
+    let success = |_:(),_:u8| -> (r:Result<(),String>) ensures r is Ok { Ok(()) };
+    let failure = |_:(),e:String| -> (r:Result<(),String>) ensures r == Err::<(),String>(e) { Err(e) };
+    let rejected = policy::sweep_round(Err(error),Ok(1u8),success,failure);
+    assert(rejected == Err::<(),String>(error));
+    let charged = policy::sweep_round(Ok(()),rejected,|_:(),_:()| Ok(()),failure);
+    assert(charged == Err::<(),String>(error));
+}
+
+#[cfg(verus_keep_ghost)]
+fn metadata_admission_stops_at_either_limit_and_preserves_observation_errors(error:String) {
+    let room = || -> (r:bool) ensures r { true };
+    let full = || -> (r:bool) ensures !r { false };
+    let clock = || -> (t:u128) ensures t == 7 { 7 };
+    let last = policy::metadata_step(1,2,8,room,clock);
+    let late = policy::metadata_step(1,2,7,room,clock);
+    let bytes = policy::metadata_step(1,2,8,full,clock);
+    let nodes = policy::metadata_step(2,2,8,room,clock);
+    assert(last && !late && !bytes && !nodes);
+    let gone = || -> (r:u8) ensures r == 1 { 1 };
+    let kept = || -> (r:u8) ensures r == 2 { 2 };
+    let failed = |_:String| -> (r:u8) ensures r == 3 { 3 };
+    let dropped = policy::metadata_result(Ok(true),gone,kept,failed);
+    let protected = policy::metadata_result(Ok(false),gone,kept,failed);
+    let unknown = policy::metadata_result(Err(error),gone,kept,failed);
+    assert(dropped == 1 && protected == 2 && unknown == 3);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn sweep_observation_capacity_accepts_exact_fit_and_rejects_overflow() {
     expect_true(policy::observation_bytes_fit(0, 0, 0));
