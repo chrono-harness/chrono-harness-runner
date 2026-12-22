@@ -421,6 +421,100 @@ fn archive_frames_keep_selection_and_path_errors_distinct() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn unmanaged_bootstrap_paths_stop_before_following_the_target() {
+    use runner_check_main::{native_dispatch, LinkError};
+    let yes = || -> (b: bool) ensures b, { true };
+    let no = || -> (b: bool) ensures !b, { false };
+    let skip = || -> (b: bool) requires false, { false };
+    let missing = native_dispatch(None::<(u8, bool)>, skip, skip, skip);
+    let relative = native_dispatch(Some((3u8, false)), skip, skip, skip);
+    let parent = native_dispatch(Some((4u8, true)), yes, skip, skip);
+    let ordinary = native_dispatch(Some((4u8, true)), no, yes, no);
+    let vacant = native_dispatch(Some((4u8, true)), no, no, skip);
+    let managed = native_dispatch(Some((5u8, true)), no, yes, yes);
+    assert(missing == Err::<u8, LinkError>(LinkError::Missing));
+    assert(relative == Err::<u8, LinkError>(LinkError::Relative));
+    assert(parent == Err::<u8, LinkError>(LinkError::Unmanaged) && parent == ordinary);
+    assert(vacant == Ok::<u8, LinkError>(4) && managed == Ok::<u8, LinkError>(5));
+}
+
+#[cfg(verus_keep_ghost)]
+fn only_the_matching_or_published_link_can_start() {
+    use runner_check_main::activate_link;
+    let same = |a: &u8, b: &u8| -> (v: bool) ensures v == (*a == *b), { *a == *b };
+    let no_publish = |_: u8| -> (r: Result<(), u8>) requires false, { Ok(()) };
+    let no_launch = || -> (r: u8) requires false, { 0u8 };
+    let launch = || -> (r: u8) ensures r == 37, { 37u8 };
+    let reused = activate_link(4u8, Some(4u8), same,
+        |_: u8| -> (r: Result<u8, u8>) requires false, { Ok(1u8) }, no_publish, launch);
+    assert(reused == Ok::<u8, u8>(37));
+    let unavailable = activate_link(4u8, None,
+        |_: &u8, _: &u8| -> (b: bool) requires false, { false },
+        |path: u8| -> (r: Result<u8, u8>) requires path == 4,
+            ensures r == Err::<u8, u8>(9), { Err(9u8) }, no_publish, no_launch);
+    assert(unavailable == Err::<u8, u8>(9));
+    let stage = |path: u8| -> (r: Result<u8, u8>) requires path == 4,
+        ensures r == Ok::<u8, u8>(8), { Ok(8u8) };
+    let denied = activate_link(4u8, Some(2u8), same, stage,
+        |link: u8| -> (r: Result<(), u8>) requires link == 8,
+            ensures r == Err::<(), u8>(10), { Err(10u8) }, no_launch);
+    assert(denied == Err::<u8, u8>(10));
+    let replaced = activate_link(4u8, Some(2u8), same, stage,
+        |link: u8| -> (r: Result<(), u8>) requires link == 8, ensures r is Ok, { Ok(()) }, launch);
+    assert(replaced == Ok::<u8, u8>(37));
+}
+
+#[cfg(verus_keep_ghost)]
+fn scoped_lookup_and_link_errors_keep_the_platform_result() {
+    use runner_check_main::{scoped, scoped_tool};
+    let explicit = scoped(Some(8u8), || -> (v: Option<u8>) requires false, { None }, 1u8);
+    let missing = scoped(None, || -> (v: Option<u8>) ensures v is None, { None }, 1u8);
+    let found = scoped(None, || -> (v: Option<u8>) ensures v == Some(7u8), { Some(7u8) }, 1u8);
+    assert(explicit == Ok::<u8, u8>(8) && missing == Err::<u8, u8>(1));
+    assert(found == Ok::<u8, u8>(7));
+    let empty = scoped_tool(None,
+        || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(37), { Err(37u8) },
+        |_: u8| -> (r: Result<(), u8>) requires false, { Ok(()) });
+    let ordinary = scoped_tool(Some(8u8),
+        || -> (r: Result<(), u8>) requires false, { Ok(()) },
+        |v: u8| -> (r: Result<(), u8>) requires v == 8, ensures r is Ok, { Ok(()) });
+    assert(empty == Err::<(), u8>(37) && ordinary is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn checkout_keeps_revisions_and_the_complete_proof_request() {
+    use runner_check_main::{run, checkout, Entry, Checkout};
+    let invalid = run("--github-job", vec![1u8, 2]);
+    assert(invalid is InvalidJob);
+    let valid = run("--github-job", vec![7u8]);
+    assert(valid == Entry::Github(7u8));
+    let args: &[u8] = &[0u8, 1, 2, 255];
+    let scoped = checkout(args, "--scoped", "");
+    let proofs = checkout(args, "--cargo-verus-roots", "");
+    let private = checkout(&[1u8], "--in-native-scratch", "");
+    assert(scoped == Checkout::Scoped(&1u8, &2u8, &255u8));
+    assert(proofs == Checkout::Native(args));
+    assert(private is Usage);
+}
+
+#[cfg(verus_keep_ghost)]
+fn maintenance_keeps_the_first_status_and_development_keeps_the_line() {
+    use runner_check_main::{maintain, development_line, complete};
+    let skip = || -> (r: u8) requires false, { 0u8 };
+    let failed = maintain(Err(37u8), || -> (b: bool) requires false, { true }, skip, 0u8);
+    let offline = maintain(Ok::<(), u8>(()), || -> (b: bool) ensures !b, { false }, skip, 0u8);
+    let linked = maintain(Ok::<(), u8>(()), || -> (b: bool) ensures b, { true },
+        || -> (r: u8) ensures r == 127, { 127u8 }, 0u8);
+    assert(failed == Err::<u8, u8>(37) && offline == Ok::<u8, u8>(0));
+    let result = complete(linked, |_: u8| -> (r: u8) requires false, { 1u8 });
+    assert(result == 127);
+    let base = development_line(true, true);
+    let default_line = development_line(true, false);
+    let denied = development_line(false, true);
+    assert(base == Some(9usize) && default_line == Some(11usize) && denied is None);
+}
+
+#[cfg(verus_keep_ghost)]
 fn child_exits_override_signals_and_preserve_failures() {
     use runner_check_main::child_code;
     let normal = child_code(Some(0), Some(9));

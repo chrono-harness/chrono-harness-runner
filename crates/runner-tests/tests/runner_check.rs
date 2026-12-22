@@ -460,6 +460,190 @@ fn native_child_failure_preserves_exit_stream_and_stops_collection() {
 }
 
 #[test]
+fn native_dispatch_preserves_unmanaged_paths_and_rejects_relative_bootstrap() {
+    let args = ["--checkout-entry", "test", "./check.sh", "--native"];
+    let host = Host::new();
+    let out = host.invoke_on(&args, Path::new("tools"));
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        out.stderr,
+        b"expected the installed chrono-host-bootstrap on PATH\n"
+    );
+    assert!(!host.root.path().join("target").exists());
+    fs::remove_file(host.bin.join("chrono-host-bootstrap")).unwrap();
+    let missing = host.invoke(&args);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stderr.is_empty());
+    assert!(!host.root.path().join("target").exists());
+
+    for indirect in [false, true] {
+        let host = Host::new();
+        let target = host.root.path().join("target");
+        let link = target.join("native-check-bootstrap");
+        if indirect {
+            symlink(&host.scratch, &target).unwrap();
+        } else {
+            fs::create_dir(&target).unwrap();
+            fs::write(&link, b"keep").unwrap();
+        }
+        let out = host.invoke(&args);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            out.stderr,
+            b"expected a physical target directory and a managed bootstrap link\n"
+        );
+        assert!(out.stdout.is_empty());
+        assert!(!host.root.path().join("calls.jsonl").exists());
+        if indirect {
+            assert_eq!(fs::read_link(&target).unwrap(), host.scratch);
+            assert_eq!(fs::read_dir(&host.scratch).unwrap().count(), 0);
+        } else {
+            assert_eq!(fs::read(link).unwrap(), b"keep");
+        }
+    }
+}
+
+#[test]
+fn native_dispatch_replaces_stale_links_and_reuses_the_matching_link() {
+    use std::os::unix::fs::MetadataExt;
+    let host = Host::new();
+    let target = host.root.path().join("target");
+    let link = target.join("native-check-bootstrap");
+    let bootstrap = fs::canonicalize(host.bin.join("chrono-host-bootstrap")).unwrap();
+    let args = ["--checkout-entry", "test", "./check.sh", "--native"];
+    let first = host.invoke(&args);
+    assert_eq!(first.status.code(), Some(0));
+    assert_eq!(fs::read_link(&link).unwrap(), bootstrap);
+    let id = fs::symlink_metadata(&link).unwrap().ino();
+    let proof = host.invoke(&[
+        "--checkout-entry",
+        "test",
+        "./check.sh",
+        "--cargo-verus-roots",
+        "a b",
+        "a b",
+    ]);
+    assert_eq!(proof.status.code(), Some(0));
+    assert_eq!(fs::symlink_metadata(&link).unwrap().ino(), id);
+    let calls = host.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["name"], "native-check-bootstrap");
+    assert_eq!(calls[0]["args"][0], "native-scratch");
+    assert_eq!(calls[0]["args"][1], "run");
+    assert_eq!(
+        fs::canonicalize(calls[0]["args"][2].as_str().unwrap()).unwrap(),
+        fs::canonicalize(env!("CARGO_BIN_EXE_chrono-test-runner-check")).unwrap()
+    );
+    assert_eq!(calls[0]["args"][3], "--in-native-scratch");
+    assert_eq!(calls[0]["args"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        &calls[1]["args"].as_array().unwrap()[4..],
+        &[
+            Value::from("--cargo-verus-roots"),
+            Value::from("a b"),
+            Value::from("a b")
+        ]
+    );
+    let old = host.root.path().join("old");
+    fs::write(&old, b"intact").unwrap();
+    for stale in [&old, &host.root.path().join("absent")] {
+        fs::remove_file(&link).unwrap();
+        symlink(stale, &link).unwrap();
+        let replaced = host.invoke(&args);
+        assert_eq!(replaced.status.code(), Some(0));
+        assert_eq!(fs::read_link(&link).unwrap(), bootstrap);
+        assert_eq!(fs::read(&old).unwrap(), b"intact");
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn scoped_verifier_override_controls_lookup_and_retains_only_allowed_settings() {
+    let host = Host::new();
+    let program = env!("CARGO_BIN_EXE_chrono-test-check-command");
+    let args = [
+        "--checkout-entry",
+        "test",
+        "./check.sh",
+        "--scoped",
+        program,
+        "base",
+        "candidate",
+    ];
+    fs::remove_file(host.bin.join("verus")).unwrap();
+    let missing = host
+        .native_command(&host.bin)
+        .env("VERUS", "")
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(!host.root.path().join("target").exists());
+    assert!(!host.root.path().join("calls.jsonl").exists());
+    let out = host
+        .native_command(&host.bin)
+        .env("VERUS", "selected verifier")
+        .env("CARGO_HOME", "")
+        .env("RUSTUP_HOME", "custom rust")
+        .env("TMPDIR", &host.scratch)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let calls = host.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["verus"], "selected verifier");
+    assert_eq!(calls[0]["cargo_home"], "");
+    assert_eq!(calls[0]["rustup_home"], "custom rust");
+    assert_eq!(calls[0]["tmp"], host.scratch.to_str().unwrap());
+    assert_eq!(calls[0]["home"], host.root.path().to_str().unwrap());
+    assert_eq!(calls[0]["target"], host.target.to_str().unwrap());
+    assert_eq!(calls[0]["sentinel"], Value::Null);
+}
+
+#[test]
+fn scoped_missing_tools_preserve_the_first_ln_failure_and_cleanup() {
+    let host = Host::new();
+    for tool in ["chrono-judge-filemap", "chrono-judge-registration"] {
+        fs::remove_file(host.bin.join(tool)).unwrap();
+    }
+    symlink(
+        env!("CARGO_BIN_EXE_chrono-test-check-command"),
+        host.bin.join("ln"),
+    )
+    .unwrap();
+    fs::write(host.root.path().join("reject"), "ln -s").unwrap();
+    let out = host.invoke(&[
+        "--checkout-entry",
+        "test",
+        "./check.sh",
+        "--scoped",
+        env!("CARGO_BIN_EXE_chrono-test-check-command"),
+        "base",
+        "candidate",
+    ]);
+    assert_eq!(out.status.code(), Some(37));
+    assert_eq!(out.stderr, b"original command failure\n");
+    let calls = host.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["name"], "ln");
+    assert_eq!(calls[0]["args"][0], "-s");
+    assert_eq!(calls[0]["args"][1], "");
+    assert!(
+        calls[0]["args"][2]
+            .as_str()
+            .unwrap()
+            .ends_with("/chrono-judge-filemap")
+    );
+    assert_eq!(
+        fs::read_dir(host.root.path().join("target"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn scoped_runner_receives_only_the_registered_environment_and_scoped_arguments() {
     let host = Host::new();
     let program = env!("CARGO_BIN_EXE_chrono-test-check-command");
@@ -493,6 +677,7 @@ fn scoped_runner_receives_only_the_registered_environment_and_scoped_arguments()
         ])
     );
     assert_eq!(calls[0]["sentinel"], Value::Null);
+    assert_eq!(calls[0]["verus"], host.bin.join("verus").to_str().unwrap());
     assert_eq!(
         fs::read_dir(host.root.path().join(Path::new("target")))
             .unwrap()
@@ -521,6 +706,131 @@ fn scoped_runner_start_failure_preserves_the_environment_utilitys_status_and_std
             .unwrap()
             .count(),
         0
+    );
+}
+
+#[test]
+fn checkout_entry_rejects_incomplete_modes_and_keeps_development_diagnostics() {
+    let host = Host::new();
+    for args in [
+        &["--checkout-entry", "machine"][..],
+        &[
+            "--checkout-entry",
+            "machine",
+            "./check.sh",
+            "--scoped",
+            "runner",
+            "base",
+        ],
+        &[
+            "--checkout-entry",
+            "machine",
+            "./check.sh",
+            "--cargo-verus-roots",
+        ],
+        &["--github-job"],
+        &["--github-job", "check", "extra"],
+    ] {
+        let out = host.invoke(args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr.is_empty(), args[0] == "--github-job");
+    }
+    assert!(!host.root.path().join("target").exists());
+    assert!(!host.root.path().join("calls.jsonl").exists());
+    let args = ["--checkout-entry", "machine", "check.sh"];
+    let out = host
+        .native_command(&host.bin)
+        .env("CHRONO_CHECK_BASE", "selected")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let calls = host.calls();
+    assert_eq!(calls.len(), 1);
+    let script = Path::new(calls[0]["args"][1].as_str().unwrap());
+    assert_eq!(script.file_name().unwrap(), "check.sh");
+    assert_eq!(
+        fs::canonicalize(script.parent().unwrap()).unwrap(),
+        fs::canonicalize(host.root.path()).unwrap()
+    );
+    assert_eq!(
+        calls[0]["args"],
+        serde_json::json!([
+            "development-check",
+            script,
+            "refs/remotes/origin/dev",
+            "chrono-harness",
+            "selected"
+        ])
+    );
+    fs::remove_file(host.bin.join("chrono-host-bootstrap")).unwrap();
+    for (with_base, line) in [(false, 11), (true, 9)] {
+        let mut command = host.native_command(&host.bin);
+        if with_base {
+            command.env("CHRONO_CHECK_BASE", "");
+        }
+        let out = command.args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(127));
+        assert_eq!(
+            out.stderr,
+            format!("check.sh: line {line}: exec: chrono-host-bootstrap: not found\n").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn checkout_maintenance_stops_on_failure_and_uses_the_same_keep_value() {
+    let host = Host::new();
+    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "macos-aarch64",
+        ("linux", "x86_64") => "linux-x86_64",
+        _ => {
+            let out = host.invoke(&["--checkout-entry", "test", "./check.sh", "--maintain"]);
+            assert_eq!(out.status.code(), Some(2));
+            assert_eq!(out.stderr, b"Unsupported maintenance platform test\n");
+            return;
+        }
+    };
+    let bundled = format!("chrono-native-maintain-{platform}");
+    let dir = host.root.path().join(".chrono-harness/maintenance");
+    fs::create_dir(&dir).unwrap();
+    let program = env!("CARGO_BIN_EXE_chrono-test-check-command");
+    symlink(program, dir.join(&bundled)).unwrap();
+    let args = [
+        "--checkout-entry",
+        "test",
+        "./check.sh",
+        "--maintain",
+        "--keep-seconds",
+        "",
+    ];
+    let offline = host.invoke(&args);
+    assert!(offline.status.success());
+    assert_eq!(host.calls()[0]["args"][0], "86400");
+    let target = host.root.path().join("target");
+    fs::create_dir(&target).unwrap();
+    symlink(program, target.join("native-check-bootstrap")).unwrap();
+    fs::write(host.root.path().join("reject"), format!("{bundled} 86400")).unwrap();
+    let failed = host.invoke(&args);
+    assert_eq!(failed.status.code(), Some(37));
+    assert_eq!(failed.stderr, b"original command failure\n");
+    assert_eq!(host.calls().len(), 2);
+    let linked = host.invoke(&[
+        "--checkout-entry",
+        "test",
+        "./check.sh",
+        "--maintain",
+        "--keep-seconds",
+        "60",
+    ]);
+    assert!(linked.status.success());
+    let calls = host.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[2]["args"][0], "60");
+    assert_eq!(
+        calls[3]["args"],
+        serde_json::json!(["native-scratch", "maintain", "60"])
     );
 }
 
