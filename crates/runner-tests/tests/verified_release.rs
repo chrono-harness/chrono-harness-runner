@@ -1371,6 +1371,60 @@ fn quota_scope_and_capacity_bound_expiration_and_preserve_the_write_error() {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+fn terminal_status_never_grants_a_different_producer_or_unsealed_bytes() {
+    proof {
+        reveal_strlit("a"); reveal_strlit("b");
+        assert("a"@[0] != "b"@[0]);
+    }
+    expect_true(policy::status_member("a","b","a","b"));
+    expect_true(!policy::status_member("a","b","b","b"));
+    expect_true(!policy::status_member("a","b","a","a"));
+    expect_true(policy::status_bytes(true,0) == Some(0u64));
+    expect_true(policy::status_bytes(false,u64::MAX).is_none());
+    let absent = policy::availability(true,0);
+    let empty_scan = policy::availability(false,0);
+    let present = policy::availability(true,1);
+    assert(absent@ == "unavailable-or-retired"@);
+    assert(empty_scan@ == "observed"@ && present@ == "observed"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn quota_outcomes_preserve_failures_and_charge_after_the_last_expiry() {
+    let expire = |_:u8| -> (result:u8) ensures result == 2 { 2 };
+    let rejected = policy::charge_terminal(1,5,1u8,"released",true,u64::MAX,2,8,0,1,expire);
+    assert(rejected == (1u64,5u64,2u8));
+    let full = policy::charge_terminal(1,5,1u8,"released",true,4,2,8,1,1,expire);
+    assert(full == (1u64,5u64,1u8));
+    let kept = policy::charge_terminal(1,5,1u8,"released",true,3,2,8,1,1,expire);
+    assert(kept == (2u64,8u64,1u8));
+    let open = policy::charge_terminal(1,5,1u8,"released",false,4,2,8,0,1,expire);
+    assert(open == (1u64,5u64,1u8));
+    let (ids,errors) = policy::record_expiry(Err(91u8),1u8,Vec::new(),Vec::new());
+    let (ids,errors) = policy::record_expiry(Ok(false),2u8,ids,errors);
+    let (ids,errors) = policy::record_expiry(Ok(true),3u8,ids,errors);
+    assert(ids@ == seq![3u8] && errors@ == seq![(1u8,91u8)]);
+}
+
+#[cfg(verus_keep_ghost)]
+fn status_and_maintenance_propagate_the_first_rejection(error:String) {
+    let held = policy::stable_read(Err(error),true,|| Ok(false),|| Ok(false));
+    assert(held is Err && held->Err_0 == error);
+    let changed = || -> (o:Result<bool,String>) ensures o == Ok::<bool,String>(false) { Ok(false) };
+    let volume = policy::stable_read(Ok(()),true,changed,changed);
+    assert(volume is Err && volume->Err_0@ == "retention volume attachment changed; preserve outputs"@);
+    let policy = policy::stable_read(Ok(()),false,changed,changed);
+    assert(policy is Err && policy->Err_0@ == "output retention policy changed; preserve outputs"@);
+    let failed = policy::original_file(Ok(false));
+    assert(failed is Err && failed->Err_0@ == "explicit original declaration is unavailable"@);
+    let ids:Vec<String> = Vec::new();
+    let pass = |_:u64,_:Option<&[String]>| -> Result<u8,String> { Ok(42) };
+    let selected = policy::addressed_round(&ids,17,failed,pass);
+    assert(selected is Err && selected->Err_0 == failed->Err_0);
+    let missing = policy::expiry_target(None,|_:usize| Ok(true));
+    assert(missing == Ok::<bool,String>(false));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn terminal_limits_keep_equal_bytes_and_reject_count_and_overflow() {
     let first = policy::terminal_budget(0, 0, 10, 1, 10);

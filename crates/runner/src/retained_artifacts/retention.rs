@@ -39,6 +39,8 @@ pub fn accounting_releases(completing: bool, sealed: bool) -> (released: bool)
 pub use manifest::seal_policy::{bounded_expiry, within_creation_window};
 
 #[cfg(not(verus_keep_ghost))]
+use crate::verified_release as release;
+#[cfg(not(verus_keep_ghost))]
 use crate::{decode, no_symlink_parents, ownership::Lease, sha256};
 #[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize};
@@ -900,24 +902,25 @@ impl Inventory {
             round_verified_left: Cell::new(None),
         }))
     }
+    // verus-boundary afaaa90e8cdd2bf9f5969ec3f2913f80f2909855c0102a266d3dc3b6ea911f4a Supplies lease checks, mount identity, filesystem bytes and NotFound observations to charge_before, stable_read and policy_current.
     fn stable(&self, gate: &impl Exclusion) -> Result<(), String> {
-        self.charge_metadata(self.policy_bytes.len() as u64)?;
-        gate.verify()?;
-        if self.volume_attachment.is_some()
-            && volume_attachment(&self.directory)? != self.volume_attachment
-        {
-            return Err("retention volume attachment changed; preserve outputs".into());
-        }
-        let policy = no_symlink_parents(&self.root, POLICY_PATH)?;
-        let current = if self.policy_from_disk {
-            fs::read(policy).map_err(|e| e.to_string())? == self.policy_bytes
-        } else {
-            matches!(fs::symlink_metadata(policy), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-        };
-        if !current {
-            return Err("output retention policy changed; preserve outputs".into());
-        }
-        Ok(())
+        release::stable_read(
+            manifest::seal_policy::charge_before(
+                self.charge_metadata(self.policy_bytes.len() as u64),
+                || gate.verify(),
+            ),
+            self.volume_attachment.is_some(),
+            || Ok(volume_attachment(&self.directory)? == self.volume_attachment),
+            || {
+                release::policy_current(
+                    no_symlink_parents(&self.root, POLICY_PATH),
+                    self.policy_from_disk,
+                    &self.policy_bytes,
+                    |path| fs::read(path).map_err(|e| e.to_string()),
+                    |path| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+                )
+            },
+        )
     }
     // verus-boundary 197c882910e677aff6c99590ecaea196175691f2568da874470bb397c34f7049 Binds the current policy bytes to the same checked loader used for migration.
     fn load(&self, gate: &Gate) -> Result<Ledger, String> {
@@ -2833,35 +2836,35 @@ impl Inventory {
 
     /// An exact unavailable path is deliberately ambiguous after retirement.
     /// Status never reconstructs success from missing bytes or process identity.
+    // verus-boundary e89b3c253dd25834412e65d308351c2acfbb3a9fcd1b40b6a93fd49abe929470 Binds status_source and confirmed to the path gate and ledger. Projects status_member, status_bytes and availability into the JSON reply.
     pub fn producer_status(&self, producer: &str, path: Option<&str>) -> Result<Value, String> {
-        let (outputs, complete, errors) = if let Some(path) = path {
-            crate::relative_path(path)?;
-            if !self.accepts(producer, path) {
-                return Err("status path is outside producer scope".into());
-            }
-            let gate = self.addressed_gate(&[], &[path.into()], &[], None, false, false)?;
-            let ledger = self.load(&gate)?;
-            self.stable(&gate)?;
-            (
-                ledger
+        let (outputs, complete, errors) = release::status_source(
+            path,
+            |p| {
+                release::after_observation(crate::relative_path(p), |()| {
+                    Ok(self.accepts(producer, p))
+                })
+            },
+            |p| {
+                let gate = self.addressed_gate(&[], &[p.into()], &[], None, false, false)?;
+                let ledger = read_access::confirmed(self.load(&gate), |_| self.stable(&gate))?;
+                let outputs = ledger
                     .outputs
                     .into_iter()
-                    .filter(|o| o.producer == producer && o.path == path)
-                    .collect(),
-                true,
-                Vec::new(),
-            )
-        } else {
-            self.producer_snapshot(producer)?
-        };
+                    .filter(|o| release::status_member(&o.producer, &o.path, producer, p))
+                    .collect();
+                Ok((outputs, true, Vec::new()))
+            },
+            || self.producer_snapshot(producer),
+        )?;
         let records: Vec<_> = outputs.iter().map(|o| json!({
             "id":o.id,"path":o.path,"identity":o.identity,"phase":o.phase,
             "outcome":o.outcome,"observed_return":o.observed_return,"sealed":o.manifest.sealed,"expires":o.expires,"lifetime":o.lifetime,
-            "logical_bytes":if o.manifest.sealed { Some(o.manifest.bytes) } else { None },
+            "logical_bytes":release::status_bytes(o.manifest.sealed, o.manifest.bytes),
         })).collect();
         Ok(
             json!({"schema":"chrono-retained-producer-status/v1","producer":producer,
-            "availability":if path.is_some() && records.is_empty() {"unavailable-or-retired"} else {"observed"},
+            "availability":release::availability(path.is_some(), records.len()),
             "records":records,"scope_complete":complete,"errors":errors,
             "terminal_limits":self.policy.terminal_limits.get(producer),"success_inferred":false}),
         )
@@ -2870,69 +2873,80 @@ impl Inventory {
     /// One explicit, bounded maintenance action through the current custodian.
     /// Overflow only shortens terminal eligibility; ordinary guards still own
     /// whether any original can actually be removed.
+    // verus-boundary 9e74862f0f8a47a057a8baa9fb652a6294c76fa146ec514d59f989af43b0b89d Supplies the system clock to after_observation before producer maintenance.
     pub fn maintain_producer(&self, producer: &str) -> Result<Value, String> {
-        self.maintain_producer_at(producer, now()?)
+        release::after_observation(now(), |at| self.maintain_producer_at(producer, at))
     }
+    // verus-boundary 2c5e24b932b2ecd7f1bf8954221238fa740158d36bd5459365230548ca43ea0a Supplies registration lookup to registered_round and projects the selected producer's quota fields from the native report.
     pub fn maintain_producer_at(&self, producer: &str, observed: u64) -> Result<Value, String> {
-        if !self.policy.producers.contains_key(producer) {
-            return Err("unregistered retained producer".into());
-        }
-        let round = self.maintain_at(observed)?;
+        let round = release::registered_round(
+            self.policy.producers.contains_key(producer),
+            observed,
+            |at| self.maintain_at(at),
+        )?;
         let quota = &round["terminal_quotas"][producer];
         Ok(json!({"schema":"chrono-retained-producer-maintenance/v1",
             "quota_scope_complete":quota["scope_complete"],"quota_errors":quota["errors"],
             "quota_expired":quota["expired"],"round":round}))
     }
+    // verus-boundary fea361d876606959e73902d86b53f397d62d55a693b6482ec93152a24e0500fa Supplies snapshot rows, sorting, clock and persistence to quota_order, quota_coverage, quota_sweep, charge_terminal and record_expiry. Formats the resulting IDs and errors.
     fn terminal_quota(&self, producer: &str, observed: u64) -> Result<Value, String> {
-        use crate::verified_release::{QuotaStep, quota_step};
-        let (mut outputs, mut complete, mut errors) = self.producer_snapshot(producer)?;
-        outputs.sort_by(|a, b| b.expires.cmp(&a.expires).then_with(|| b.id.cmp(&a.id)));
-        let mut count = 0u64;
-        let mut bytes = 0u64;
-        let mut expired = Vec::new();
-        {
-            if let Some(limits) = self.policy.terminal_limits.get(producer) {
+        let (mut outputs, complete, mut errors) = self.producer_snapshot(producer)?;
+        outputs.sort_by(|a, b| {
+            release::quota_order(a.expires, a.id.as_bytes(), b.expires, b.id.as_bytes())
+        });
+        let (complete, expired, failures) =
+            release::quota_coverage(complete, self.terminal_limits(producer), |limits| {
                 let began = Instant::now();
-                for output in &outputs {
-                    if began.elapsed().as_millis() >= self.policy.max_millis_per_round as u128 {
-                        complete = false;
-                        break;
-                    }
-                    if !crate::verified_release::terminal_eligible(
-                        output.phase == "released",
-                        output.manifest.sealed,
-                    ) {
-                        continue;
-                    }
-                    match quota_step(
-                        true,
-                        expired.len() < self.policy.max_nodes_per_round,
-                        count,
-                        bytes,
-                        output.manifest.bytes,
-                        limits.max_count,
-                        limits.max_bytes,
-                    ) {
-                        QuotaStep::Preserve => (),
-                        QuotaStep::Keep(n, b) => (count, bytes) = (n, b),
-                        QuotaStep::Expire => {
-                            match self.expire_terminal_output(
-                                &output.id,
-                                &output.identity,
-                                observed,
-                            ) {
-                                Ok(true) => expired.push(output.id.clone()),
-                                Ok(false) => (),
-                                Err(error) => errors.push(json!({"id":output.id,"error":error})),
-                            }
-                        }
-                    }
-                }
-            }
-        }
+                let ((_, _, (expired, failures)), cutoff) = release::quota_sweep(
+                    outputs.iter(),
+                    outputs.len(),
+                    (0, 0, (Vec::new(), Vec::new())),
+                    self.policy.max_millis_per_round,
+                    |mut rows| {
+                        let next = rows.next();
+                        (rows, next)
+                    },
+                    || began.elapsed().as_millis(),
+                    |(count, bytes, state), output| {
+                        let expired_count = state.0.len();
+                        release::charge_terminal(
+                            count,
+                            bytes,
+                            state,
+                            &output.phase,
+                            output.manifest.sealed,
+                            output.manifest.bytes,
+                            limits.max_count,
+                            limits.max_bytes,
+                            expired_count,
+                            self.policy.max_nodes_per_round,
+                            |(expired, failures)| {
+                                release::record_expiry(
+                                    self.expire_terminal_output(
+                                        &output.id,
+                                        &output.identity,
+                                        observed,
+                                    ),
+                                    &output.id,
+                                    expired,
+                                    failures,
+                                )
+                            },
+                        )
+                    },
+                );
+                (cutoff.is_some(), expired, failures)
+            });
+        errors.extend(
+            failures
+                .into_iter()
+                .map(|(id, error)| json!({"id":id,"error":error})),
+        );
         Ok(json!({"scope_complete":complete,"errors":errors,"expired":expired}))
     }
 
+    // verus-boundary dfd958c4b79dd4f2437bde16b53b207f1b2f253cb835caa536da67d3ec7a0c18 Projects the locked ledger through first_match and expiry_target and persists only the change requested by terminal_expiry and commit_expiry.
     fn expire_terminal_output(
         &self,
         id: &str,
@@ -2942,83 +2956,102 @@ impl Inventory {
         let gate =
             self.addressed_gate_scope(&[id.to_owned()], &[], &[], None, false, false, true)?;
         let mut ledger = self.load(&gate)?;
-        let Some(index) = ledger.outputs.iter().position(|output| output.id == id) else {
-            return Ok(false);
-        };
-        let current = &ledger.outputs[index];
-        let plan = crate::verified_release::terminal_expiry(
-            &current.phase,
-            current.manifest.sealed,
-            &current.identity,
-            expected_identity,
-            current.expires,
-            observed,
-        );
-        crate::verified_release::commit_expiry(plan, |expires| {
-            ledger.outputs[index].expires = expires;
-            self.save(&ledger, &gate)
+        let index = manifest::seal_policy::first_match(&ledger.outputs, |o| o.id == id);
+        release::expiry_target(index, |i| {
+            let current = &ledger.outputs[i];
+            let plan = release::terminal_expiry(
+                &current.phase,
+                current.manifest.sealed,
+                &current.identity,
+                expected_identity,
+                current.expires,
+                observed,
+            );
+            release::commit_expiry(plan, |expires| {
+                ledger.outputs[i].expires = expires;
+                self.save(&ledger, &gate)
+            })
         })
     }
 
     /// Ordinary entries coalesce concurrent reclamation without waiting behind
     /// another bounded pass. Publication still acquires authoritative admission.
+    // verus-boundary 98a6eb0c98235bbd012e82939b59ddd9bf77a70218a7e67b253b35fd288d00af Supplies the system clock to after_observation for the global pass.
     pub fn maintain(&self) -> Result<Value, String> {
-        self.maintain_at(now()?)
+        release::after_observation(now(), |at| self.maintain_at(at))
     }
     /// Timestamp is a supplied observation for deterministic owner tests, not a live-user heuristic.
+    // verus-boundary 5c8e4061459fe7e226c04cfd879eb26a7ae76effa5ac973d7105de6263d535bf Connects quota_round to the global partition traversal and serializes its paired result.
     pub fn maintain_at(&self, observed: u64) -> Result<Value, String> {
-        let quotas = self.terminal_quotas_at(observed);
-        self.maintain_round(observed, None).map(|mut result| {
-            result["terminal_quotas"] = json!(quotas);
-            result
-        })
+        let (mut round, quotas) =
+            release::quota_round(self.terminal_quotas_at(observed), observed, |at, ids| {
+                self.maintain_round(at, ids)
+            })?;
+        round["terminal_quotas"] = json!(quotas);
+        Ok(round)
     }
 
+    // verus-boundary e68036a97244e9008632cacbf16500026f9002abd4530cf27896934f7c52bd68 Supplies the ordered producer map, clock and JSON observations to quota_sweep, quota_result and quota_cutoff.
     fn terminal_quotas_at(&self, observed: u64) -> serde_json::Map<String, Value> {
         let began = Instant::now();
-        let mut quotas = serde_json::Map::new();
-        for producer in self.policy.terminal_limits.keys() {
-            if began.elapsed().as_millis() >= self.policy.max_millis_per_round as u128 {
-                quotas.insert(producer.clone(), json!({"scope_complete":false,"expired":[],"errors":["quota observation deadline; scope unknown"]}));
-                break;
-            }
-            let quota = self.terminal_quota(producer, observed).unwrap_or_else(
-                |error| json!({"scope_complete":false,"expired":[],"errors":[error]}),
-            );
-            quotas.insert(producer.clone(), quota);
-        }
-        quotas
+        let (quotas, cutoff) = release::quota_sweep(
+            self.policy.terminal_limits.keys(),
+            self.policy.terminal_limits.len(),
+            serde_json::Map::new(),
+            self.policy.max_millis_per_round,
+            |mut keys| {
+                let next = keys.next();
+                (keys, next)
+            },
+            || began.elapsed().as_millis(),
+            |mut quotas, producer| {
+                let quota = release::quota_result(
+                    self.terminal_quota(producer, observed),
+                    |error| json!({"scope_complete":false,"expired":[],"errors":[error]}),
+                );
+                quotas.insert(producer.clone(), quota);
+                quotas
+            },
+        );
+        release::quota_cutoff(quotas, cutoff, |mut quotas, producer| {
+            quotas.insert(producer.clone(), json!({"scope_complete":false,"expired":[],"errors":["quota observation deadline; scope unknown"]}));
+            quotas
+        })
     }
     /// Shared explicit selection bounds for migration and maintenance.
+    // verus-boundary e4ddb82f71556ef4dd9abec0a476a543290df55c30b8f6ab64868ed700db2f47 Provides native record metadata to declared_originals, check_rows and original_file in caller order.
     fn validate_originals(&self, originals: &[String]) -> Result<(), String> {
-        if !crate::verified_release::unique_selection(originals, self.policy.max_related_outputs) {
-            return Err("explicit originals are empty, duplicated or over capacity".into());
-        }
-        for id in originals {
-            let path = self.object_directory(id)?.join("record.json");
-            if !fs::symlink_metadata(path)
-                .map_err(|e| e.to_string())?
-                .is_file()
-            {
-                return Err("explicit original declaration is unavailable".into());
-            }
-        }
-        Ok(())
+        release::declared_originals(originals, self.policy.max_related_outputs, || {
+            manifest::seal_policy::check_rows(originals, (), |(), id| {
+                let path = self.object_directory(id)?.join("record.json");
+                release::original_file(
+                    fs::symlink_metadata(path)
+                        .map(|m| m.is_file())
+                        .map_err(|e| e.to_string()),
+                )
+            })
+        })
     }
     /// A caller can name its actual remaining originals without re-enumerating
     /// unrelated diagnostic metadata. The same limits and dependency guards apply.
+    // verus-boundary a95008efb61cf260fb9c6f00ccb75cc7874360156379d1962a457ed4e8df488a Supplies the clock observation to after_observation for the caller's original IDs.
     pub fn maintain_originals(&self, originals: &[String]) -> Result<Value, String> {
-        self.maintain_originals_at(originals, now()?)
+        release::after_observation(now(), |at| self.maintain_originals_at(originals, at))
     }
     /// Use the caller's time observation, as in maintain_at, for the same
     /// addressed maintenance without observing unrelated terminal quotas.
+    // verus-boundary fdb4845437b94818c7966a6986825571fea1400565d22d51002a2ce388f61139 Binds the declaration result and actual ID slice to addressed_round before invoking partition maintenance.
     pub fn maintain_originals_at(
         &self,
         originals: &[String],
         observed: u64,
     ) -> Result<Value, String> {
-        self.validate_originals(originals)?;
-        self.maintain_round(observed, Some(originals))
+        release::addressed_round(
+            originals,
+            observed,
+            self.validate_originals(originals),
+            |at, ids| self.maintain_round(at, ids),
+        )
     }
     /// Exercise the same addressed round after its preparation time has elapsed.
     #[cfg(feature = "retention-test")]
@@ -3033,22 +3066,30 @@ impl Inventory {
     /// Supply a fixed elapsed observation throughout the actual addressed round.
     #[cfg(feature = "retention-test")]
     #[doc(hidden)]
+    // verus-boundary 5b188e758e25c17be41671bc82a6a31b9612b13ac7f736787cac7288964aeee7 Connects the clock observation to after_observation for the fixed elapsed-time test adapter.
     pub fn maintain_originals_with_elapsed(
         &self,
         originals: &[String],
         elapsed: Duration,
     ) -> Result<Value, String> {
-        self.maintain_originals_with_elapsed_at(originals, now()?, elapsed)
+        release::after_observation(now(), |at| {
+            self.maintain_originals_with_elapsed_at(originals, at, elapsed)
+        })
     }
     #[cfg(feature = "retention-test")]
+    // verus-boundary 2e3fbd369be7dfae852ff98f8c26598cae930f683cba856220d182c6a7f58963 Binds the same addressed_round check to the fixed-clock partition adapter.
     fn maintain_originals_with_elapsed_at(
         &self,
         originals: &[String],
         observed: u64,
         elapsed: Duration,
     ) -> Result<Value, String> {
-        self.validate_originals(originals)?;
-        self.fixed_round_at(observed, Some(originals), elapsed)
+        release::addressed_round(
+            originals,
+            observed,
+            self.validate_originals(originals),
+            |at, ids| self.fixed_round_at(at, ids, elapsed),
+        )
     }
     /// Exercise global discovery at a fixed point in the round's time budget.
     #[cfg(feature = "retention-test")]

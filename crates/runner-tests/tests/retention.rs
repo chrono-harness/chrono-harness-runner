@@ -1277,6 +1277,118 @@ fn late_addressed_batch_retires_one_member_and_respects_a_live_reader() {
 }
 
 #[test]
+fn producer_status_and_addressed_maintenance_reject_the_first_invalid_input() {
+    if !isolated_capability_test(
+        "producer_status_and_addressed_maintenance_reject_the_first_invalid_input",
+    ) {
+        return;
+    }
+    let h = host(32, 8);
+    let owner = inventory(h.path());
+    let path = ".chrono-harness/state/fixtures/unavailable";
+    let error = owner
+        .producer_status("unknown", Some("../invalid"))
+        .unwrap_err();
+    assert!(error.contains("invalid relative path"), "{error}");
+    assert_eq!(
+        owner.producer_status("unknown", Some(path)).unwrap_err(),
+        "status path is outside producer scope"
+    );
+    let exact = owner.producer_status("fixture", Some(path)).unwrap();
+    assert_eq!(exact["availability"], "unavailable-or-retired");
+    assert_eq!(exact["success_inferred"], false);
+    let scan = owner.producer_status("fixture", None).unwrap();
+    assert_eq!(scan["availability"], "observed");
+    assert_eq!(scan["records"], json!([]));
+    assert_eq!(
+        owner.maintain_producer_at("unknown", 1).unwrap_err(),
+        "unregistered retained producer"
+    );
+
+    // Duplicate selection wins before addressing. For distinct IDs, the
+    // non-file error must precede the invalid second address.
+    let id = "output-directory";
+    let record = h
+        .path()
+        .join(".chrono-harness/state/output-retention-v1/objects")
+        .join(id)
+        .join("record.json");
+    fs::create_dir_all(&record).unwrap();
+    let invalid = "no-prefix".to_owned();
+    assert_eq!(
+        owner
+            .maintain_originals(&[invalid.clone(), invalid.clone()])
+            .unwrap_err(),
+        "explicit originals are empty, duplicated or over capacity"
+    );
+    assert_eq!(
+        owner
+            .maintain_originals_at(&[id.into(), invalid.clone()], 1)
+            .unwrap_err(),
+        "explicit original declaration is unavailable"
+    );
+    assert_eq!(
+        owner
+            .maintain_originals_at(&[invalid, id.into()], 1)
+            .unwrap_err(),
+        "invalid retained output address"
+    );
+    assert!(record.is_dir());
+}
+
+#[test]
+fn producer_quota_expires_the_older_output_only_after_addressed_maintenance() {
+    if !isolated_capability_test(
+        "producer_quota_expires_the_older_output_only_after_addressed_maintenance",
+    ) {
+        return;
+    }
+    let h = host(64, 8);
+    let root = h.path();
+    let config = root.join(POLICY_PATH);
+    let mut policy: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    policy["keep_seconds"] = json!(3600);
+    policy["terminal_limits"] = json!({"fixture":{
+        "keep_seconds":3600, "metadata_keep_seconds":0, "max_count":1, "max_bytes":4
+    }});
+    fs::write(config, serde_json::to_vec(&policy).unwrap()).unwrap();
+    let owner = inventory(root);
+    let mut records = Vec::new();
+    for name in ["first", "second"] {
+        let path = format!(".chrono-harness/state/fixtures/{name}");
+        let file = root.join(&path);
+        let output =
+            retained_artifacts::retention::create_adopted(root, "fixture", &file, false, json!({}))
+                .unwrap()
+                .unwrap();
+        let id = output.id().to_owned();
+        fs::write(file, b"data").unwrap();
+        output.complete_sealed(json!({"exit_code":17})).unwrap();
+        let status = owner.producer_status("fixture", Some(&path)).unwrap();
+        assert_eq!(status["records"].as_array().unwrap().len(), 1);
+        let row = &status["records"][0];
+        assert_eq!(row["id"], id);
+        assert_eq!(row["logical_bytes"], 4);
+        assert_eq!(row["outcome"]["exit_code"], 17);
+        assert_eq!(status["success_inferred"], false);
+        records.push((row["expires"].as_u64().unwrap(), id));
+    }
+    records.sort();
+    let scoped = owner
+        .maintain_originals_at(std::slice::from_ref(&records[0].1), 1)
+        .unwrap();
+    assert!(scoped.get("terminal_quotas").is_none());
+    let round = owner.maintain_producer_at("fixture", 1).unwrap();
+    assert_eq!(round["quota_scope_complete"], true, "{round}");
+    assert_eq!(round["quota_errors"], json!([]), "{round}");
+    assert_eq!(round["quota_expired"], json!([records[0].1]), "{round}");
+    assert_eq!(
+        round["round"]["terminal_quotas"]["fixture"]["expired"],
+        round["quota_expired"]
+    );
+}
+
+#[test]
 fn explicit_quota_observes_more_members_than_one_address_budget() {
     if !isolated_capability_test("explicit_quota_observes_more_members_than_one_address_budget") {
         return;

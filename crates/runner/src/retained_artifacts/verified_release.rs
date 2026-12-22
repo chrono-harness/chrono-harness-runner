@@ -697,6 +697,187 @@ pub fn requested_expiry(now: u64, base: u64, batch: bool, diagnostic_keep: u64) 
     now.saturating_add(keep)
 }
 
+/// Standalone fallback is still valid only while the policy remains absent.
+pub(crate) fn policy_current<T,R,M>(path: Result<T,String>, from_disk: bool,
+    expected: &[u8], read: R, missing: M) -> (out: Result<bool,String>)
+    where R: FnOnce(T) -> Result<Vec<u8>,String>, M: FnOnce(T) -> bool,
+    requires path is Ok ==> read.requires((path->Ok_0,)) && missing.requires((path->Ok_0,)),
+    ensures match path {
+        Err(e) => out == Err::<bool,String>(e),
+        Ok(p) => if from_disk {
+            match out {
+                Err(e) => read.ensures((p,),Err(e)),
+                Ok(same) => exists|bytes: Vec<u8>| #[trigger] read.ensures((p,),Ok(bytes))
+                    && same == (bytes@ == expected@),
+            }
+        } else { out is Ok && missing.ensures((p,),out->Ok_0) },
+    },
+{
+    let p = path?;
+    if !from_disk { return Ok(missing(p)); }
+    let observed = read(p);
+    assert(read.ensures((p,),observed));
+    let bytes = observed?;
+    Ok(identifiers::equal_bytes(&bytes,expected))
+}
+
+/// Verify exclusion before probing the attachment. A changed volume must
+/// never be accepted just because the policy still has the same bytes.
+pub(crate) fn stable_read<V,P>(held: Result<(),String>, pinned: bool, volume: V, policy: P)
+    -> (out: Result<(),String>)
+    where V: FnOnce() -> Result<bool,String>, P: FnOnce() -> Result<bool,String>,
+    requires volume.requires(()), policy.requires(()),
+    ensures match held {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(()) => (pinned && (
+            (out is Err && volume.ensures((), Err(out->Err_0))) ||
+            (volume.ensures((), Ok(false)) && out is Err
+                && out->Err_0@ == "retention volume attachment changed; preserve outputs"@)
+        )) || ((!pinned || volume.ensures((), Ok(true))) && match out {
+            Ok(()) => policy.ensures((), Ok(true)),
+            Err(e) => policy.ensures((), Err(e)) || (policy.ensures((), Ok(false))
+                && e@ == "output retention policy changed; preserve outputs"@),
+        }),
+    },
+{
+    held?;
+    if pinned && !volume()? {
+        return Err("retention volume attachment changed; preserve outputs".to_string());
+    }
+    if !policy()? {
+        return Err("output retention policy changed; preserve outputs".to_string());
+    }
+    Ok(())
+}
+
+/// Path syntax precedes scope. An exact lookup failure never authorizes a scan.
+pub(crate) fn status_source<'a,T,C,R,S>(path: Option<&'a str>, check: C, exact: R, scan: S)
+    -> (out: Result<T,String>)
+    where C: FnOnce(&'a str) -> Result<bool,String>,
+        R: FnOnce(&'a str) -> Result<T,String>, S: FnOnce() -> Result<T,String>,
+    requires path is Some ==> check.requires((path->Some_0,)) && exact.requires((path->Some_0,)),
+        path is None ==> scan.requires(()),
+    ensures match path {
+        None => scan.ensures((),out),
+        Some(p) => (out is Err && check.ensures((p,),Err(out->Err_0)))
+            || (check.ensures((p,),Ok(false)) && out is Err
+                && out->Err_0@ == "status path is outside producer scope"@)
+            || (check.ensures((p,),Ok(true)) && exact.ensures((p,),out)),
+    },
+{
+    let Some(p) = path else { return scan(); };
+    if !check(p)? { return Err("status path is outside producer scope".to_string()); }
+    exact(p)
+}
+
+pub(crate) fn status_member(owner: &str, path: &str, producer: &str, requested: &str)
+    -> (include: bool)
+    ensures include == (owner@ == producer@ && path@ == requested@),
+{
+    identifiers::equal_text(owner,producer) && identifiers::equal_text(path,requested)
+}
+
+pub(crate) fn status_bytes(sealed: bool, length: u64) -> (out: Option<u64>)
+    ensures out == if sealed { Some(length) } else { None },
+{
+    if sealed { Some(length) } else { None }
+}
+
+pub(crate) fn availability(exact: bool, records: usize) -> (out: &'static str)
+    ensures out@ == if exact && records == 0 { "unavailable-or-retired"@ } else { "observed"@ },
+{
+    if exact && records == 0 { "unavailable-or-retired" } else { "observed" }
+}
+
+/// Keep the first observation failure. In particular, a failed clock or
+/// declaration check cannot start a maintenance round.
+pub(crate) fn after_observation<A,T,F>(observed: Result<A,String>, apply: F)
+    -> (out: Result<T,String>)
+    where F: FnOnce(A) -> Result<T,String>,
+    requires observed is Ok ==> apply.requires((observed->Ok_0,)),
+    ensures match observed {
+        Err(e) => out == Err::<T,String>(e),
+        Ok(value) => apply.ensures((value,),out),
+    },
+{
+    apply(observed?)
+}
+
+pub(crate) fn registered_round<T,F>(registered: bool, observed: u64, run: F)
+    -> (out: Result<T,String>)
+    where F: FnOnce(u64) -> Result<T,String>,
+    requires registered ==> run.requires((observed,)),
+    ensures if registered { run.ensures((observed,),out) }
+        else { out is Err && out->Err_0@ == "unregistered retained producer"@ },
+{
+    if !registered { return Err("unregistered retained producer".to_string()); }
+    run(observed)
+}
+
+/// The global round consumes quota expiry writes before discovery. Do not
+/// publish quota results in place of a failed round.
+pub(crate) fn quota_round<Q,T,F>(quotas: Q, observed: u64, run: F)
+    -> (out: Result<(T,Q),String>)
+    where F: FnOnce(u64,Option<&[String]>) -> Result<T,String>,
+    requires run.requires((observed,None)),
+    ensures match out {
+        Err(e) => run.ensures((observed,None),Err(e)),
+        Ok(pair) => pair.1 == quotas && run.ensures((observed,None),Ok(pair.0)),
+    },
+{
+    Ok((run(observed,None)?,quotas))
+}
+
+pub(crate) fn declared_originals<F>(ids: &[String], maximum: usize, inspect: F)
+    -> (out: Result<(),String>)
+    where F: FnOnce() -> Result<(),String>,
+    requires inspect.requires(()),
+    ensures if 0 < ids.len() <= maximum && unique(ids@) { inspect.ensures((),out) }
+        else { out is Err && out->Err_0@ == "explicit originals are empty, duplicated or over capacity"@ },
+{
+    if !unique_selection(ids,maximum) {
+        return Err("explicit originals are empty, duplicated or over capacity".to_string());
+    }
+    inspect()
+}
+
+/// An addressed pass always receives the validated IDs, even when a test
+/// supplies a fixed elapsed time. It never runs global quota discovery.
+pub(crate) fn addressed_round<'a,T,F>(ids: &'a [String], observed: u64,
+    validated: Result<(),String>, run: F) -> (out: Result<T,String>)
+    where F: FnOnce(u64,Option<&'a [String]>) -> Result<T,String>,
+    requires validated is Ok ==> run.requires((observed,Some(ids))),
+    ensures match validated {
+        Err(e) => out == Err::<T,String>(e),
+        Ok(()) => run.ensures((observed,Some(ids)),out),
+    },
+{
+    validated?;
+    run(observed,Some(ids))
+}
+
+pub(crate) fn original_file(metadata: Result<bool,String>) -> (out: Result<(),String>)
+    ensures match metadata {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(true) => out is Ok,
+        Ok(false) => out is Err && out->Err_0@ == "explicit original declaration is unavailable"@,
+    },
+{
+    if !metadata? { return Err("explicit original declaration is unavailable".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn expiry_target<F>(index: Option<usize>, apply: F) -> (out: Result<bool,String>)
+    where F: FnOnce(usize) -> Result<bool,String>,
+    requires index is Some ==> apply.requires((index->Some_0,)),
+    ensures match index {
+        None => out == Ok::<bool,String>(false),
+        Some(i) => apply.ensures((i,),out),
+    },
+{
+    match index { None => Ok(false), Some(i) => apply(i) }
+}
+
 pub fn terminal_eligible(released: bool, sealed: bool) -> (eligible: bool)
     ensures eligible == (released && sealed),
 { released && sealed }
@@ -740,6 +921,175 @@ pub fn quota_step(known: bool, may_expire: bool, count: u64, bytes: u64, next: u
     } else {
         QuotaStep::Preserve
     }
+}
+
+/// Prefer later expiry. Equal deadlines use the larger raw identifier first.
+pub(crate) fn quota_order(a: u64, left: &[u8], b: u64, right: &[u8])
+    -> (order: std::cmp::Ordering)
+    ensures match order {
+        std::cmp::Ordering::Less => a > b || (a == b && identifiers::byte_lt(right@,left@)),
+        std::cmp::Ordering::Equal => a == b && left@ == right@,
+        std::cmp::Ordering::Greater => a < b || (a == b && identifiers::byte_lt(left@,right@)),
+    },
+{
+    if a > b { return std::cmp::Ordering::Less; }
+    if a < b { return std::cmp::Ordering::Greater; }
+    let by_id = identifiers::compare_bytes(right,left);
+    if by_id < 0 { std::cmp::Ordering::Less }
+    else if by_id > 0 { std::cmp::Ordering::Greater }
+    else { std::cmp::Ordering::Equal }
+}
+
+/// A quota sweep observes entries in iterator order. The first timed-out
+/// item belongs to the incomplete scope and cannot be charged or expired.
+#[verifier::prophetic]
+pub open spec fn quota_prefix<I,T,S,N,C,F>(initial: I, start: S, iter: I, state: S, count: nat,
+    maximum: u64, next: N, clock: C, apply: F) -> bool
+    where N: Fn(I) -> (I,Option<T>), C: Fn() -> u128, F: Fn(S,T) -> S,
+    decreases count,
+{
+    if count == 0 { iter == initial && state == start }
+    else {
+        exists|before:I, prior:S, entry:T, elapsed:u128|
+            #[trigger] next.ensures((before,),(iter,Some(entry)))
+            && #[trigger] apply.ensures((prior,entry),state)
+            && #[trigger] clock.ensures((),elapsed) && elapsed < maximum
+            && quota_prefix(initial,start,before,prior,(count-1) as nat,maximum,next,clock,apply)
+    }
+}
+
+#[verifier::prophetic]
+pub open spec fn quota_end<I,T,S,N,C,F>(initial:I, length:usize, start:S, maximum:u64,
+    next:N, clock:C, apply:F, iter:I, n:usize, result:(S,Option<T>)) -> bool
+    where N: Fn(I) -> (I,Option<T>), C: Fn() -> u128, F: Fn(S,T) -> S,
+{
+    &&& n <= length
+    &&& quota_prefix(initial,start,iter,result.0,n as nat,maximum,next,clock,apply)
+    &&& match result.1 {
+        None => n == length || exists|after:I| #[trigger] next.ensures((iter,),(after,None)),
+        Some(t) => n < length && (exists|after:I| #[trigger] next.ensures((iter,),(after,Some(t))))
+            && exists|e:u128| #[trigger] clock.ensures((),e) && e >= maximum,
+    }
+}
+
+pub(crate) fn quota_sweep<I,T,S,N,C,F>(initial: I, length: usize, start: S,
+    maximum: u64, next: N, clock: C, apply: F) -> (out: (S,Option<T>))
+    where N: Fn(I) -> (I,Option<T>), C: Fn() -> u128, F: Fn(S,T) -> S,
+    requires forall|i:I| next.requires((i,)), clock.requires(()),
+        forall|s:S,t:T| apply.requires((s,t)),
+    ensures exists|iter:I, n:usize| #[trigger]
+        quota_end(initial,length,start,maximum,next,clock,apply,iter,n,out),
+{
+    let mut iter = initial;
+    let mut state = start;
+    let mut n = 0;
+    while n < length
+        invariant n <= length,
+            quota_prefix(initial,start,iter,state,n as nat,maximum,next,clock,apply),
+            forall|i:I| next.requires((i,)), clock.requires(()),
+            forall|s:S,t:T| apply.requires((s,t)),
+        decreases length - n,
+    {
+        let row = next(iter);
+        assert(next.ensures((iter,),row));
+        let Some(entry) = row.1 else {
+            assert(next.ensures((iter,),(row.0,None)));
+            assert(quota_end(initial,length,start,maximum,next,clock,apply,iter,n,(state,None)));
+            return (state,None);
+        };
+        let elapsed = clock();
+        assert(clock.ensures((),elapsed));
+        if elapsed >= maximum as u128 {
+            assert(next.ensures((iter,),(row.0,Some(entry))));
+            assert(quota_end(initial,length,start,maximum,next,clock,apply,iter,n,(state,Some(entry))));
+            return (state,Some(entry));
+        }
+        let updated = apply(state,entry);
+        assert(apply.ensures((state,entry),updated));
+        assert(quota_prefix(initial,start,row.0,updated,(n+1) as nat,maximum,next,clock,apply)) by {
+            reveal_with_fuel(quota_prefix,2);
+            assert(next.ensures((iter,),(row.0,Some(entry))));
+        }
+        state = updated;
+        iter = row.0;
+        n += 1;
+    }
+    assert(quota_end(initial,length,start,maximum,next,clock,apply,iter,n,(state,None)));
+    (state,None)
+}
+
+pub(crate) fn quota_coverage<T,L,F>(complete: bool, limits: Option<L>, apply: F)
+    -> (out: (bool,Vec<T>,Vec<(T,String)>))
+    where F: FnOnce(L) -> (bool,Vec<T>,Vec<(T,String)>),
+    requires limits is Some ==> apply.requires((limits->Some_0,)),
+    ensures match limits {
+        None => out.0 == complete && out.1.len() == 0 && out.2.len() == 0,
+        Some(l) => exists|result:(bool,Vec<T>,Vec<(T,String)>)|
+            #[trigger] apply.ensures((l,),result)
+            && out == (complete && !result.0,result.1,result.2),
+    },
+{
+    let Some(l) = limits else { return (complete,Vec::new(),Vec::new()); };
+    let result = apply(l);
+    assert(apply.ensures((l,),result));
+    (complete && !result.0,result.1,result.2)
+}
+
+pub(crate) fn quota_result<T,F>(result: Result<T,String>, incomplete: F) -> (out: T)
+    where F: FnOnce(String) -> T,
+    requires result is Err ==> incomplete.requires((result->Err_0,)),
+    ensures match result {
+        Ok(value) => out == value,
+        Err(e) => incomplete.ensures((e,),out),
+    },
+{
+    match result { Ok(value) => value, Err(e) => incomplete(e) }
+}
+
+pub(crate) fn quota_cutoff<S,T,F>(state:S, cutoff:Option<T>, report:F) -> (out:S)
+    where F: FnOnce(S,T) -> S,
+    requires cutoff is Some ==> report.requires((state,cutoff->Some_0)),
+    ensures match cutoff { None => out == state, Some(t) => report.ensures((state,t),out) },
+{
+    match cutoff { None => state, Some(t) => report(state,t) }
+}
+
+/// The ordinary sweep can charge a later small entry even after the list
+/// of successful expiries is full. Failed writes don't spend a slot.
+pub(crate) fn charge_terminal<S,F>(count: u64, bytes: u64, state: S, phase: &str,
+    sealed: bool, size: u64, max_count: u64, max_bytes: u64, expired: usize, cap: usize,
+    expire: F) -> (out: (u64,u64,S))
+    where F: FnOnce(S) -> S,
+    requires expire.requires((state,)),
+    ensures if phase@ != "released"@ || !sealed { out == (count,bytes,state) }
+        else if count < max_count && bytes as int + size as int <= max_bytes as int {
+            out.0 == count+1 && out.1 == bytes+size && out.2 == state
+        } else if expired < cap {
+            out.0 == count && out.1 == bytes && expire.ensures((state,),out.2)
+        } else { out == (count,bytes,state) },
+{
+    let eligible = terminal_eligible(identifiers::equal_text(phase,"released"),sealed);
+    match quota_step(eligible,expired < cap,count,bytes,size,max_count,max_bytes) {
+        QuotaStep::Preserve => (count,bytes,state),
+        QuotaStep::Keep(n,b) => (n,b,state),
+        QuotaStep::Expire => (count,bytes,expire(state)),
+    }
+}
+
+pub(crate) fn record_expiry<T,E>(result: Result<bool,E>, id: T, mut expired: Vec<T>,
+    mut errors: Vec<(T,E)>) -> (out: (Vec<T>,Vec<(T,E)>))
+    ensures match result {
+        Ok(true) => out.0@ == expired@.push(id) && out.1 == errors,
+        Ok(false) => out == (expired,errors),
+        Err(e) => out.0 == expired && out.1@ == errors@.push((id,e)),
+    },
+{
+    match result {
+        Ok(true) => expired.push(id),
+        Ok(false) => (),
+        Err(e) => errors.push((id,e)),
+    }
+    (expired,errors)
 }
 
 pub enum Expiry {
