@@ -254,6 +254,104 @@ fn native_preflight_keeps_the_first_failure() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn mock_path_needs_a_new_directory_and_both_named_links() {
+    let skip = |_: &'static str| -> (r: Result<(), u8>) requires false, { Ok(()) };
+    let inactive = || -> (r: u8) requires false, { 0u8 };
+    let exists = native::install_mocks(Err(17u8), skip, skip, inactive);
+    assert(exists == Err::<u8, u8>(17));
+    let first = native::install_mocks(Ok(()),
+        |name: &'static str| -> (r: Result<(), u8>)
+            requires name@ == "git"@, ensures r == Err::<(), u8>(18), { Err(18u8) },
+        skip, inactive);
+    assert(first == Err::<u8, u8>(18));
+    let git = |name: &'static str| -> (r: Result<(), u8>)
+        requires name@ == "git"@, ensures r is Ok, { Ok(()) };
+    let second = native::install_mocks(Ok(()), git,
+        |name: &'static str| -> (r: Result<(), u8>)
+            requires name@ == "chrono-diagnostics"@, ensures r == Err::<(), u8>(19), { Err(19u8) },
+        inactive);
+    assert(second == Err::<u8, u8>(19));
+    let active = native::install_mocks(Ok(()), git,
+        |name: &'static str| -> (r: Result<(), u8>)
+            requires name@ == "chrono-diagnostics"@, ensures r is Ok, { Ok(()) },
+        || -> (path: u8) ensures path == 20, { 20u8 });
+    assert(active == Ok::<u8, u8>(20));
+}
+
+#[cfg(verus_keep_ghost)]
+fn native_stages_stop_at_the_first_error_and_keep_the_installed_environment() {
+    let skip = |_: u8| -> (r: Result<u8, u8>) requires false, { Ok(0u8) };
+    let no_test = |_: &u8| -> (r: Result<(), u8>) requires false, { Ok(()) };
+    let no_verify = |_: u8| -> (r: Result<(), u8>) requires false, { Ok(()) };
+    let preflight = native::run(Err(16u8),
+        || -> (r: Result<u8, u8>) requires false, { Ok(0u8) }, skip, skip, no_test, no_verify);
+    assert(preflight == Err::<(), u8>(16));
+    let missing = native::run(Ok(()),
+        || -> (r: Result<u8, u8>) ensures r == Err::<u8, u8>(1), { Err(1u8) },
+        skip, skip, no_test, no_verify);
+    assert(missing == Err::<(), u8>(1));
+    let tools = || -> (r: Result<u8, u8>) ensures r == Ok::<u8, u8>(2), { Ok(2u8) };
+    let build_failed = native::run(Ok(()), tools,
+        |t: u8| -> (r: Result<u8, u8>) requires t == 2, ensures r == Err::<u8, u8>(20), { Err(20u8) },
+        skip, no_test, no_verify);
+    assert(build_failed == Err::<(), u8>(20));
+    let build = |t: u8| -> (r: Result<u8, u8>)
+        requires t == 2, ensures r == Ok::<u8, u8>(3), { Ok(3u8) };
+    let install_failed = native::run(Ok(()), tools, build,
+        |b: u8| -> (r: Result<u8, u8>) requires b == 3, ensures r == Err::<u8, u8>(21), { Err(21u8) },
+        no_test, no_verify);
+    assert(install_failed == Err::<(), u8>(21));
+    let install = |b: u8| -> (r: Result<u8, u8>)
+        requires b == 3, ensures r == Ok::<u8, u8>(4), { Ok(4u8) };
+    let test_failed = native::run(Ok(()), tools, build, install,
+        |c: &u8| -> (r: Result<(), u8>) requires *c == 4, ensures r == Err::<(), u8>(25), { Err(25u8) },
+        no_verify);
+    assert(test_failed == Err::<(), u8>(25));
+    let tests = |c: &u8| -> (r: Result<(), u8>) requires *c == 4, ensures r is Ok, { Ok(()) };
+    let verify_failed = native::run(Ok(()), tools, build, install, tests,
+        |c: u8| -> (r: Result<(), u8>) requires c == 4, ensures r == Err::<(), u8>(52), { Err(52u8) });
+    assert(verify_failed == Err::<(), u8>(52));
+    let passed = native::run(Ok(()), tools, build, install, tests,
+        |c: u8| -> (r: Result<(), u8>) requires c == 4, ensures r is Ok, { Ok(()) });
+    assert(passed is Ok);
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_selection_and_verifier_commands_cannot_supply_proof_inputs() {
+    let rejected = native::check_library(Err(32u8), vec![65u8, 10],
+        |_: Vec<u8>| -> (r: Result<(), u8>) requires false, { Ok(()) });
+    assert(rejected == Err::<(), u8>(32));
+    let missing = native::run_verifier(Err(1u8),
+        |_: &u8| -> (r: Result<(), u8>) requires false, { Ok(()) });
+    assert(missing == Err::<u8, u8>(1));
+    let failed = native::run_verifier(Ok(7u8),
+        |tool: &u8| -> (r: Result<(), u8>) requires *tool == 7,
+            ensures r == Err::<(), u8>(52), { Err(52u8) });
+    assert(failed == Err::<u8, u8>(52));
+    let tool = native::run_verifier(Ok::<u8, u8>(7u8),
+        |tool: &u8| -> (r: Result<(), u8>) requires *tool == 7, ensures r is Ok, { Ok(()) });
+    assert(tool == Ok::<u8, u8>(7));
+}
+
+#[cfg(verus_keep_ghost)]
+fn collection_requires_the_read_registry_and_the_selected_verifier() {
+    let skip = |_: u8, _: u8| -> (r: Result<(), u8>) requires false, { Ok(()) };
+    let unreadable = native::verify_sources(Err(11u8),
+        |_: &u8| -> (r: Result<u8, u8>) requires false, { Ok(0u8) }, skip);
+    assert(unreadable == Err::<(), u8>(11));
+    let failed = native::verify_sources(Ok(5u8),
+        |s: &u8| -> (r: Result<u8, u8>) requires *s == 5,
+            ensures r == Err::<u8, u8>(33), { Err(33u8) }, skip);
+    assert(failed == Err::<(), u8>(33));
+    let collected = native::verify_sources(Ok(5u8),
+        |s: &u8| -> (r: Result<u8, u8>) requires *s == 5,
+            ensures r == Ok::<u8, u8>(7), { Ok(7u8) },
+        |s: u8, v: u8| -> (r: Result<(), u8>) requires s == 5 && v == 7,
+            ensures r == Err::<(), u8>(62), { Err(62u8) });
+    assert(collected == Err::<(), u8>(62));
+}
+
+#[cfg(verus_keep_ghost)]
 fn native_launch_and_progress_preserve_the_first_error() {
     let skip = |_: u8| -> (r: Result<u8, u8>) requires false, { Ok(0u8) };
     let reject = |value: u8| -> (r: Result<u8, u8>)

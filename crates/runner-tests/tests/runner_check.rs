@@ -165,7 +165,19 @@ fn contracted_collection_routes_only_the_bundle_to_stdout() {
         host.bin.join("chrono-test-git-profile").to_str().unwrap()
     );
     assert_eq!(calls.len(), 33);
+    assert_eq!(
+        calls[4]["args"][2],
+        host.scratch.join("native.jsonl").to_str().unwrap()
+    );
+    assert_eq!(calls[5]["args"][2], "candidate stem");
     assert_eq!(calls[10]["args"][0], "run-cargo-proofs");
+    assert_eq!(
+        calls[10]["args"][3],
+        host.bin.join("cargo-verus").to_str().unwrap()
+    );
+    for collected in &calls[11..32] {
+        assert_eq!(collected["args"][3], calls[10]["args"][3]);
+    }
     assert_eq!(calls[32]["args"][0], "compiler-output-v1");
     assert!(String::from_utf8_lossy(&out.stderr).contains("command stdout: cargo fmt"));
     assert_eq!(
@@ -344,6 +356,91 @@ fn native_preflight_stops_before_next_command_and_preserves_diagnostics() {
         assert_eq!(host.scratch.join("native.jsonl").exists(), count == 2);
         assert!(!host.scratch.join("cargo-roots.jsonl").exists());
     }
+}
+
+#[test]
+fn native_scratch_conflicts_stop_before_the_dependent_command() {
+    for (blocked, expected) in [("native.jsonl", 1), ("mock-bin", 3)] {
+        let host = Host::new();
+        let directory = host.scratch.join(blocked);
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("retained"), b"original").unwrap();
+        let out = host.invoke(&["--in-native-scratch", "--cargo-verus-roots", "a"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("native check: "));
+        assert_eq!(fs::read(directory.join("retained")).unwrap(), b"original");
+        let calls = host.calls();
+        assert_eq!(calls.len(), expected);
+        assert_eq!(calls[0]["args"][0], "fmt");
+        if blocked == "mock-bin" {
+            assert_eq!(calls[2]["args"][5], "chrono-test-diagnostics");
+        }
+        assert!(!host.scratch.join("mock-bin/git").is_symlink());
+        assert!(
+            !host
+                .scratch
+                .join("mock-bin/chrono-diagnostics")
+                .is_symlink()
+        );
+        assert!(!host.scratch.join("cargo-roots.jsonl").exists());
+    }
+}
+
+#[test]
+fn native_test_error_wins_over_bad_registry_and_bad_registry_prevents_bootstrap() {
+    for reject_test in [true, false] {
+        let host = Host::new();
+        fs::write(
+            host.root
+                .path()
+                .join(".chrono-harness/runner-check/sources.json"),
+            b"{",
+        )
+        .unwrap();
+        if reject_test {
+            fs::write(host.root.path().join("reject"), "cargo test").unwrap();
+        }
+        let out = host.invoke(&["--in-native-scratch", "--cargo-verus-roots", "a"]);
+        assert!(out.stdout.is_empty());
+        if reject_test {
+            assert_eq!(out.status.code(), Some(37));
+            assert!(out.stderr.ends_with(b"original command failure\n"));
+        } else {
+            assert_eq!(out.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&out.stderr).contains("native check: EOF"));
+        }
+        let calls = host.calls();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[3]["args"][0], "test");
+        assert_eq!(
+            fs::read_link(host.scratch.join("mock-bin/git")).unwrap(),
+            host.bin.join("chrono-test-git")
+        );
+        assert_eq!(
+            fs::read_link(host.scratch.join("mock-bin/chrono-diagnostics")).unwrap(),
+            host.target.join("debug/chrono-test-diagnostics")
+        );
+        assert!(!host.scratch.join("cargo-roots.jsonl").exists());
+    }
+}
+
+#[test]
+fn native_verifier_failure_prevents_collection_and_pack() {
+    let host = Host::new();
+    fs::write(
+        host.root.path().join("reject"),
+        "chrono-host-bootstrap run-cargo-proofs",
+    )
+    .unwrap();
+    let out = host.invoke(&["--in-native-scratch", "--cargo-verus-roots", "a"]);
+    assert_eq!(out.status.code(), Some(37));
+    assert!(out.stdout.is_empty());
+    assert!(out.stderr.ends_with(b"original command failure\n"));
+    let calls = host.calls();
+    assert_eq!(calls.len(), 11);
+    assert_eq!(calls[10]["args"][0], "run-cargo-proofs");
+    assert!(!host.scratch.join("cargo-roots.jsonl").exists());
 }
 
 #[test]

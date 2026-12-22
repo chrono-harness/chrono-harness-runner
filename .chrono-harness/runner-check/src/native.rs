@@ -108,6 +108,128 @@ pub(crate) fn preflight<E, L, F, B>(legacy: bool, fixture: L, fmt: F, build: B)
     build()
 }
 
+/// The directory must be new. Link failures leave the earlier entries intact
+/// and prevent activation of the test PATH.
+pub(crate) fn install_mocks<C, E, G, D, A>(created: Result<(), E>, git: G, diagnostics: D,
+    activate: A) -> (out: Result<C, E>)
+    where G: FnOnce(&'static str) -> Result<(), E>, D: FnOnce(&'static str) -> Result<(), E>,
+        A: FnOnce() -> C,
+    requires created is Ok ==> git.requires(("git",)),
+        created is Ok && git.ensures(("git",), Ok::<(), E>(()))
+            ==> diagnostics.requires(("chrono-diagnostics",)),
+        created is Ok && git.ensures(("git",), Ok::<(), E>(()))
+            && diagnostics.ensures(("chrono-diagnostics",), Ok::<(), E>(())) ==> activate.requires(()),
+    ensures if created is Err { out == Err::<C, E>(created->Err_0) } else {
+        (out is Err && git.ensures(("git",), Err::<(), E>(out->Err_0)))
+        || (git.ensures(("git",), Ok::<(), E>(())) && (
+            (out is Err && diagnostics.ensures(("chrono-diagnostics",), Err::<(), E>(out->Err_0)))
+            || (diagnostics.ensures(("chrono-diagnostics",), Ok::<(), E>(()))
+                && out is Ok && activate.ensures((), out->Ok_0))
+        ))
+    },
+{
+    created?;
+    git("git")?;
+    diagnostics("chrono-diagnostics")?;
+    Ok(activate())
+}
+
+/// Check only the stem returned by a successful library selection.
+pub(crate) fn check_library<E, F>(status: Result<(), E>, stdout: Vec<u8>, check: F)
+    -> (out: Result<(), E>)
+    where F: FnOnce(Vec<u8>) -> Result<(), E>,
+    requires status is Ok ==> forall|stem: Vec<u8>| check.requires((stem,)),
+    ensures if status is Err { out == status } else {
+        exists|stem: Vec<u8>| #[trigger] check.ensures((stem,), out)
+            && stem.len() <= stdout.len() && stem@ == stdout@.take(stem.len() as int)
+            && (stem.len() == 0 || stem@.last() != 10)
+            && forall|j: int| stem.len() <= j < stdout.len() ==> stdout@[j] == 10
+    },
+{
+    let stem = policy::captured(status, stdout)?;
+    check(stem)
+}
+
+/// Collection can use the selected executable only if its proof command succeeded.
+pub(crate) fn run_verifier<V, E, F>(found: Result<V, E>, invoke: F) -> (out: Result<V, E>)
+    where F: FnOnce(&V) -> Result<(), E>,
+    requires found is Ok ==> invoke.requires((&found->Ok_0,)),
+    ensures match found {
+        Err(e) => out == Err::<V, E>(e),
+        Ok(tool) => match out {
+            Err(e) => invoke.ensures((&tool,), Err::<(), E>(e)),
+            Ok(v) => v == tool && invoke.ensures((&tool,), Ok::<(), E>(())),
+        },
+    },
+{
+    let tool = found?;
+    invoke(&tool)?;
+    Ok(tool)
+}
+
+/// Hand off the same registered sources and the verifier selected by the
+/// native group. A failed source read or native proof cannot start collection.
+pub(crate) fn verify_sources<S, V, E, N, P>(sources: Result<S, E>, native: N, proofs: P)
+    -> (out: Result<(), E>)
+    where N: FnOnce(&S) -> Result<V, E>, P: FnOnce(S, V) -> Result<(), E>,
+    requires sources is Ok ==> native.requires((&sources->Ok_0,)),
+        forall|v: V| sources is Ok && #[trigger] native.ensures((&sources->Ok_0,), Ok::<V, E>(v))
+            ==> proofs.requires((sources->Ok_0, v)),
+    ensures match sources {
+        Err(e) => out == Err::<(), E>(e),
+        Ok(s) => (out is Err && native.ensures((&s,), Err::<V, E>(out->Err_0)))
+            || (exists|v: V| #[trigger] native.ensures((&s,), Ok::<V, E>(v))
+                && proofs.ensures((s, v), out)),
+    },
+{
+    let sources = sources?;
+    let verifier = native(&sources)?;
+    proofs(sources, verifier)
+}
+
+/// Each successful producer supplies the exact input of the next stage.
+/// Adapters own OS observations, external commands and filesystem effects.
+pub(crate) fn run<T, B, C, E, L, D, M, A, V>(checked: Result<(), E>, lookup: L,
+    build: D, install: M, tests: A, verify: V) -> (out: Result<(), E>)
+    where L: FnOnce() -> Result<T, E>, D: FnOnce(T) -> Result<B, E>,
+        M: FnOnce(B) -> Result<C, E>, A: FnOnce(&C) -> Result<(), E>,
+        V: FnOnce(C) -> Result<(), E>,
+    requires
+        checked is Ok ==> lookup.requires(()),
+        forall|t: T| checked is Ok && #[trigger] lookup.ensures((), Ok::<T, E>(t))
+            ==> build.requires((t,)),
+        forall|t: T, b: B| checked is Ok && lookup.ensures((), Ok::<T, E>(t))
+            && #[trigger] build.ensures((t,), Ok::<B, E>(b)) ==> install.requires((b,)),
+        forall|t: T, b: B, c: C| checked is Ok && lookup.ensures((), Ok::<T, E>(t))
+            && #[trigger] build.ensures((t,), Ok::<B, E>(b))
+            && #[trigger] install.ensures((b,), Ok::<C, E>(c))
+            ==> tests.requires((&c,)),
+        forall|t: T, b: B, c: C| checked is Ok && lookup.ensures((), Ok::<T, E>(t))
+            && #[trigger] build.ensures((t,), Ok::<B, E>(b))
+            && #[trigger] install.ensures((b,), Ok::<C, E>(c))
+            && tests.ensures((&c,), Ok::<(), E>(())) ==> verify.requires((c,)),
+    ensures if checked is Err { out == checked } else {
+        (out is Err && lookup.ensures((), Err::<T, E>(out->Err_0)))
+        || exists|t: T| #[trigger] lookup.ensures((), Ok::<T, E>(t)) && (
+            (out is Err && build.ensures((t,), Err::<B, E>(out->Err_0)))
+            || exists|b: B| #[trigger] build.ensures((t,), Ok::<B, E>(b)) && (
+                (out is Err && install.ensures((b,), Err::<C, E>(out->Err_0)))
+                || exists|c: C| #[trigger] install.ensures((b,), Ok::<C, E>(c)) && (
+                    (out is Err && tests.ensures((&c,), out))
+                    || (tests.ensures((&c,), Ok::<(), E>(())) && verify.ensures((c,), out))
+                )
+            )
+        )
+    },
+{
+    checked?;
+    let tools = lookup()?;
+    let built = build(tools)?;
+    let ready = install(built)?;
+    tests(&ready)?;
+    verify(ready)
+}
+
 #[verifier::prophetic]
 pub open spec fn passed_before<T, E, F>(rows: &[T], check: F, end: int) -> bool
     where F: Fn(&T) -> Result<(), E>,
@@ -325,7 +447,17 @@ impl Commands {
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn run(arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
+struct NativeCheck {
+    scratch: PathBuf,
+    root: PathBuf,
+    cargo_target: PathBuf,
+    commands: Commands,
+    arguments: Vec<OsString>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary af7d9c7b6e241a8e800a50873bf116b09697ce052ced78657d62e67b02d15485 Bind OS settings, preflight commands, test tool lookup and registry decoding to preflight, run and verify_sources.
+fn execute(arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
     let setting = |key: &str| policy::nonempty_value(env::var_os(key), |v| v.is_empty());
     let scratch = PathBuf::from(policy::required_value(
         setting("CHRONO_NATIVE_SCRATCH"),
@@ -336,7 +468,7 @@ fn run(arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
     let cargo_target = setting("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| scratch.join("cargo"));
-    let mut commands = Commands {
+    let commands = Commands {
         environment: BTreeMap::from([
             (OsString::from("TMPDIR"), scratch.as_os_str().to_owned()),
             (
@@ -346,7 +478,7 @@ fn run(arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
         ]),
         contract,
     };
-    preflight(
+    let checked = preflight(
         legacy,
         || {
             success(
@@ -366,194 +498,274 @@ fn run(arguments: Vec<OsString>, legacy: bool) -> Result<(), Failure> {
         },
         || {
             let mut build = commands.prepare("cargo")?;
-            build
-                .args([
-                    "build",
-                    "--locked",
-                    "--message-format=json-render-diagnostics",
-                    "--package",
-                    "chrono-harness",
-                ])
-                .stdout(fs::File::create(scratch.join("native.jsonl"))?);
-            success(build.status_at(16)?)
-        },
-    )?;
-    let (git, profile) = test_tools(|name| {
-        policy::required_value(super::find(OsStr::new(name)), || {
-            eprintln!("{name} is required by runner tests");
-            Failure::Child(1)
-        })
-    })?;
-    commands
-        .environment
-        .insert("CHRONO_TEST_GIT".into(), git.into_os_string());
-    commands.environment.insert(
-        "CHRONO_TEST_GIT_PROFILE_BIN".into(),
-        profile.into_os_string(),
-    );
-    success(
-        commands
-            .prepare("cargo")?
-            .args([
+            build.args([
                 "build",
                 "--locked",
+                "--message-format=json-render-diagnostics",
                 "--package",
-                "chrono-harness-tests",
-                "--bin",
-                "chrono-test-diagnostics",
-            ])
-            .status_at(20)?,
-    )?;
-    let mock = scratch.join("mock-bin");
-    fs::create_dir(&mock)?;
-    symlink(
-        &commands.environment[OsStr::new("CHRONO_TEST_GIT")],
-        mock.join("git"),
-    )?;
-    symlink(
-        cargo_target.join("debug/chrono-test-diagnostics"),
-        mock.join("chrono-diagnostics"),
-    )?;
-    let mut path = mock.into_os_string();
-    path.push(":");
-    path.push(env::var_os("PATH").unwrap_or_default());
-    commands.environment.insert("PATH".into(), path);
-    success(
-        commands
-            .prepare("cargo")?
-            .args([
-                "test",
-                "--locked",
-                "--package",
-                "chrono-harness-tests",
-                "--",
-                "--test-threads=2",
-            ])
-            .status_at(25)?,
-    )?;
-    let requests: Vec<Vec<u8>> = arguments.iter().map(|p| p.as_bytes().to_owned()).collect();
-    let bootstrap = || commands.prepare("chrono-host-bootstrap");
-    let sources: roots::Sources =
-        serde_json::from_reader(fs::File::open(".chrono-harness/runner-check/sources.json")?)
-            .map_err(io::Error::from)?;
-    let cargo_verus = check_group(
-        &sources.native,
-        |entry| {
-            let mut select = bootstrap()?;
-            select
-                .arg("select-native-cargo-library")
-                .arg(root.join(&entry.package).join("Cargo.toml"))
-                .arg(scratch.join("native.jsonl"))
-                .stdout(Stdio::piped());
-            let child = wait_after_spawn(select.spawn_at(32), |process| {
-                process.wait_with_output().map_err(Failure::Io)
-            })?;
-            let stem = policy::captured(success(child.status), child.stdout)?;
-            let status = bootstrap()?
-                .args(["check-compiler-sources", "native"])
-                .arg(OsString::from_vec(stem))
-                .args(&entry.sources)
-                .status_at(33)?;
-            success(status)
-        },
-        || {
-            let verifier = setting("VERUS").unwrap_or_else(|| "verus".into());
-            let verifier = policy::required_value(super::find(&verifier), || Failure::Child(1))?;
-            let cargo_verus = verifier
-                .parent()
-                .unwrap_or(Path::new("."))
-                .join("cargo-verus");
-            let status = bootstrap()?
-                .arg("run-cargo-proofs")
-                .arg(&scratch)
-                .arg("runner-proofs")
-                .arg(&cargo_verus)
-                .args([
-                    "Cargo.toml",
-                    "chrono-identifiers",
-                    "chrono-verifier",
-                    "chrono-runner-proof-expectations",
-                ])
-                .status_at(52)?;
-            success(status)?;
-            Ok(cargo_verus)
-        },
-    )?;
-    let records = scratch.join("cargo-roots.jsonl");
-    check_group(
-        &sources.proofs,
-        |proof| {
-            let (first, original) = policy::required_value(proof.selection(&requests), || {
-                io::Error::other("empty registered Cargo proof sources")
-            })?;
-            eprintln!("{} ({first})", proof.package);
-            collect(
-                original,
-                |mode, record, line| {
-                    let mut command = bootstrap()?;
-                    command
-                        .arg(mode)
-                        .arg(&scratch)
-                        .arg("runner-proofs")
-                        .arg(&cargo_verus)
-                        .args([
-                            "Cargo.toml",
-                            proof.package.as_str(),
-                            VERSION,
-                            COMMIT,
-                            proof.manifest.as_str(),
-                        ])
-                        .args(&proof.sources);
-                    record_command(
-                        command,
-                        record,
-                        line,
-                        |mut cmd| {
-                            cmd.stdout(
-                                OpenOptions::new()
-                                    .append(true)
-                                    .create(true)
-                                    .open(&records)?,
-                            );
-                            Ok(cmd)
-                        },
-                        |mut cmd, location| success(cmd.status_at(location)?),
-                    )
+                "chrono-harness",
+            ]);
+            record_command(
+                build,
+                true,
+                16,
+                |mut command| {
+                    command.stdout(fs::File::create(scratch.join("native.jsonl"))?);
+                    Ok(command)
                 },
-                || {
-                    write_fields(
-                        OpenOptions::new().append(true).open(&records),
-                        &[b"\n"],
-                        |mut file, bytes| file.write_all(bytes),
-                    )
-                    .map_err(Failure::Io)
-                },
+                |mut command, line| success(command.status_at(line)?),
             )
         },
+    );
+    let check = NativeCheck {
+        scratch,
+        root,
+        cargo_target,
+        commands,
+        arguments,
+    };
+    run(
+        checked,
         || {
-            pack_requested(arguments.len(), || {
-                let status = Command::new(cargo_target.join("debug/chrono-harness"))
-                    .args(["compiler-output-v1", "pack-cargo-roots"])
-                    .arg(&records)
-                    .args(arguments)
-                    .envs(&commands.environment)
-                    .status_at(118)?;
-                success(status)
+            test_tools(|name| {
+                policy::required_value(super::find(OsStr::new(name)), || {
+                    eprintln!("{name} is required by runner tests");
+                    Failure::Child(1)
+                })
             })
+        },
+        |tools| check.build_diagnostics(tools),
+        |(built, git)| built.install(git),
+        NativeCheck::test,
+        |ready| {
+            let sources = fs::File::open(".chrono-harness/runner-check/sources.json")
+                .and_then(|file| serde_json::from_reader(file).map_err(io::Error::from))
+                .map_err(Failure::Io);
+            verify_sources(
+                sources,
+                |sources| ready.verify_native(sources),
+                |sources, verifier| ready.collect_proofs(sources, verifier),
+            )
         },
     )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2a8c31376dbe00a01e7d6d0d984a6a1a4a0cf17baf2572fde7b4593e3f41520b Forward the current native invocation to run and finish.
-pub fn native(arguments: Vec<OsString>) -> ExitCode {
-    finish(run(arguments, false))
+impl NativeCheck {
+    // verus-boundary cc07f2d59f2fb471fa96404cd978a22f118c7702fd2b7c016423343c6f2dc6c7 Set the two tool paths on the diagnostics build command and pass the resolved Git path with its successful result.
+    fn build_diagnostics(
+        mut self,
+        (git, profile): (PathBuf, PathBuf),
+    ) -> Result<(Self, PathBuf), Failure> {
+        let commands = &mut self.commands;
+        commands
+            .environment
+            .insert("CHRONO_TEST_GIT".into(), git.as_os_str().to_owned());
+        commands.environment.insert(
+            "CHRONO_TEST_GIT_PROFILE_BIN".into(),
+            profile.into_os_string(),
+        );
+        success(
+            commands
+                .prepare("cargo")?
+                .args([
+                    "build",
+                    "--locked",
+                    "--package",
+                    "chrono-harness-tests",
+                    "--bin",
+                    "chrono-test-diagnostics",
+                ])
+                .status_at(20)?,
+        )
+        .map(|()| (self, git))
+    }
+
+    // verus-boundary c371960859cf2514b69900a9d273c1e2c44b4e020b2b7eaa1c2d453c1b12f1e1 Supply the leased directory, OS symlinks and PATH bytes to install_mocks.
+    fn install(mut self, git: PathBuf) -> Result<Self, Failure> {
+        let mock = self.scratch.join("mock-bin");
+        install_mocks(
+            fs::create_dir(&mock),
+            |name| symlink(git, mock.join(name)),
+            |name| {
+                symlink(
+                    self.cargo_target.join("debug/chrono-test-diagnostics"),
+                    mock.join(name),
+                )
+            },
+            || {
+                let mut path = mock.as_os_str().to_owned();
+                path.push(":");
+                path.push(env::var_os("PATH").unwrap_or_default());
+                path
+            },
+        )
+        .map_err(Failure::Io)
+        .map(|path| {
+            self.commands.environment.insert("PATH".into(), path);
+            self
+        })
+    }
+
+    // verus-boundary ad57a1b145abfe5e037afe0a0eefa82bb7e4130983cee8dcbf4e45c2b49896d8 Invoke the registered native test command with the installed environment.
+    fn test(&self) -> Result<(), Failure> {
+        let commands = &self.commands;
+        success(
+            commands
+                .prepare("cargo")?
+                .args([
+                    "test",
+                    "--locked",
+                    "--package",
+                    "chrono-harness-tests",
+                    "--",
+                    "--test-threads=2",
+                ])
+                .status_at(25)?,
+        )
+    }
+
+    // verus-boundary 40416b02f8ab1f9af33f21cb597952ca5874e98b85f686820aad5cf670a4af6a Supply bootstrap processes and lookup results to check_group, check_library and run_verifier.
+    fn verify_native(&self, sources: &roots::Sources) -> Result<PathBuf, Failure> {
+        let Self {
+            commands,
+            scratch,
+            root,
+            ..
+        } = self;
+        let bootstrap = || commands.prepare("chrono-host-bootstrap");
+        check_group(
+            &sources.native,
+            |entry| {
+                let mut select = bootstrap()?;
+                select
+                    .arg("select-native-cargo-library")
+                    .arg(root.join(&entry.package).join("Cargo.toml"))
+                    .arg(scratch.join("native.jsonl"))
+                    .stdout(Stdio::piped());
+                let child = wait_after_spawn(select.spawn_at(32), |process| {
+                    process.wait_with_output().map_err(Failure::Io)
+                })?;
+                check_library(success(child.status), child.stdout, |stem| {
+                    let status = bootstrap()?
+                        .args(["check-compiler-sources", "native"])
+                        .arg(OsString::from_vec(stem))
+                        .args(&entry.sources)
+                        .status_at(33)?;
+                    success(status)
+                })
+            },
+            || {
+                let verifier = policy::nonempty_value(env::var_os("VERUS"), |v| v.is_empty())
+                    .unwrap_or_else(|| "verus".into());
+                let found = policy::required_value(super::find(&verifier), || Failure::Child(1))
+                    .map(|v| v.parent().unwrap_or(Path::new(".")).join("cargo-verus"));
+                run_verifier(found, |cargo_verus| {
+                    let status = bootstrap()?
+                        .arg("run-cargo-proofs")
+                        .arg(scratch)
+                        .arg("runner-proofs")
+                        .arg(cargo_verus)
+                        .args([
+                            "Cargo.toml",
+                            "chrono-identifiers",
+                            "chrono-verifier",
+                            "chrono-runner-proof-expectations",
+                        ])
+                        .status_at(52)?;
+                    success(status)
+                })
+            },
+        )
+    }
+
+    // verus-boundary 9016a71f1989735ab763e88ba8b3ec9554d00b805b0cff7c2a44cd35a9e81a64 Bind proof argv, record file descriptors and the pack command to check_group, collect, record_command, write_fields and pack_requested.
+    fn collect_proofs(&self, sources: roots::Sources, cargo_verus: PathBuf) -> Result<(), Failure> {
+        let Self {
+            commands,
+            scratch,
+            arguments,
+            cargo_target,
+            ..
+        } = self;
+        let requests: Vec<Vec<u8>> = arguments.iter().map(|p| p.as_bytes().to_owned()).collect();
+        let bootstrap = || commands.prepare("chrono-host-bootstrap");
+        let records = scratch.join("cargo-roots.jsonl");
+        check_group(
+            &sources.proofs,
+            |proof| {
+                let (first, original) = policy::required_value(proof.selection(&requests), || {
+                    io::Error::other("empty registered Cargo proof sources")
+                })?;
+                eprintln!("{} ({first})", proof.package);
+                collect(
+                    original,
+                    |mode, record, line| {
+                        let mut command = bootstrap()?;
+                        command
+                            .arg(mode)
+                            .arg(scratch)
+                            .arg("runner-proofs")
+                            .arg(&cargo_verus)
+                            .args([
+                                "Cargo.toml",
+                                proof.package.as_str(),
+                                VERSION,
+                                COMMIT,
+                                proof.manifest.as_str(),
+                            ])
+                            .args(&proof.sources);
+                        record_command(
+                            command,
+                            record,
+                            line,
+                            |mut cmd| {
+                                cmd.stdout(
+                                    OpenOptions::new()
+                                        .append(true)
+                                        .create(true)
+                                        .open(&records)?,
+                                );
+                                Ok(cmd)
+                            },
+                            |mut cmd, location| success(cmd.status_at(location)?),
+                        )
+                    },
+                    || {
+                        write_fields(
+                            OpenOptions::new().append(true).open(&records),
+                            &[b"\n"],
+                            |mut file, bytes| file.write_all(bytes),
+                        )
+                        .map_err(Failure::Io)
+                    },
+                )
+            },
+            || {
+                pack_requested(arguments.len(), || {
+                    let status = Command::new(cargo_target.join("debug/chrono-harness"))
+                        .args(["compiler-output-v1", "pack-cargo-roots"])
+                        .arg(&records)
+                        .args(arguments)
+                        .envs(&commands.environment)
+                        .status_at(118)?;
+                    success(status)
+                })
+            },
+        )
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d4b5719d92a7c92e130fcf4cc353f4f40b2b3b1d1bab2ab7fcb27819bdcd5411 Forward the legacy invocation to run and finish.
+// verus-boundary 1f7a87feda725073f74640a59e24500c5fb5045ad360a5491a6109856c6665c2 Pass the current OS arguments to execute and render its status.
+pub fn native(arguments: Vec<OsString>) -> ExitCode {
+    finish(execute(arguments, false))
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary c9f43d9d184d08934933ff3d1b32117c84f358cdb01358e04647bddb2553e05f Pass the legacy OS arguments to execute and render its status.
 pub fn legacy_native(arguments: Vec<OsString>) -> ExitCode {
-    finish(run(arguments, true))
+    finish(execute(arguments, true))
 }
 
 #[cfg(not(verus_keep_ghost))]
