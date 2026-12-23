@@ -66,6 +66,58 @@ fn declared_path_and_process_failures_are_distinct() {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+fn process_representation_distinguishes_absence_null_and_conflicts() {
+    let raw = streams::process_format(None,true);
+    let null = streams::process_format(Some(None),true);
+    let v1 = streams::process_format(Some(Some("chrono-retained-process/v1")),false);
+    let v2 = streams::process_format(Some(Some("chrono-retained-process/v2")),false);
+    assert(raw == Ok::<Option<bool>,String>(None));
+    assert(null is Err && null->Err_0@ == "unsupported retained process encoding"@);
+    proof {
+        reveal_strlit("chrono-retained-process/v1");
+        reveal_strlit("chrono-retained-process/v2");
+        assert("chrono-retained-process/v1"@[25] != "chrono-retained-process/v2"@[25]);
+    }
+    assert(v1 == Ok::<Option<bool>,String>(Some(false)));
+    assert(v2 == Ok::<Option<bool>,String>(Some(true)));
+    let duplicate = streams::stream_format(true,true,false,false);
+    let shadow = streams::stream_format(false,false,false,true);
+    assert(duplicate is Err && shadow is Err);
+}
+
+#[cfg(verus_keep_ghost)]
+fn original_stream_requires_complete_inflation_before_digest() {
+    let reject = |_:&Vec<u8>| -> bool requires false, { false };
+    let tail = streams::inflated(vec![7u8,0],1,true,3,4,1,reject);
+    let short = streams::inflated(vec![7u8,0],1,true,4,4,0,reject);
+    assert(tail is Err && tail->Err_0@ == "process compressed stream/length differs"@);
+    assert(short is Err && short->Err_0@ == "process compressed stream/length differs"@);
+    let probe = vec![7u8,0];
+    assert(probe@.take(1) =~= seq![7u8]);
+    let valid = streams::inflated(probe,1,true,4,4,1,
+        |raw:&Vec<u8>| -> (ok:bool) requires raw@ == seq![7u8], ensures ok, { true });
+    assert(valid is Ok && valid->Ok_0@ == seq![7u8]);
+    let corrupt = streams::inflated(vec![0u8],0,true,3,3,0,
+        |_:&Vec<u8>| -> (ok:bool) ensures !ok, { false });
+    assert(corrupt is Err && corrupt->Err_0@ == "process original stream digest differs"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn only_packed_overflow_retries_the_whole_process() {
+    let fits = streams::retry_plain(67_108_864);
+    let over = streams::retry_plain(67_108_865);
+    assert(!fits && over);
+    let fail = streams::finish_encoding(Err(Some("stderr".to_string())),
+        || -> Result<u8,String> requires false, { Ok(0) });
+    let retry = streams::finish_encoding(Err(None),
+        || -> (r:Result<u8,String>) ensures r == Ok::<u8,String>(11), { Ok(11) });
+    assert(fail is Err && fail->Err_0@ == "stderr"@);
+    assert(retry == Ok::<u8,String>(11));
+    let alias = streams::encoding_input(false,true,67_108_865);
+    assert(alias is Err && alias->Err_0@ == "process stream aliases or digest differ from original bytes"@);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn sharing_requires_the_complete_retained_observation() {
     let encoding = Some("chrono-retained-process/v2");

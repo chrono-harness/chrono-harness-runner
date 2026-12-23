@@ -2041,6 +2041,85 @@ fn process_encoding_preserves_actual_binary_failure_and_rejects_conflicting_view
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn stream_replay_rejects_the_first_conflict_before_later_damage() {
+    use chrono_harness::full::{artifact, artifact_bytes, expand_process, report_transport_bytes};
+    let error = |process| expand_process(&process).unwrap_err();
+    let mut process = value!({"encoding":null,"stdout":null,"stdout_hex":"0g"});
+    assert_eq!(
+        error(process.clone()),
+        "unsupported retained process encoding"
+    );
+    process["encoding"] = value!("chrono-retained-process/v2");
+    assert_eq!(
+        chrono_harness::full::compact_process(&process).unwrap_err(),
+        "retained process cannot contain inline stream aliases"
+    );
+    assert_eq!(
+        error(process.clone()),
+        "retained process cannot contain inline stream aliases"
+    );
+    process.as_object_mut().unwrap().remove("stdout");
+    assert_eq!(
+        error(process.clone()),
+        "retained process has conflicting encodings"
+    );
+    let mut damaged = value!({"encoding":"chrono-retained-process/v2","stdout_zlib_hex":"0"});
+    assert_eq!(error(damaged.clone()), "artifact bound/encoding");
+    damaged["stdout_zlib_hex"] = value!("");
+    assert_eq!(error(damaged), "process original stream bound/length");
+    process["encoding"] = value!("chrono-retained-process/v1");
+    process["stderr_length"] = value!(1);
+    let first_error = u8::from_str_radix("0g", 16).unwrap_err().to_string();
+    assert_eq!(error(process.clone()), first_error);
+    process["stdout_hex"] = value!("+F");
+    process["stdout_sha256"] = value!(sha256(&[15]));
+    assert_eq!(error(process), "retained process has conflicting encodings");
+
+    let mut original = artifact(&[0xab, 0x0f]);
+    original["hex"] = value!("AB+f");
+    let read = |row| artifact_bytes(&value!({"input":row}), "input");
+    assert_eq!(read(original.clone()).unwrap(), vec![0xab, 0x0f]);
+    original["length"] = value!(1);
+    original["hex"] = value!("ab0g€x");
+    assert_eq!(read(original.clone()).unwrap_err(), first_error);
+    original["hex"] = value!("ab0g€");
+    assert_eq!(
+        read(original.clone()).unwrap_err(),
+        "artifact bound/encoding"
+    );
+    original["hex"] = value!("ab0f");
+    assert_eq!(
+        read(original).unwrap_err(),
+        "original artifact digest/length"
+    );
+
+    let v2 = |a, b| {
+        value!({"process":{"encoding":"chrono-retained-process/v2",
+        "stdout_length":a,"stderr_length":b}})
+    };
+    let rows = value!({"judges":[{},v2(1u64,2u64),v2(67_108_864,0),v2(0,7)]});
+    let sum = 67_108_874;
+    assert_eq!(
+        report_transport_bytes(&rows, u64::MAX - sum).unwrap(),
+        u64::MAX
+    );
+    assert_eq!(
+        report_transport_bytes(&rows, u64::MAX - sum + 1).unwrap_err(),
+        "report original stream budget overflow"
+    );
+    let bad = value!({"judges":[v2(1,67_108_865),v2(0,0)]});
+    assert_eq!(
+        report_transport_bytes(&bad, u64::MAX).unwrap_err(),
+        "report original stream budget overflow"
+    );
+    assert_eq!(
+        report_transport_bytes(&bad, 0).unwrap_err(),
+        "process original stream bound/length"
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn original_hex_bytes_cover_empty_and_every_byte_and_reject_corruption() {
     let bytes: Vec<u8> = (0..=255).collect();
     let expected = concat!(

@@ -13,6 +13,311 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+/// A retained process has one representation. Unknown markers (including
+/// explicit null) fail before conflicts with inline fields are considered.
+pub(crate) fn process_format(marker: Option<Option<&str>>, inline: bool)
+    -> (out: Result<Option<bool>, String>)
+    ensures match marker {
+        None => out == Ok::<Option<bool>,String>(None),
+        Some(kind) => {
+            let v1 = kind matches Some(s) && s@ == "chrono-retained-process/v1"@;
+            let v2 = kind matches Some(s) && s@ == "chrono-retained-process/v2"@;
+            if !v1 && !v2 { out is Err && out->Err_0@ == "unsupported retained process encoding"@ }
+            else if inline { out is Err && out->Err_0@ == "retained process cannot contain inline stream aliases"@ }
+            else { out == Ok::<Option<bool>,String>(Some(v2)) }
+        },
+    },
+{
+    let compressed = match marker {
+        None => return Ok(None),
+        Some(Some(s)) if s == "chrono-retained-process/v1" => false,
+        Some(Some(s)) if s == "chrono-retained-process/v2" => true,
+        _ => return Err("unsupported retained process encoding".to_string()),
+    };
+    if inline { return Err("retained process cannot contain inline stream aliases".to_string()); }
+    Ok(Some(compressed))
+}
+
+pub(crate) fn stream_format(compressed: bool, plain: bool, packed: bool, length: bool)
+    -> (out: Result<bool,String>)
+    ensures if (if compressed { plain } else { packed || length }) {
+        out is Err && out->Err_0@ == "retained process has conflicting encodings"@
+    } else { out == Ok::<bool,String>(compressed) },
+{
+    if (compressed && plain) || (!compressed && (packed || length)) {
+        return Err("retained process has conflicting encodings".to_string());
+    }
+    Ok(compressed)
+}
+
+/// Both directions process stdout first. Only the state returned by a
+/// successful stdout transformation can reach the stderr transformation.
+pub(crate) fn transform_streams<T,E,F>(initial:T, apply:F) -> (out:Result<T,E>)
+    where F:Fn(T,&'static str) -> Result<T,E>,
+    requires apply.requires((initial,"stdout")),
+        forall|next:T| #[trigger] apply.ensures((initial,"stdout"), Ok::<T,E>(next)) ==>
+            apply.requires((next,"stderr")),
+    ensures (out is Err && apply.ensures((initial,"stdout"),out)) ||
+        (exists|next:T| #[trigger] apply.ensures((initial,"stdout"),Ok::<T,E>(next))
+            && apply.ensures((next,"stderr"),out)),
+{
+    let next = apply(initial,"stdout")?;
+    apply(next,"stderr")
+}
+
+pub(crate) fn stream_length(declared:Option<u64>) -> (out:Result<u64,&'static str>)
+    ensures if declared matches Some(n) && n <= 67_108_864 { out is Ok && declared == Some(out->Ok_0) }
+        else { out == Err::<u64,&str>("process original stream bound/length") },
+{
+    match declared {
+        Some(n) if n <= 67_108_864 => Ok(n),
+        _ => Err("process original stream bound/length"),
+    }
+}
+
+/// Check aliases before looking at packed data. Malformed packed bytes
+/// take precedence over the declared size, including a missing size.
+pub(crate) fn packed_input<'a, F>(alias: bool, hex: Option<&'a str>, length: Option<u64>, decode: F)
+    -> (out: Result<(Vec<u8>, u64), String>)
+    where F: FnOnce(&'a str) -> Result<Vec<u8>, String>,
+    requires !alias && hex is Some ==> decode.requires((hex->Some_0,)),
+    ensures if alias {
+        out is Err && out->Err_0@ == "retained process has conflicting stream aliases"@
+    } else if hex is None {
+        out is Err && out->Err_0@ == "process encoding"@
+    } else { match out {
+        Ok((bytes,n)) => decode.ensures((hex->Some_0,), Ok::<Vec<u8>,String>(bytes))
+            && length == Some(n) && n <= 67_108_864,
+        Err(e) => decode.ensures((hex->Some_0,), Err::<Vec<u8>,String>(e)) ||
+            ((length is None || length->Some_0 > 67_108_864) &&
+             e@ == "process original stream bound/length"@ &&
+             exists|bytes:Vec<u8>| #[trigger] decode.ensures((hex->Some_0,), Ok::<Vec<u8>,String>(bytes))),
+    } },
+{
+    if alias { return Err("retained process has conflicting stream aliases".to_string()); }
+    let text = match hex { Some(text) => text, None => return Err("process encoding".to_string()) };
+    let bytes = decode(text)?;
+    match stream_length(length) {
+        Ok(n) => Ok((bytes,n)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The decompressor gets a one-byte overrun probe. Never hash that extra
+/// byte or accept a valid stream followed by unconsumed input.
+pub(crate) fn inflated<F>(input:Vec<u8>, length:usize, end:bool, consumed:usize,
+    packed:usize, written:usize, digest:F) -> (out:Result<Vec<u8>,String>)
+    where F:FnOnce(&Vec<u8>) -> bool,
+    requires input.len() == length + 1,
+        end && consumed == packed && written == length ==> (forall|v:Vec<u8>| #[trigger] v@ == input@.take(length as int) ==> digest.requires((&v,))),
+    ensures if !end || consumed != packed || written != length {
+        out is Err && out->Err_0@ == "process compressed stream/length differs"@
+    } else { match out {
+        Ok(v) => v@ == input@.take(length as int) && digest.ensures((&v,),true),
+        Err(e) => e@ == "process original stream digest differs"@ &&
+            exists|v:Vec<u8>| v@ == input@.take(length as int) && #[trigger] digest.ensures((&v,),false),
+    } },
+{
+    if !end || consumed != packed || written != length {
+        return Err("process compressed stream/length differs".to_string());
+    }
+    let mut bytes = input;
+    let _ = bytes.pop();
+    assert(bytes@ =~= input@.take(length as int));
+    let good = digest(&bytes);
+    assert(digest.ensures((&bytes,),good));
+    if !good {
+        assert(digest.ensures((&bytes,),false));
+        return Err("process original stream digest differs".to_string());
+    }
+    Ok(bytes)
+}
+
+/// Validate the text and digest against the original bytes before
+/// considering the bound. A packed overrun requests whole-process v1.
+pub(crate) fn encoding_input(text:bool, digest:bool, length:usize) -> (out:Result<(),String>)
+    ensures if !text || !digest {
+        out is Err && out->Err_0@ == "process stream aliases or digest differ from original bytes"@
+    } else if length > 67_108_864 {
+        out is Err && out->Err_0@ == "process original stream bound"@
+    } else { out is Ok },
+{
+    if !text || !digest { return Err("process stream aliases or digest differ from original bytes".to_string()); }
+    if length > 67_108_864 { return Err("process original stream bound".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn retry_plain(packed:usize) -> (retry:bool)
+    ensures retry == (packed > 67_108_864),
+{
+    packed > 67_108_864
+}
+
+pub(crate) fn finish_encoding<T,F>(result:Result<T,Option<String>>, retry:F)
+    -> (out:Result<T,String>)
+    where F:FnOnce() -> Result<T,String>,
+    requires result == Err::<T,Option<String>>(None) ==> retry.requires(()),
+    ensures match result {
+        Ok(v) => out == Ok::<T,String>(v),
+        Err(Some(e)) => out == Err::<T,String>(e),
+        Err(None) => retry.ensures((),out),
+    },
+{
+    match result { Ok(v) => Ok(v), Err(Some(e)) => Err(e), Err(None) => retry() }
+}
+
+#[verifier::prophetic]
+pub open spec fn parsed_pair<F:Fn(u8,u8) -> Result<u8,String>>(parse:F, a:u8, b:u8) -> bool {
+    exists|v:u8| #[trigger] parse.ensures((a,b),Ok::<u8,String>(v))
+}
+
+#[verifier::prophetic]
+pub open spec fn parse_error<F:Fn(u8,u8) -> Result<u8,String>>(parse:F, hex:Seq<u8>, i:int, e:String) -> bool {
+    0 <= 2*i && 2*i+1 < hex.len() &&
+    parse.ensures((hex[2*i],hex[2*i+1]), Err::<u8,String>(e)) &&
+    forall|j:int| 0 <= j < i ==> #[trigger] parsed_pair(parse,hex[2*j],hex[2*j+1])
+}
+
+/// Rust's pair parser owns the accepted alphabet and error messages.
+/// Account for every pair up to the first native conversion error.
+pub(crate) fn decode_pairs<F>(hex:&[u8], parse:F) -> (out:Result<Vec<u8>,String>)
+    where F:Fn(u8,u8) -> Result<u8,String>,
+    requires forall|a:u8,b:u8| parse.requires((a,b)),
+    ensures if hex.len() > 134_217_728 || hex.len() % 2 != 0 {
+        out is Err && out->Err_0@ == "artifact bound/encoding"@
+    } else { match out {
+        Ok(bytes) => bytes.len() * 2 == hex.len() && forall|i:int| 0 <= i < bytes.len() ==>
+            parse.ensures((hex@[2*i],hex@[2*i+1]), Ok::<u8,String>(#[trigger] bytes@[i])),
+        Err(e) => failed_decode(parse,hex@,e),
+    } },
+{
+    if hex.len() > 134_217_728 || hex.len() % 2 != 0 {
+        return Err("artifact bound/encoding".to_string());
+    }
+    let mut bytes = Vec::new();
+    let mut i:usize = 0;
+    while i < hex.len()
+        invariant i <= hex.len(), i == bytes.len()*2, hex.len()%2 == 0, hex.len() <= 134_217_728,
+            forall|a:u8,b:u8| parse.requires((a,b)),
+            forall|j:int| 0 <= j < bytes.len() ==>
+                parse.ensures((hex@[2*j],hex@[2*j+1]),Ok::<u8,String>(#[trigger] bytes@[j])),
+        decreases hex.len() - i,
+    {
+        match parse(hex[i],hex[i+1]) {
+            Ok(b) => bytes.push(b),
+            Err(e) => {
+                assert forall|j:int| 0 <= j < bytes.len() implies
+                    #[trigger] parsed_pair(parse,hex@[2*j],hex@[2*j+1]) by {
+                    assert(parse.ensures((hex@[2*j],hex@[2*j+1]), Ok::<u8,String>(bytes@[j])));
+                }
+                assert(parse_error(parse,hex@,bytes.len() as int,e));
+                assert(failed_decode(parse,hex@,e));
+                return Err(e);
+            }
+        }
+        i += 2;
+    }
+    Ok(bytes)
+}
+
+#[verifier::prophetic]
+pub open spec fn failed_decode<F:Fn(u8,u8) -> Result<u8,String>>(parse:F, hex:Seq<u8>, e:String) -> bool {
+    exists|k:int| #[trigger] parse_error(parse,hex,k,e)
+}
+
+pub(crate) fn addressed(bytes:Vec<u8>, digest:bool, length:Option<u64>) -> (out:Result<Vec<u8>,String>)
+    ensures if digest && length == Some(bytes.len() as u64) {
+        out == Ok::<Vec<u8>,String>(bytes)
+    } else { out is Err && out->Err_0@ == "original artifact digest/length"@ },
+{
+    if !digest || length != Some(bytes.len() as u64) {
+        return Err("original artifact digest/length".to_string());
+    }
+    Ok(bytes)
+}
+
+/// Absent means the row is not v2. A missing length on a v2 row is an
+/// error, including when the other stream has a valid length of zero.
+pub(crate) type Sizes = Option<(Option<u64>,Option<u64>)>;
+
+pub(crate) open spec fn charged(total:u64, length:Option<u64>) -> Result<u64,&'static str> {
+    match length {
+        Some(n) if n <= 67_108_864 => if total + n <= u64::MAX { Ok((total+n) as u64) }
+            else { Err("report original stream budget overflow") },
+        _ => Err("process original stream bound/length"),
+    }
+}
+
+fn add_stream(total:u64, length:Option<u64>) -> (out:Result<u64,&'static str>)
+    ensures out == charged(total,length),
+{
+    let n = stream_length(length)?;
+    total.checked_add(n).ok_or("report original stream budget overflow")
+}
+
+pub(crate) open spec fn charged_row(total:u64, sizes:Sizes) -> Result<u64,&'static str> {
+    match sizes {
+        None => Ok(total),
+        Some((stdout,stderr)) => match charged(total,stdout) {
+            Err(e) => Err(e),
+            Ok(next) => charged(next,stderr),
+        },
+    }
+}
+
+fn add_row(total:u64, sizes:Sizes) -> (out:Result<u64,&'static str>)
+    ensures out == charged_row(total,sizes),
+{
+    match sizes {
+        None => Ok(total),
+        Some((stdout,stderr)) => add_stream(add_stream(total,stdout)?,stderr),
+    }
+}
+
+/// Every preceding row must have been read and charged without error.
+#[verifier::prophetic]
+pub(crate) open spec fn charged_prefix<T,F:Fn(&T) -> Sizes>(rows:Seq<T>, read:F,
+    metadata:u64, n:int, total:u64) -> bool
+    decreases n,
+{
+    if n <= 0 { n == 0 && total == metadata }
+    else { exists|prior:u64, sizes:Sizes|
+        charged_prefix(rows,read,metadata,n-1,prior) &&
+        read.ensures((&rows[n-1],),sizes) &&
+        #[trigger] charged_row(prior,sizes) == Ok::<u64,&str>(total) }
+}
+
+pub(crate) fn transport_bytes<T,F>(rows:&[T], metadata:u64, read:F)
+    -> (out:Result<u64,&'static str>)
+    where F:Fn(&T) -> Sizes,
+    requires forall|row:&T| read.requires((row,)),
+    ensures match out {
+        Ok(total) => charged_prefix(rows@,read,metadata,rows.len() as int,total),
+        Err(e) => exists|i:int, prior:u64, sizes:Sizes| 0 <= i < rows.len() &&
+            #[trigger] charged_prefix(rows@,read,metadata,i,prior) &&
+            #[trigger] read.ensures((&rows@[i],),sizes) &&
+            charged_row(prior,sizes) == Err::<u64,&str>(e),
+    },
+{
+    let mut total = metadata;
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), charged_prefix(rows@,read,metadata,i as int,total),
+            forall|row:&T| read.requires((row,)),
+        decreases rows.len()-i,
+    {
+        let sizes = read(&rows[i]);
+        assert(read.ensures((&rows@[i as int],),sizes));
+        let next = add_row(total,sizes)?;
+        assert(charged_row(total,sizes) == Ok::<u64,&str>(next));
+        proof { reveal_with_fuel(charged_prefix,2); }
+        assert(charged_prefix(rows@,read,metadata,i+1,next));
+        total = next;
+        i += 1;
+    }
+    Ok(total)
+}
+
 /// A retained stream is reusable only if the request supplies the original
 /// nonempty length, digest and compressed bytes.
 pub fn stream_source<'a>(encoding: Option<&str>, length: Option<u64>, digest: Option<&'a str>,
@@ -278,25 +583,21 @@ fn request_from_observations(
 }
 /// Read one v2 stream without materializing JSON byte arrays for an entire process.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c10f222080bdc0741cfe437f155faaaf1844a161c10fb84401b50afc128579ce Read serde fields and run miniz and SHA-256. packed_input and inflated enforce decode order, exact consumption and digest acceptance.
 fn original_stream(value: &Value, field: &str) -> Result<Vec<u8>, String> {
-    if [
-        field.to_owned(),
-        format!("{field}_bytes"),
-        format!("{field}_hex"),
-    ]
-    .iter()
-    .any(|key| value.get(key).is_some())
-    {
-        return Err("retained process has conflicting stream aliases".into());
-    }
+    let alias = value.get(field).is_some()
+        || value.get(format!("{field}_bytes")).is_some()
+        || value.get(format!("{field}_hex")).is_some();
     let packed_key = format!("{field}_zlib_hex");
     let length_key = format!("{field}_length");
     let digest_key = format!("{field}_sha256");
-    let packed = decode_hex(value[&packed_key].as_str().ok_or("process encoding")?)?;
-    let length = value[&length_key]
-        .as_u64()
-        .filter(|n| *n <= 64 * 1024 * 1024)
-        .ok_or("process original stream bound/length")? as usize;
+    let (packed, length) = packed_input(
+        alias,
+        value[&packed_key].as_str(),
+        value[&length_key].as_u64(),
+        decode_hex,
+    )?;
+    let length = length as usize;
     // One extra byte detects a false length without unbounded inflation.
     let mut bytes = vec![0; length + 1];
     let mut state =
@@ -307,17 +608,15 @@ fn original_stream(value: &Value, field: &str) -> Result<Vec<u8>, String> {
         &mut bytes,
         miniz_oxide::MZFlush::Finish,
     );
-    if result.status != Ok(miniz_oxide::MZStatus::StreamEnd)
-        || result.bytes_consumed != packed.len()
-        || result.bytes_written != length
-    {
-        return Err("process compressed stream/length differs".into());
-    }
-    bytes.truncate(length);
-    if value[&digest_key] != sha256(&bytes) {
-        return Err("process original stream digest differs".into());
-    }
-    Ok(bytes)
+    inflated(
+        bytes,
+        length,
+        result.status == Ok(miniz_oxide::MZStatus::StreamEnd),
+        result.bytes_consumed,
+        packed.len(),
+        result.bytes_written,
+        |raw| value[&digest_key] == sha256(raw),
+    )
 }
 
 /// Index original stdout and environments in the sealed request. Each later Git
@@ -489,50 +788,41 @@ pub(crate) fn validate_git_stream_sources(
 /// Lossless process encoding shared by Git evidence and scoped DAG records.
 /// Legacy inline records remain readable without rewriting their originals.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1fd6f9d8d2a8aee745d05ae323fe92175e19984704d239a183e7f3148dcd656f Project serde fields and restore bytes and lossy text. process_format, stream_format and transform_streams select the representation and first error.
 pub fn expand_process(value: &Value) -> Result<Value, String> {
-    if value.get("encoding").is_none() {
-        return Ok(value.clone());
-    }
-    let compressed = match value["encoding"].as_str() {
-        Some("chrono-retained-process/v1") => false,
-        Some("chrono-retained-process/v2") => true,
-        _ => return Err("unsupported retained process encoding".into()),
-    };
-    if ["stdout", "stderr", "stdout_bytes", "stderr_bytes"]
+    let inline = ["stdout", "stderr", "stdout_bytes", "stderr_bytes"]
         .iter()
-        .any(|key| value.get(key).is_some())
-    {
-        return Err("retained process cannot contain inline stream aliases".into());
-    }
-    let mut value = value.clone();
-    for field in ["stdout", "stderr"] {
+        .any(|key| value.get(key).is_some());
+    let Some(compressed) = process_format(value.get("encoding").map(Value::as_str), inline)? else {
+        return Ok(value.clone());
+    };
+    let mut value = transform_streams(value.clone(), |mut value, field| {
         let key = format!("{field}_hex");
         let packed_key = format!("{field}_zlib_hex");
         let length_key = format!("{field}_length");
         let digest_key = format!("{field}_sha256");
-        let bytes = if compressed {
-            if value.get(&key).is_some() {
-                return Err("retained process has conflicting encodings".into());
-            }
+        let bytes = if stream_format(
+            compressed,
+            value.get(&key).is_some(),
+            value.get(&packed_key).is_some(),
+            value.get(&length_key).is_some(),
+        )? {
             let bytes = original_stream(&value, field)?;
             value.as_object_mut().unwrap().remove(&packed_key);
             value.as_object_mut().unwrap().remove(&length_key);
             bytes
         } else {
-            if value.get(&packed_key).is_some() || value.get(&length_key).is_some() {
-                return Err("retained process has conflicting encodings".into());
-            }
             let hex = value[&key].as_str().ok_or("process encoding")?;
-            let bytes = artifact_bytes(
-                &value!({"bytes":{"hex":hex,"sha256":value[&digest_key],"length":hex.len()/2}}),
-                "bytes",
-            )?;
+            let raw = decode_hex(hex)?;
+            let valid = value[&digest_key] == sha256(&raw);
+            let bytes = addressed(raw, valid, Some((hex.len() / 2) as u64))?;
             value.as_object_mut().unwrap().remove(&key);
             bytes
         };
         value[format!("{field}_bytes")] = value!(&bytes);
         value[field] = value!(String::from_utf8_lossy(&bytes));
-    }
+        Ok::<_, String>(value)
+    })?;
     value.as_object_mut().unwrap().remove("encoding");
     Ok(value)
 }
@@ -656,24 +946,19 @@ pub fn expand_scoped_report(mut report: Value) -> Result<Value, String> {
 /// Historical inline/v1 reports retain their existing serialized-byte contract.
 /// This preflight never replaces subsequent original-byte/digest validation.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6f744bfbc46d724cbfe202ef86425290bedfe5305ab7f8e40ef7848323f9795f Read v2 length fields from JSON. transport_bytes charges metadata and every row in order with checked addition.
 pub fn report_transport_bytes(report: &Value, metadata_bytes: u64) -> Result<u64, String> {
-    let mut total = metadata_bytes;
-    for row in report["judges"].as_array().ok_or("report judges")? {
+    let rows = report["judges"].as_array().ok_or("report judges")?;
+    transport_bytes(rows, metadata_bytes, |row| {
         let process = &row["process"];
-        if process["encoding"] != "chrono-retained-process/v2" {
-            continue;
-        }
-        for stream in ["stdout", "stderr"] {
-            let length = process[format!("{stream}_length")]
-                .as_u64()
-                .filter(|n| *n <= 64 * 1024 * 1024)
-                .ok_or("process original stream bound/length")?;
-            total = total
-                .checked_add(length)
-                .ok_or("report original stream budget overflow")?;
-        }
-    }
-    Ok(total)
+        (process["encoding"] == "chrono-retained-process/v2").then(|| {
+            (
+                process["stdout_length"].as_u64(),
+                process["stderr_length"].as_u64(),
+            )
+        })
+    })
+    .map_err(str::to_owned)
 }
 /// Enforce the registered limit after compaction. The error reports only byte counts,
 /// so the same retained failure can identify which source needs investigation.
@@ -868,95 +1153,87 @@ fn compact_record(record: &mut Value) -> Result<(), String> {
 }
 /// Encode each original stream once; retain all process identity and failures.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ea01db46779e0a922074f8e1d7e1a8dc8c1a17b9889ac97a2fb62800cbd09af0 Request v2 for the public JSON encoder. Scoped predecessor inputs may separately request v1.
 pub fn compact_process(value: &Value) -> Result<Value, String> {
     encode_process(value, true)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 77bdcd7163f0cc85e262eb927a203b20586134388e2100f182053ac9ecaedc10 Adapt serde, SHA-256 and zlib to transform_streams. encoding_input checks aliases and bounds. retry_plain and finish_encoding govern whole-process fallback.
 fn encode_process(original: &Value, compressed: bool) -> Result<Value, String> {
     if original.get("encoding").is_some() {
         expand_process(original)?;
         return Ok(original.clone());
     }
-    let mut value = original.clone();
-    let process = value.as_object_mut().ok_or("process object")?;
-    for field in ["stdout", "stderr"] {
+    let encoded = transform_streams(original.clone(), |mut value, field| {
+        let process = value
+            .as_object_mut()
+            .ok_or_else(|| "process object".to_string())?;
         let bytes: Vec<u8> = serde_json::from_value(
             process
                 .remove(&format!("{field}_bytes"))
-                .ok_or("process bytes")?,
+                .ok_or_else(|| "process bytes".to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        if process.get(field) != Some(&value!(String::from_utf8_lossy(&bytes)))
-            || process.get(&format!("{field}_sha256")) != Some(&value!(sha256(&bytes)))
-        {
-            return Err("process stream aliases or digest differ from original bytes".into());
-        }
+        let text = process.get(field) == Some(&value!(String::from_utf8_lossy(&bytes)));
+        encoding_input(
+            text,
+            text && process.get(&format!("{field}_sha256")) == Some(&value!(sha256(&bytes))),
+            bytes.len(),
+        )?;
         process.remove(field);
-        if bytes.len() > 64 * 1024 * 1024 {
-            return Err("process original stream bound".into());
-        }
         if compressed {
             let packed = miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 1);
-            if packed.len() > 64 * 1024 * 1024 {
-                // Incompressible streams at the original maximum still have
-                // the existing lossless v1 view; no transport bound is raised.
-                return encode_process(original, false);
+            if retry_plain(packed.len()) {
+                // Only an oversized packed stream requests v1 for both streams.
+                return Err(None);
             }
             process.insert(format!("{field}_zlib_hex"), value!(hex_bytes(&packed)));
             process.insert(format!("{field}_length"), value!(bytes.len()));
         } else {
             process.insert(format!("{field}_hex"), value!(hex_bytes(&bytes)));
         }
-    }
-    process.insert(
-        "encoding".into(),
-        value!(if compressed {
+        Ok::<_, Option<String>>(value)
+    });
+    let encoded = encoded.map(|mut value| {
+        value["encoding"] = value!(if compressed {
             "chrono-retained-process/v2"
         } else {
             "chrono-retained-process/v1"
-        }),
-    );
-    Ok(value)
+        });
+        value
+    });
+    finish_encoding(encoded, || encode_process(original, false))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f17432a7fbed4811e8bee2291b131d396ce40dd9cfd468786379550db005bda9 Use the native UTF-8 view of checkout::object_id_ascii for both streams and artifacts.
 pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        hex.push(DIGITS[(byte >> 4) as usize] as char);
-        hex.push(DIGITS[(byte & 15) as usize] as char);
-    }
-    hex
+    crate::checkout::object_id_text(bytes)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary abcd4ed3f7a38fc74f90b34c76ea16ef09c25bb75144a64c7bd1bae4c0d716ee Supply Rust UTF-8 and radix parsing errors to decode_pairs, including uppercase and leading plus.
 fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
-    if hex.len() > 128 * 1024 * 1024 || hex.len() % 2 != 0 {
-        return Err("artifact bound/encoding".into());
-    }
-    hex.as_bytes()
-        .chunks_exact(2)
-        .map(|p| {
-            let p = std::str::from_utf8(p).map_err(|e| e.to_string())?;
-            u8::from_str_radix(p, 16).map_err(|e| e.to_string())
-        })
-        .collect::<Result<Vec<_>, String>>()
+    decode_pairs(hex.as_bytes(), |a, b| {
+        let pair = [a, b];
+        let text = std::str::from_utf8(&pair).map_err(|e| e.to_string())?;
+        u8::from_str_radix(text, 16).map_err(|e| e.to_string())
+    })
 }
 /// Bounded addressed bytes. Original addresses remain intact during transport.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a35f75d4eb65763eca336f57d738b4f58bf87c685ad394da91d900dd692c6c23 Serialize the original length, SHA-256 and verified lowercase digits as an addressed JSON value.
 pub fn artifact(bytes: &[u8]) -> Value {
     value!({"sha256":sha256(bytes),"length":bytes.len(),"hex":hex_bytes(bytes)})
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3f2495a52d9b322fae5564cc5accddd7795057aeaec66064c21002003bdc92fe Resolve the JSON address and compute SHA-256. decode_pairs and addressed enforce encoding, digest and length.
 pub fn artifact_bytes(artifacts: &Value, address: &str) -> Result<Vec<u8>, String> {
     let a = artifacts
         .get(address)
         .ok_or_else(|| format!("missing original artifact {address}"))?;
     let hex = a["hex"].as_str().ok_or("artifact encoding")?;
     let bytes = decode_hex(hex)?;
-    if a["sha256"] != sha256(&bytes) || a["length"] != bytes.len() {
-        return Err("original artifact digest/length".into());
-    }
-    Ok(bytes)
+    let valid = a["sha256"] == sha256(&bytes);
+    addressed(bytes, valid, a["length"].as_u64())
 }
 #[cfg(not(verus_keep_ghost))]
 fn preparation_originals(binding: &Value) -> Result<Vec<crate::prepared::Original>, String> {
