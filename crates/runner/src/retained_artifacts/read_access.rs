@@ -447,7 +447,7 @@ pub open spec fn searched<S,L,F>(initial:S, state:S, seen:nat, pending:nat,
 pub(crate) fn graph_room(seen:usize, width:usize, limit:usize) -> (room:bool)
     ensures room == (seen + 1 + width <= limit),
 {
-    seen < limit && width < limit - seen
+    seen <= limit && width < limit - seen
 }
 
 /// The adapter removes one key and reports the pending map's cardinality
