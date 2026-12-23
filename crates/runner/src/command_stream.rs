@@ -117,10 +117,18 @@ pub fn stream_result(failure: Option<String>, streams: Streams) -> (out: Result<
         None => out == Ok::<Streams, String>(streams),
     },
 {
-    match failure {
-        Some(error) => Err(error),
-        None => Ok(streams),
-    }
+    completed_value(failure, streams)
+}
+
+/// Plain callers reject a recorded failure even after the process has exited.
+/// Observed callers keep the entire receipt and do not call this projection.
+pub(crate) fn completed_value<T>(failure:Option<String>, value:T) -> (out:Result<T,String>)
+    ensures match failure {
+        Some(e) => out == Err::<T,String>(e),
+        None => out == Ok::<T,String>(value),
+    },
+{
+    match failure { Some(error) => Err(error), None => Ok(value) }
 }
 
 /// An invocation error cannot produce a response. A returned record
