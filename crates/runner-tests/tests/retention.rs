@@ -11515,6 +11515,36 @@ fn removal_session_refuses_overlaps_and_holds_each_selected_path_until_eof() {
             serde_json::from_str(&reply).unwrap()
         };
         assert!(query(json!({"operation":"check-removal"})).is_err());
+        let empty = "external removal scope is empty or exceeds capacity";
+        assert_eq!(
+            query(json!({"operation":"open-removal","paths":[]})).unwrap_err(),
+            empty
+        );
+        let over: Vec<_> = (0..33).map(|i| format!("p-{i}")).collect();
+        assert_eq!(
+            query(json!({"operation":"open-removal","paths":over})).unwrap_err(),
+            empty
+        );
+        let mut invalid = over;
+        invalid.push("../outside".into());
+        assert!(
+            query(json!({"operation":"open-removal","paths":invalid}))
+                .unwrap_err()
+                .starts_with("invalid relative path")
+        );
+        std::os::unix::fs::symlink(root, root.join("z-link")).unwrap();
+        let failed = query(json!({"operation":"open-removal","paths":["a-missing","z-link/file"]}))
+            .unwrap_err();
+        assert!(
+            failed.contains("symlink path is not allowed") && failed.contains("z-link"),
+            "{failed}"
+        );
+        assert!(
+            !root
+                .join(".chrono-harness/state/output-retention-v1/paths")
+                .join(chrono_harness::sha256(b"a-missing"))
+                .exists()
+        );
         assert!(query(json!({"operation":"open-removal","paths":[first,second]})).is_err());
         assert_eq!(
             query(json!({"operation":"open-removal","paths":[second]})).unwrap(),
@@ -11527,6 +11557,17 @@ fn removal_session_refuses_overlaps_and_holds_each_selected_path_until_eof() {
                 .begin("fixture", &second, json!({}))
                 .is_err()
         );
+        let policy = root.join(POLICY_PATH);
+        let saved = fs::read(&policy).unwrap();
+        let mut changed = saved.clone();
+        changed.push(b' ');
+        fs::write(&policy, changed).unwrap();
+        assert_eq!(
+            query(json!({"operation":"check-removal"})).unwrap_err(),
+            "output retention policy changed; preserve outputs"
+        );
+        fs::write(&policy, saved).unwrap();
+        query(json!({"operation":"check-removal"})).unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
         owner.join().unwrap();
         assert!(inventory(root).begin("fixture", &second, json!({})).is_ok());
@@ -11563,6 +11604,21 @@ fn transient_removal_outside_producers_keeps_the_lease_and_leaves_no_checkout_fi
             .is_none()
     );
     inventory(root).maintain_explicit().unwrap();
+    guard.stable().unwrap();
+    drop(guard);
+    let unknown = entries[0].join("unknown");
+    fs::write(&unknown, b"keep").unwrap();
+    let blocked = retained_artifacts::retention::external_removal_guard(root, "target");
+    assert_eq!(
+        blocked.err().as_deref(),
+        Some("removal scope marker contains unknown data")
+    );
+    assert_eq!(fs::read(&unknown).unwrap(), b"keep");
+    fs::remove_file(unknown).unwrap();
+    let repeated = vec!["target".to_owned(); 33];
+    let guard = retained_artifacts::retention::external_removal_guards(root, &repeated)
+        .unwrap()
+        .unwrap();
     guard.stable().unwrap();
     drop(guard);
     fs::write(address.join("unrelated"), b"keep").unwrap();
@@ -11650,6 +11706,14 @@ fn fixture_effect_exclusion_holds_exact_final_original_members_until_owner_retir
         json!({"exit_code":0}),
     )
     .unwrap();
+    let parent = external_removal_guards(h.path(), &[".chrono-harness/state/preparation".into()]);
+    assert_eq!(
+        parent.err().as_deref(),
+        Some(
+            "final-original publication overlaps fixture effect; retain until its owner retires it"
+        )
+    );
+    assert_eq!(fs::read(h.path().join(path)).unwrap(), b"exact final bytes");
     assert!(
         external_removal_guards(
             h.path(),

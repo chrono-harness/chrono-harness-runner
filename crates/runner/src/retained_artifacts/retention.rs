@@ -4941,38 +4941,44 @@ pub struct RemovalGuard {
 impl RemovalGuard {
     /// Recheck the final-original policy immediately before the other owner's effect.
     /// The declared paths exclude overlapping publications through this capability.
+    // verus-boundary eaef23a0ba684d0d5367f341075967457258cba87a3796f6ec8718c276de8afb Pass the held exclusion to the inventory lease, volume and policy recheck in stable_read.
     pub fn stable(&self) -> Result<(), String> {
         self.inventory.stable(&self.exclusion)
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7b00df43bc070adab5fae494416a1b04579566bf0ddac657a259790eff76d837 Borrow a single owned path as the removal scope for interrupted collection cleanup.
 pub fn external_removal_guard(root: &Path, path: &str) -> Result<Option<RemovalGuard>, String> {
     external_removal_guards(root, &[path.to_owned()])
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f54da57fb4d142fd7e1297ecf2fbdfa9c5d2fdda66662fc08f0b2aba04946a46 Bind check_rows and removal_owner to policy adoption, supply the sorted set size to removal_capacity and confirm the live exclusion with confirmed.
 pub fn external_removal_guards(
     root: &Path,
     paths: &[String],
 ) -> Result<Option<RemovalGuard>, String> {
-    for path in paths {
-        crate::relative_path(path)?;
-    }
-    let Some(inventory) = Inventory::adopted(root)? else {
-        return Ok(None);
-    };
-    let paths: Vec<_> = paths
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if paths.is_empty() || paths.len() > inventory.policy.max_related_outputs {
-        return Err("external removal scope is empty or exceeds capacity".into());
-    }
-    let exclusion = inventory.external_removal_gate(&paths)?;
-    inventory.stable(&exclusion)?;
-    Ok(Some(RemovalGuard {
-        inventory,
-        exclusion,
-    }))
+    use manifest::seal_policy::{charge_before, check_rows};
+    let valid = check_rows(paths, (), |(), path| crate::relative_path(path));
+    release::removal_owner(
+        charge_before(valid, || Inventory::adopted(root)),
+        |inventory| {
+            let paths: Vec<_> = paths
+                .iter()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let exclusion = read_access::confirmed(
+                charge_before(
+                    release::removal_capacity(paths.len(), inventory.policy.max_related_outputs),
+                    || inventory.external_removal_gate(&paths),
+                ),
+                |gate| inventory.stable(gate),
+            )?;
+            Ok(RemovalGuard {
+                inventory,
+                exclusion,
+            })
+        },
+    )
 }
