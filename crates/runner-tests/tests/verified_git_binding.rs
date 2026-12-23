@@ -833,6 +833,41 @@ fn a_selected_feature_compares_version_components_numerically() {
     expect_true(!policy::at_least((2, 9, 9), (3, 0, 0)));
 }
 
+// The native CLI cases supply the actual strings. In the proof, a callback
+// requiring false makes any release observation on a skipped row illegal.
+#[cfg(verus_keep_ghost)]
+fn version_observation_follows_syntax_and_exact_selection() {
+    use policy::tool_version::{feature, Version, Rejection};
+    let selected = ["other", "build"];
+    proof {
+        reveal_strlit("other"); reveal_strlit("build"); reveal_strlit("build-all");
+        assert("other"@ != "build-all"@ && "build"@ != "build-all"@);
+        assert(!policy::tool_version::applies_to(selected@,"build-all")) by {
+            assert forall|i:int| 0 <= i < selected.len() implies
+                #[trigger] selected@[i]@ != "build-all"@ by {
+                assert(i == 0 || i == 1);
+            }
+        }
+        assert(policy::tool_version::applies_to(selected@,"build")) by {
+            assert(selected@[1]@ == "build"@);
+        }
+    }
+    let minimum = Some((2u64,10u64,0u64));
+    let unread = || -> (out: Option<Version>) requires false { None };
+    let skipped = feature(minimum,true,&selected,"build-all",unread);
+    assert(skipped is Ok);
+    let syntax = feature(None,false,&selected,"build",unread);
+    assert(syntax == Err::<(),Rejection>(Rejection::Minimum));
+    let duplicate = feature(minimum,false,&selected,"build",unread);
+    assert(duplicate == Err::<(),Rejection>(Rejection::Declaration));
+    let low = feature(minimum,true,&selected,"build",
+        || -> (v: Option<Version>) ensures v == Some((2u64,9u64,99u64)) { Some((2,9,99)) });
+    assert(low == Err::<(),Rejection>(Rejection::Unavailable));
+    let equal = feature(minimum,true,&selected,"build",
+        || -> (v: Option<Version>) ensures v == minimum { minimum });
+    assert(equal is Ok);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn omitted_and_null_versions_are_scoped_only_and_invalid_values_are_rejected() {
     proof { reveal_strlit(""); reveal_strlit("version"); }
