@@ -96,6 +96,37 @@ fn io_record_marks_only_unrecognized_payloads() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn command_validation_checks_late_environment_fields_before_launch() {
+    use chrono_harness::{CommandSpec, validate_command};
+    let mut command = CommandSpec {
+        program: "fixture".into(),
+        args: vec![String::new(), "x=y".into()],
+        env: [("A".into(), "".into()), ("Z".into(), "x=y".into())].into(),
+        timeout_seconds: 1,
+        output_limit_bytes: 1,
+    };
+    validate_command(&command).unwrap();
+    for (key, value) in [("Z", "x\0"), ("Z=", "x"), ("Z\0", "x"), ("", "x")] {
+        let mut invalid = command.clone();
+        invalid.env.insert(key.into(), value.into());
+        assert_eq!(
+            validate_command(&invalid).unwrap_err(),
+            "invalid command/bounds"
+        );
+    }
+    command.args.push("later\0argument".into());
+    assert!(validate_command(&command).is_err());
+    command.args.pop();
+    command.output_limit_bytes = 0;
+    assert!(validate_command(&command).is_err());
+    command.output_limit_bytes = 67_108_864;
+    validate_command(&command).unwrap();
+    command.timeout_seconds = 0;
+    assert!(validate_command(&command).is_err());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn insufficient_rights_capacity_never_calls_the_socket() {
     let result = policy::send_packed(false, || panic!("sent a marker without rights"));
     assert_eq!(
@@ -204,6 +235,83 @@ fn descriptor_errors_skip_later_native_calls() {
 }
 
 verus! {
+
+#[cfg(verus_keep_ghost)]
+fn first_acquisition_is_not_ambient_search() {
+    use policy::launch_policy::*;
+    let no_search = || -> Result<u8,String> requires false, { panic!() };
+    let no_binding = || -> u8 requires false, { panic!() };
+    let ambient = Launch::Inherited.executable(1,false,
+        || -> (r:Result<u8,String>) ensures r == Ok::<u8,String>(5), { Ok(5) },no_binding);
+    let relative = Launch::First.executable(1,false,no_search,no_binding);
+    let first = Launch::First.executable(1,true,no_search,
+        || -> (n:u8) ensures n == 6, { 6 });
+    let excess = Launch::Observed("a").executable(0,false,no_search,no_binding);
+    assert(ambient == Ok::<u8,String>(5) && first == Ok::<u8,String>(6));
+    assert(relative is Err && relative->Err_0@ == "bound executable must be absolute; no ambient PATH resolution"@);
+    assert(excess is Err && excess->Err_0@ == "invalid immutable input transport bound"@);
+    let digest = Launch::Observed("a").digest();
+    let unbound = Launch::First.digest();
+    assert(digest == Some("a") && unbound is None);
+    let unreadable = checked_image(Err(3u8),Some("a"),|| -> u8 requires false, { panic!() });
+    let different = checked_image(Ok("b".to_string()),Some("a"),
+        || -> (e:u8) ensures e == 7, { 7 });
+    assert(unreadable == Err::<String,u8>(3) && different == Err::<String,u8>(7));
+}
+
+#[cfg(verus_keep_ghost)]
+fn missing_receipt_fields_precede_comparison() {
+    use policy::launch_policy::*;
+    let child = receipt_bounds(None,None,None,None);
+    let launcher = receipt_bounds(Some(7),None,None,None);
+    let timeout = receipt_bounds(Some(7),Some(9),None,None);
+    let output = receipt_bounds(Some(7),Some(9),Some(3),None);
+    assert(child == Err::<LaunchBounds,&str>("process receipt missing child identity"));
+    assert(launcher == Err::<LaunchBounds,&str>("process receipt missing launcher identity"));
+    assert(timeout == Err::<LaunchBounds,&str>("process receipt missing timeout bound"));
+    assert(output == Err::<LaunchBounds,&str>("process receipt missing output bound"));
+    let all = receipt_bounds(Some(7),Some(9),Some(3),Some(5));
+    assert(all is Ok && all->Ok_0.child_pid == 7 && all->Ok_0.launcher_pid == 9
+        && all->Ok_0.timeout_seconds == 3 && all->Ok_0.output_limit_bytes == 5);
+}
+
+#[cfg(verus_keep_ghost)]
+fn publication_keeps_the_first_error_and_avoids_duplicate_launch_failures() {
+    use policy::launch_policy::*;
+    let duplicate = launch_failure(true,Err(5u8));
+    let fresh = launch_failure(false,Err(7u8));
+    assert(duplicate is None && fresh == Some(7u8));
+    let attached = publication_cause(Some(3u8),7u8,
+        |p:u8,e:u8| -> (v:(u8,u8)) requires p == 3 && e == 7, ensures v == (p,e), { (p,e) },
+        |_:u8| -> (u8,u8) requires false, { panic!() });
+    let new = publication_cause(None,7u8,
+        |_:u8,_:u8| -> u8 requires false, { panic!() },
+        |e:u8| -> (v:u8) ensures v == e, { e });
+    assert(attached == (3u8,7u8) && new == 7);
+    let absent = descriptor(None::<u8>,|| -> Option<u8> requires false, { panic!() },
+        |_:u8,_:u8| -> u8 requires false, { panic!() });
+    assert(absent is None);
+}
+
+#[cfg(verus_keep_ghost)]
+fn evidence_preserves_first_path_error_and_refuses_unsafe_cleanup() {
+    use policy::launch_policy::*;
+    let paths = evidence_paths(
+        || -> (r:Result<u8,u8>) ensures r == Ok::<u8,u8>(4), { Ok(4) },
+        || -> (r:Result<u8,u8>) ensures r == Err::<u8,u8>(5), { Err(5) },
+        || -> (r:Result<u8,u8>) ensures r == Err::<u8,u8>(6), { Err(6) });
+    assert(paths == Err::<(u8,u8,u8),u8>(5));
+    let native = |n:u8| -> (v:u8) ensures v == n, { n };
+    let refuse = |link:bool| -> (v:u8) ensures v == if link { 2u8 } else { 3u8 },
+        { if link { 2 } else { 3 } };
+    let remove = || -> (r:Result<(),u8>) ensures r == Err::<(),u8>(4), { Err(4) };
+    let link = cleanup_original(Ok((true,true)),native,refuse,remove);
+    let file = cleanup_original(Ok((false,true)),native,refuse,remove);
+    let absent = cleanup_original(Err((true,8u8)),native,refuse,remove);
+    let denied = cleanup_original(Err((false,9u8)),native,refuse,remove);
+    assert(link == Err::<(),u8>(2) && file == Err::<(),u8>(4));
+    assert(absent is Ok && denied == Err::<(),u8>(9));
+}
 
 #[cfg(verus_keep_ghost)]
 fn typed_cause_precedes_join_and_message() {

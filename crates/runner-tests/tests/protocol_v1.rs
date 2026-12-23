@@ -2588,6 +2588,86 @@ fn retained_originals_match_complete_streams_and_launch_identity() {
         launch["child_pid"].as_u64().unwrap().to_string(),
         fs::read_to_string(working.path().join("retained.pid")).unwrap()
     );
+    // Re-read a separate copy. Never damage the retained launch original.
+    let replay = root.path().join("replay.json");
+    let check = |record: &serde_json::Value, receipt: &chrono_harness::ProcessResult| {
+        fs::write(&replay, serde_json::to_vec(record).unwrap()).unwrap();
+        chrono_harness::validate_launch_evidence(&replay, receipt)
+    };
+    check(&launch, &result).unwrap();
+    let mut incomplete = result.clone();
+    incomplete.child_pid = None;
+    incomplete.launcher_pid = None;
+    incomplete.timeout_seconds = None;
+    incomplete.output_limit_bytes = None;
+    assert!(
+        check(&value!({}), &incomplete)
+            .unwrap_err()
+            .starts_with("launch evidence decode:")
+    );
+    for (i, field) in [
+        "child identity",
+        "launcher identity",
+        "timeout bound",
+        "output bound",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            check(&launch, &incomplete).unwrap_err(),
+            format!("process receipt missing {field}")
+        );
+        match i {
+            0 => incomplete.child_pid = result.child_pid,
+            1 => incomplete.launcher_pid = result.launcher_pid,
+            2 => incomplete.timeout_seconds = result.timeout_seconds,
+            _ => incomplete.output_limit_bytes = result.output_limit_bytes,
+        }
+    }
+    let mut wrong = launch.clone();
+    let mut zero = result.clone();
+    zero.child_pid = Some(0);
+    zero.launcher_pid = Some(0);
+    wrong["launcher_pid"] = value!(0);
+    wrong["child_pid"] = value!(0);
+    assert_eq!(
+        check(&wrong, &zero).unwrap_err(),
+        "launch evidence does not match process receipt: launcher_pid,child_pid"
+    );
+    for (field, value) in [
+        ("schema", value!("chrono-process-launch/v1")),
+        ("cwd", value!("different-root")),
+        ("executable", value!("different-tool")),
+        ("sha256", value!("other-executable")),
+        ("environment_digest", value!("other-environment")),
+        ("ownership_fds", value!("different-carrier")),
+        ("stdin_sha256", value!("other-input")),
+        ("timeout_seconds", value!(31)),
+        ("output_limit_bytes", value!(4097)),
+    ] {
+        wrong[field] = value;
+    }
+    wrong["argv"][2] = value!("different-last-argument");
+    assert_eq!(
+        check(&wrong, &result).unwrap_err(),
+        "launch evidence does not match process receipt: schema,launcher_pid,child_pid,argv,cwd,executable,executable_sha256,environment_digest,ownership_fds,stdin_sha256,timeout_seconds,output_limit_bytes"
+    );
+    let mut missing = launch.clone();
+    missing["argv"].as_array_mut().unwrap().pop();
+    assert_eq!(
+        check(&missing, &result).unwrap_err(),
+        "launch evidence does not match process receipt: argv"
+    );
+    let mut extra = launch.clone();
+    extra["ownership_fds"] = value!("");
+    let mut absent = result.clone();
+    absent.ownership_fds = None;
+    assert_eq!(
+        check(&extra, &absent).unwrap_err(),
+        "launch evidence does not match process receipt: ownership_fds"
+    );
+    chrono_harness::validate_launch_evidence(paths.launch, &result).unwrap();
     assert!(
         chrono_harness::run_process_observed_retained(working.path(), &spec, &[], &digest, &paths)
             .is_err()

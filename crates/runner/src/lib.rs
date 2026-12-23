@@ -183,7 +183,10 @@ pub mod wire;
 #[cfg(not(verus_keep_ghost))]
 use crate::process_error::{ErrorRecord, Failure, NativeIoError};
 #[cfg(not(verus_keep_ghost))]
-use crate::verified_limits::process_failures;
+use crate::verified_limits::{
+    launch_policy::{self, Launch, LaunchBounds, LaunchText},
+    process_failures,
+};
 #[cfg(unix)]
 #[cfg(not(verus_keep_ghost))]
 pub use publication::NativeOutput;
@@ -350,12 +353,14 @@ pub(crate) struct ProcessFailure {
 
 #[cfg(not(verus_keep_ghost))]
 impl ProcessFailure {
+    // verus-boundary 10b72df6dd1d0f12fe44e54656dfa8759780afa85a7a922bf1bee825daa63e66 Convert the domain strings for Failure and retain a separate copy of the native caller message.
     fn domain(code: impl Into<String>, message: impl Into<String>) -> Self {
         let message = message.into();
         let error = Failure::new(code, message.clone());
         Self { message, error }
     }
 
+    // verus-boundary 1d2dbdf51298b0d5559fa79e2281b8dc488fee4fc2bc1c112ff2f0ddcae2323c Wrap the same std IO object with its domain code and native message for the process error record.
     fn native(code: impl Into<String>, message: impl Into<String>, source: std::io::Error) -> Self {
         let message = message.into();
         let error = Failure::wrap(code, message.clone(), NativeIoError::new(source));
@@ -365,6 +370,7 @@ impl ProcessFailure {
 
 #[cfg(not(verus_keep_ghost))]
 impl From<String> for ProcessFailure {
+    // verus-boundary 89fae333eb2c85cdef489f1d96635f54b5de68e98d31b72afce9afdc4583c8e9 Implement the std conversion of an owned message into the E_PROCESS record.
     fn from(message: String) -> Self {
         Self::domain("E_PROCESS", message)
     }
@@ -372,12 +378,14 @@ impl From<String> for ProcessFailure {
 
 #[cfg(not(verus_keep_ghost))]
 impl From<&str> for ProcessFailure {
+    // verus-boundary decfd560ec19fb5eef829f88fd92d07069e657a2dc20b1cc491b744e26d6a0ea Forward a borrowed string to the owned ProcessFailure conversion.
     fn from(message: &str) -> Self {
         Self::from(message.to_string())
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl From<std::io::Error> for ProcessFailure {
+    // verus-boundary 9f0014561af3bfb6fdd847e50a27c3b7bccb3887bbde682669470d5eecab1840 Bind std IO ownership errors with their native display and original object.
     fn from(source: std::io::Error) -> Self {
         Self::native("E_PROCESS_OWNERSHIP", source.to_string(), source)
     }
@@ -388,24 +396,28 @@ impl From<std::io::Error> for ProcessFailure {
 pub(crate) struct SharedProcessFailure(pub(crate) Arc<ProcessFailure>);
 #[cfg(not(verus_keep_ghost))]
 impl std::fmt::Display for SharedProcessFailure {
+    // verus-boundary 6bbd277188f030d7e5763be9280c946f7afbc0c75426fe276ebd1fb50b4a5c0f Delegate formatting to the shared process error.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl std::error::Error for SharedProcessFailure {
+    // verus-boundary 5c38d38e616e6298a9fa1ab65204de5c0be2e44d23bd907a890167dbcc4d5de9 Expose the Arc target as the next native Error source.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(self.0.as_ref())
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl crate::process_error::RecordedError for SharedProcessFailure {
+    // verus-boundary 7fad083e20629ab2cfb0025d9d28a72b81bfcdab493a51de9316be65deb0adff Project the error node through the failure held by the shared native reference.
     fn error_node(&self) -> crate::process_error::ErrorNode {
         self.0.error.record().error
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl ProcessFailure {
+    // verus-boundary b55485c06d81aa49335df712db5d39d90168a070224661445bb01411f1347b1d Move the existing Arc into the ownership error while preserving the original message and source.
     fn shared(source: Arc<Self>) -> Self {
         Self {
             message: source.message.clone(),
@@ -420,18 +432,21 @@ impl ProcessFailure {
 
 #[cfg(not(verus_keep_ghost))]
 impl std::fmt::Display for ProcessFailure {
+    // verus-boundary 21e7a06b2315a3aeeaffebd2f5d8779a88a0da867072c599e87c52921be9ca88 Write the native message to the supplied formatter.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl std::error::Error for ProcessFailure {
+    // verus-boundary 7f0f7095b46f52d29f02879b1a22d0ac76daf501417124f3f61bf557be34dad9 Borrow the retained Failure as a dynamic Error without replacing its source.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.error)
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl crate::process_error::RecordedError for ProcessFailure {
+    // verus-boundary 3efb8d6c481aac4fd696026bd9e6cef46460e8d00c50221c85f8edc15f3aeaa1 Borrow the process failure and return its serialized error node.
     fn error_node(&self) -> crate::process_error::ErrorNode {
         self.error.record().error
     }
@@ -762,14 +777,15 @@ fn scoped_config(value: Value) -> Result<CheckConfig, String> {
     Ok(c)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 54e65418cb14c7f168920ec50e8a34293f59fb3b5e6823707b296fa6e2eae792 Pass the actual argv, environment map and execution limits to command_valid and render the public error.
 pub fn validate_command(s: &CommandSpec) -> Result<(), String> {
-    if !verified_limits::command_arguments(s.program.as_bytes(), &s.args)
-        || s.env.iter().any(|(k, v)| {
-            !verified_limits::valid_field(k.as_bytes(), true)
-                || !verified_limits::valid_field(v.as_bytes(), false)
-        })
-        || !verified_limits::valid_execution_bounds(s.timeout_seconds, s.output_limit_bytes)
-    {
+    if !launch_policy::command_valid(
+        s.program.as_bytes(),
+        &s.args,
+        &s.env,
+        s.timeout_seconds,
+        s.output_limit_bytes,
+    ) {
         return Err("invalid command/bounds".into());
     }
     Ok(())
@@ -827,33 +843,31 @@ pub fn resolve_program(
     Err(format!("executable not found: {program}"))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f9703a3ef1b0710c391618032d24864380f08ebe7013d5b7e1a484e5b8afd239 Supply the inherited launch and declared timeout to the process engine and project the completed result.
 pub fn run_process(root: &Path, s: &CommandSpec, input: &[u8]) -> Result<ProcessResult, String> {
-    finish_process(
-        run_process_inner(
-            root,
-            s,
-            input,
-            Launch::Inherited,
-            Duration::from_secs(s.timeout_seconds),
-            None,
-        )
-        .map_err(|failure| failure.message)?,
-    )
+    finish_process(finish_detailed(run_process_inner(
+        root,
+        s,
+        input,
+        Launch::Inherited,
+        Duration::from_secs(s.timeout_seconds),
+        None,
+    ))?)
 }
 #[cfg(not(verus_keep_ghost))]
-fn finish_process(p: ProcessResult) -> Result<ProcessResult, String> {
-    if let Some(error) = &p.failure {
-        return Err(error.clone());
-    }
-    Ok(p)
+// verus-boundary eaa4ca59a75680c017fd8d840688de28b8fd2ab9a226196fac920f90777394bd Move the recorded failure into completed_value alongside the actual ProcessResult.
+fn finish_process(mut p: ProcessResult) -> Result<ProcessResult, String> {
+    command_stream::completed_value(p.failure.take(), p)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary baf30e11574f14c37e84586e724feab33e3aab65185ea9f543f2ed07e519890a Project the native prelaunch message without discarding a returned ProcessResult.
 fn finish_detailed(p: Result<ProcessResult, ProcessFailure>) -> Result<ProcessResult, String> {
     p.map_err(|failure| failure.message)
 }
 /// Same engine, retaining partial output and true exit even when a process bound fires.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9cffe569021ccd33ee0d210d4c4abe779cdebc48e84b957c6eb2b005c1d197fa Bind Launch::Observed and the command timeout to the process engine without an evidence directory.
 pub fn run_process_observed(
     root: &Path,
     s: &CommandSpec,
@@ -871,6 +885,7 @@ pub fn run_process_observed(
 }
 /// Preserve a caller's finer acquisition deadline through the same engine.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8ae48e7937c3dcf572b70efdeef3d04e00462f5be970e5e733ad540c1d1c5801 Forward the observed digest and exact caller deadline to the process engine.
 pub fn run_process_observed_for(
     root: &Path,
     s: &CommandSpec,
@@ -899,6 +914,7 @@ pub struct ProcessForward<'a> {
 /// Same owned process engine and acquisition deadline, with live output forwarding.
 /// A forwarding failure is retained alongside the actual child status.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 154a3820c7c56aaba5e9cb44cab5c4c04997b7c1d609a08397f48f6d1c3f10b8 Pass both borrowed stream writers, deadline and observed image to the native process engine.
 pub fn run_process_observed_forwarded_for(
     root: &Path,
     s: &CommandSpec,
@@ -921,6 +937,7 @@ pub fn run_process_observed_forwarded_for(
 
 /// Runner-owned wire callers use this variant to retain prelaunch causes.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8a9ecf1796dc7770e1997388c9c60ac8dce5e905fac0a634404752944b9f188f Bind the optional native digest through launch to the first or observed mode and retain structured errors.
 pub(crate) fn run_process_observed_detailed(
     root: &Path,
     s: &CommandSpec,
@@ -931,7 +948,7 @@ pub(crate) fn run_process_observed_detailed(
         root,
         s,
         input,
-        digest.map_or(Launch::First, Launch::Observed),
+        verified_limits::launch(digest, Launch::Observed, || Launch::First),
         Duration::from_secs(s.timeout_seconds),
         None,
     )
@@ -969,10 +986,12 @@ struct LaunchEvidence {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ed04a0d96b9f2544ca4fe91abede974fc93ae56e741391d029ed9d20dec48349 Project the detailed launch evidence error into the public message.
 pub fn validate_launch_evidence(path: &Path, process: &ProcessResult) -> Result<(), String> {
     validate_launch_evidence_detailed(path, process).map_err(|failure| failure.message)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5b42ffeb4463d762e3d6f6abf74041c9ec1f3068f0df380b928a011c13ce173a Read the native launch file, wrap IO errors with their source and pass the bytes to receipt validation.
 fn validate_launch_evidence_detailed(
     path: &Path,
     process: &ProcessResult,
@@ -988,84 +1007,54 @@ fn validate_launch_evidence_detailed(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 52fccefcf760c98934a6750a14f8a59a551a59c8ad6142f6d2a0df0bd5dc82f4 Decode the wire record and pass borrowed fields, native Path comparisons and receipt_bounds to check_launch. Format the ordered field list.
 pub(crate) fn validate_launch_evidence_bytes(
     bytes: &[u8],
     process: &ProcessResult,
 ) -> Result<(), String> {
     let record: LaunchEvidence =
         decode(&bytes).map_err(|e| format!("launch evidence decode: {e}"))?;
-    let child_pid = process
-        .child_pid
-        .ok_or("process receipt missing child identity")?;
-    let launcher_pid = process
-        .launcher_pid
-        .ok_or("process receipt missing launcher identity")?;
-    let timeout_seconds = process
-        .timeout_seconds
-        .ok_or("process receipt missing timeout bound")?;
-    let output_limit_bytes = process
-        .output_limit_bytes
-        .ok_or("process receipt missing output bound")?;
-    let expected = LaunchEvidence {
-        schema: "chrono-process-launch/v2".into(),
-        launcher_pid,
-        child_pid,
-        argv: process.argv.clone(),
-        cwd: process.cwd.clone(),
-        executable: process.executable.clone(),
-        sha256: process.sha256.clone(),
-        environment_digest: process.environment_digest.clone(),
-        ownership_fds: process.ownership_fds.clone(),
-        stdin_sha256: process.stdin_sha256.clone(),
-        timeout_seconds,
-        output_limit_bytes,
-    };
-    let mut mismatches = Vec::new();
-    if record.schema != expected.schema {
-        mismatches.push("schema");
-    }
-    if record.launcher_pid != expected.launcher_pid || launcher_pid == 0 {
-        mismatches.push("launcher_pid");
-    }
-    if record.child_pid != child_pid || child_pid == 0 {
-        mismatches.push("child_pid");
-    }
-    if record.argv != expected.argv {
-        mismatches.push("argv");
-    }
-    if record.cwd != expected.cwd {
-        mismatches.push("cwd");
-    }
-    if record.executable != expected.executable {
-        mismatches.push("executable");
-    }
-    if record.sha256 != expected.sha256 {
-        mismatches.push("executable_sha256");
-    }
-    if record.environment_digest != expected.environment_digest {
-        mismatches.push("environment_digest");
-    }
-    if record.ownership_fds != expected.ownership_fds {
-        mismatches.push("ownership_fds");
-    }
-    if record.stdin_sha256 != expected.stdin_sha256 {
-        mismatches.push("stdin_sha256");
-    }
-    if record.timeout_seconds != timeout_seconds {
-        mismatches.push("timeout_seconds");
-    }
-    if record.output_limit_bytes != output_limit_bytes {
-        mismatches.push("output_limit_bytes");
-    }
-    if !mismatches.is_empty() {
-        return Err(format!(
+    let expected = launch_policy::receipt_bounds(
+        process.child_pid,
+        process.launcher_pid,
+        process.timeout_seconds,
+        process.output_limit_bytes,
+    )?;
+    launch_policy::check_launch(
+        &record.schema,
+        LaunchBounds {
+            child_pid: record.child_pid,
+            launcher_pid: record.launcher_pid,
+            timeout_seconds: record.timeout_seconds,
+            output_limit_bytes: record.output_limit_bytes,
+        },
+        expected,
+        LaunchText {
+            argv: &record.argv,
+            digest: &record.sha256,
+            environment: &record.environment_digest,
+            ownership: record.ownership_fds.as_deref(),
+            stdin: &record.stdin_sha256,
+        },
+        LaunchText {
+            argv: &process.argv,
+            digest: &process.sha256,
+            environment: &process.environment_digest,
+            ownership: process.ownership_fds.as_deref(),
+            stdin: &process.stdin_sha256,
+        },
+        record.cwd == process.cwd,
+        record.executable == process.executable,
+    )
+    .map_err(|fields| {
+        format!(
             "launch evidence does not match process receipt: {}",
-            mismatches.join(",")
-        ));
-    }
-    Ok(())
+            fields.join(",")
+        )
+    })
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ac94a95b87c97b7598f216d1319daed74dea62eaf62d2fd77d3570d5a032a7f6 Bind the command timeout to the retained process entry.
 pub fn run_process_observed_retained(
     root: &Path,
     s: &CommandSpec,
@@ -1085,6 +1074,7 @@ pub fn run_process_observed_retained(
 
 /// Retain live originals with the caller's exact acquisition deadline, using the same engine.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4527d859d8efd8aa86cae28607f4811eb3a2f30af9498db8796b8448c144207f Supply the evidence directory, digest and caller deadline to the native process engine.
 pub fn run_process_observed_retained_for(
     root: &Path,
     s: &CommandSpec,
@@ -1173,45 +1163,49 @@ fn evidence_path(root: &Path, path: &Path, label: &str) -> Result<PathBuf, Proce
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 385cf8747e6274fe03dc1e3ea89433ff81b56ba9861cff62dfd4596b60050557 Map the three labeled native path lookups to the ordered evidence_paths checks.
 fn validate_process_evidence_paths(
     root: &Path,
     evidence: &ProcessEvidence<'_>,
 ) -> Result<(PathBuf, PathBuf, PathBuf), ProcessFailure> {
-    Ok((
-        evidence_path(root, evidence.stdout, "stdout")?,
-        evidence_path(root, evidence.stderr, "stderr")?,
-        evidence_path(root, evidence.launch, "launch")?,
-    ))
+    launch_policy::evidence_paths(
+        || evidence_path(root, evidence.stdout, "stdout"),
+        || evidence_path(root, evidence.stderr, "stderr"),
+        || evidence_path(root, evidence.launch, "launch"),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8938d70f5c8d41481ece87a34a4a24fbf1a3d675f99227f91bf3c51c185dc8ad Bind Path stripping, file_identity and JSON encoding to descriptor.
 fn launch_descriptor(root: &Path, path: &Path) -> Option<Value> {
-    let relative = path.strip_prefix(root).ok()?.to_str()?.to_owned();
-    let digest = file_identity(path).ok()?.0;
-    Some(serde_json::json!({"path": relative, "sha256": digest}))
+    launch_policy::descriptor(
+        path.strip_prefix(root).ok().and_then(Path::to_str),
+        || file_identity(path).ok().map(|(digest, _)| digest),
+        |relative, digest| serde_json::json!({"path": relative, "sha256": digest}),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 376e64e7d543d598b865df5cf20bb26d1d0952eaa27b959f9bb985b56ad0fb1b Supply symlink_metadata, NotFound, native errors and unlink to cleanup_original.
 fn cleanup_evidence_path(path: &Path) -> Result<(), ProcessFailure> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            Err(format!("evidence cleanup refused symlink {}", path.display()).into())
-        }
-        Ok(metadata) if metadata.is_file() => fs::remove_file(path).map_err(|error| {
-            ProcessFailure::native(
-                "E_PROCESS_EVIDENCE_CLEANUP",
-                format!("{}: {error}", path.display()),
-                error,
-            )
-        }),
-        Ok(_) => Err(format!("evidence cleanup refused non-file {}", path.display()).into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(ProcessFailure::native(
+    let native = |error| {
+        ProcessFailure::native(
             "E_PROCESS_EVIDENCE_CLEANUP",
             format!("{}: {error}", path.display()),
             error,
-        )),
-    }
+        )
+    };
+    launch_policy::cleanup_original(
+        fs::symlink_metadata(path)
+            .map(|m| (m.file_type().is_symlink(), m.is_file()))
+            .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e)),
+        native,
+        |link| {
+            let kind = if link { "symlink" } else { "non-file" };
+            format!("evidence cleanup refused {kind} {}", path.display()).into()
+        },
+        || fs::remove_file(path).map_err(native),
+    )
 }
 // The existing process engine owns termination on errors and unwinding too.
 #[cfg(not(verus_keep_ghost))]
@@ -1255,6 +1249,7 @@ impl Drop for OwnedProcess {
 /// diagnostic bound. The caller owns input eligibility, size and identity checks.
 /// Original process bytes, hashes, exit status and failures use the same engine.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e6f32c841aeabd90d4fcfe68e5ccdbb178373cbaeec676982cd37a23d1fa8836 Supply the distinct stdout acquisition bound and declared deadline to the observed engine.
 pub fn run_process_observed_data(
     root: &Path,
     s: &CommandSpec,
@@ -1273,25 +1268,9 @@ pub fn run_process_observed_data(
         None,
     ))
 }
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Copy)]
-enum Launch<'a> {
-    Inherited,
-    First,
-    Observed(&'a str),
-}
 
 #[cfg(not(verus_keep_ghost))]
-impl<'a> Launch<'a> {
-    fn digest(self) -> Option<&'a str> {
-        match self {
-            Self::Observed(value) => Some(value),
-            _ => None,
-        }
-    }
-}
-
-#[cfg(not(verus_keep_ghost))]
+// verus-boundary 209ec7662a7063f1ce2ff27c1eb4489443e80df8ee4cff2365daed72dea5e461 Forward the declared stdout limit and serialize argv, cwd, stdin and expected digest on prelaunch failure.
 fn run_process_inner(
     root: &Path,
     s: &CommandSpec,
@@ -1332,18 +1311,20 @@ fn run_process_inner(
     })
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b8fd95da9d61b481a92f5fb0ef3c22c687144ab9c9a97ea0c5c9953c5876ef2e Read and hash the executable bytes, preserving the IO cause and supplying the digest mismatch error to checked_image.
 fn executable_digest(executable: &Path, expected: Option<&str>) -> Result<String, ProcessFailure> {
-    let hash = sha256(
-        &fs::read(executable)
-            .map_err(|e| ProcessFailure::native("E_PROCESS_EXECUTABLE_READ", e.to_string(), e))?,
-    );
-    if expected.is_some_and(|v| v != hash) {
-        return Err(ProcessFailure::domain(
-            "E_PROCESS_EXECUTABLE_DIGEST",
-            "prelaunch executable digest mismatch",
-        ));
-    }
-    Ok(hash)
+    launch_policy::checked_image(
+        fs::read(executable)
+            .map(|bytes| sha256(&bytes))
+            .map_err(|e| ProcessFailure::native("E_PROCESS_EXECUTABLE_READ", e.to_string(), e)),
+        expected,
+        || {
+            ProcessFailure::domain(
+                "E_PROCESS_EXECUTABLE_DIGEST",
+                "prelaunch executable digest mismatch",
+            )
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1369,17 +1350,12 @@ fn run_process_inner_with_stdout(
         "preparing bounded process invocation"
     );
     validate_command(s)?;
-    if !verified_limits::valid_output_limit(stdout_limit) {
-        return Err("invalid immutable input transport bound".into());
-    }
-    if !matches!(launch, Launch::Inherited) && !Path::new(&s.program).is_absolute() {
-        return Err("bound executable must be absolute; no ambient PATH resolution".into());
-    }
-    let executable = if !matches!(launch, Launch::Inherited) {
-        PathBuf::from(&s.program)
-    } else {
-        resolve_program(root, &s.program, s.env.get("PATH").map(String::as_str))?
-    };
+    let executable = launch.executable(
+        stdout_limit,
+        Path::new(&s.program).is_absolute(),
+        || resolve_program(root, &s.program, s.env.get("PATH").map(String::as_str)),
+        || PathBuf::from(&s.program),
+    )?;
     let root = fs::canonicalize(root)
         .map_err(|e| ProcessFailure::native("E_PROCESS_CWD", format!("process cwd: {e}"), e))?;
     let publication = evidence.and_then(|paths| paths.publication);
@@ -1408,7 +1384,7 @@ fn run_process_inner_with_stdout(
             publication,
         });
     let launcher_pid = std::process::id();
-    let mut environment = if !matches!(launch, Launch::Inherited) {
+    let mut environment = if !launch.inherits() {
         s.env.clone()
     } else {
         let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
@@ -1418,7 +1394,7 @@ fn run_process_inner_with_stdout(
     let stdin_sha256 = sha256(input);
     let hash = executable_digest(&executable, launch.digest())?;
     let mut command = Command::new(&executable);
-    if !matches!(launch, Launch::Inherited) {
+    if !launch.inherits() {
         command.env_clear();
     }
     command
@@ -2121,30 +2097,34 @@ fn run_process_inner_with_stdout(
             launch_original: None,
         };
         if let Some(paths) = evidence.as_ref() {
-            let validate_launch = !launch_publication_failed;
-            if let Err(error) = validate_launch_evidence_detailed(paths.launch, &process) {
-                if validate_launch {
-                    process.failure = Some(match process.failure.take() {
-                        Some(original) => format!("{original}; {error}"),
-                        None => error.to_string(),
-                    });
-                    let detail = match process.failure_cause.take() {
-                        Some(original) => Failure::wrap(
+            if let Some(error) = launch_policy::launch_failure(
+                launch_publication_failed,
+                validate_launch_evidence_detailed(paths.launch, &process),
+            ) {
+                process.failure = Some(match process.failure.take() {
+                    Some(original) => format!("{original}; {error}"),
+                    None => error.to_string(),
+                });
+                let detail = launch_policy::publication_cause(
+                    process.failure_cause.take(),
+                    error,
+                    |original, error| {
+                        Failure::wrap(
                             "E_PROCESS",
                             original.message.clone(),
                             SharedProcessFailure(original),
                         )
-                        .with_related("launch_evidence", error),
-                        None => {
-                            Failure::wrap("E_PROCESS_LAUNCH_EVIDENCE", error.message.clone(), error)
-                        }
-                    };
-                    process.failure_record = Some(detail.record());
-                    process.failure_cause = Some(Arc::new(ProcessFailure {
-                        message: detail.to_string(),
-                        error: detail,
-                    }));
-                }
+                        .with_related("launch_evidence", error)
+                    },
+                    |error| {
+                        Failure::wrap("E_PROCESS_LAUNCH_EVIDENCE", error.message.clone(), error)
+                    },
+                );
+                process.failure_record = Some(detail.record());
+                process.failure_cause = Some(Arc::new(ProcessFailure {
+                    message: detail.to_string(),
+                    error: detail,
+                }));
             }
             process.launch_original = launch_descriptor(paths.root, paths.launch);
         }
@@ -2162,12 +2142,14 @@ fn run_process_inner_with_stdout(
                     None => format!("stream retention publication: {error}"),
                 });
                 let retention_error = Failure::new("E_PROCESS_STREAM_RETENTION", error);
-                let detail = match process.failure_cause.take() {
-                    Some(original) => Failure::wrap(
+                let detail = launch_policy::publication_cause(
+                    process.failure_cause.take(),
+                    retention_error,
+                    |original, error| Failure::wrap(
                         "E_PROCESS", original.message.clone(), SharedProcessFailure(original),
-                    ).with_related("stream_retention", retention_error),
-                    None => retention_error,
-                };
+                    ).with_related("stream_retention", error),
+                    |error| error,
+                );
                 process.failure_record = Some(detail.record());
                 process.failure_cause = Some(Arc::new(ProcessFailure {
                     message: process.failure.as_ref().unwrap().clone(), error: detail,
