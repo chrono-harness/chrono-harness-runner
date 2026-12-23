@@ -48,8 +48,8 @@ pub fn packs_original_compiler_stream_after_all_roots_pass() {
     assert_eq!(
         archive["cargo_stdout_zlib_hex"],
         json!({
-            "hex":"789c4bcecf2dc8cc492d52c82fca4ccfcc4bcce10200446d06db",
-            "length":26,"sha256":"bcd5fdfbcb6549362a37b5bb9fad75eeaee88688d5a75463a88ed87deedfc146"
+            "hex":"78da4bcecf2dc8cc492d52c82fca4ccfcc4bcce10200446d06db",
+            "length":26,"sha256":"43df840943555d65778b9672d3319323e06c6747af0036ba6ac0291203c6e681"
         })
     );
     // The stream itself is addressed by bytes. Preserve collector field order
@@ -90,6 +90,15 @@ pub fn packs_original_compiler_stream_after_all_roots_pass() {
         "Cargo proof roots were collected from different builds"
     );
     write_rows(&[("main.rs", &reference)]);
+    // Even with a valid digest in the surviving metadata, neither missing
+    // original can be replaced by an empty stream or a partial archive.
+    for path in [cwd.join("stdout"), receipt.clone()] {
+        let absent = cwd.join("withheld");
+        fs::rename(&path, &absent).unwrap();
+        let error = invoke(&["main.rs"]).unwrap_err();
+        assert!(error.starts_with(&format!("{}: ", path.display())));
+        fs::rename(absent, &path).unwrap();
+    }
     fs::write(cwd.join("stdout"), b"Compiler original\n").unwrap();
     assert_eq!(
         invoke(&["main.rs"]).unwrap_err(),
