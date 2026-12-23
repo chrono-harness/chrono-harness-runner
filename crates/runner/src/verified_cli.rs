@@ -21,7 +21,7 @@ pub use trace_source::publish_new_callsite;
 
 #[cfg(verus_keep_ghost)]
 #[path = "diagnostic_session.rs"]
-mod diagnostic_session;
+pub(crate) mod diagnostic_session;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::diagnostic_session::{take_matching_front, writer_record_matches};
 #[cfg(verus_keep_ghost)]
@@ -37,7 +37,7 @@ pub use process_error::received_source;
 
 #[cfg(verus_keep_ghost)]
 #[path = "publication.rs"]
-mod publication;
+pub(crate) mod publication;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::publication::{channel_failures, needs_separator};
 #[cfg(verus_keep_ghost)]

@@ -22,6 +22,8 @@ fn recorded_failure_retains_original_io_and_ordered_secondary_errors() {
         "primary",
         NativeIoError::new(io::Error::from_raw_os_error(5)),
     )
+    .at("path", "first")
+    .at("path", "actual")
     .with_related("cleanup", Failure::new("E_FIRST", "first"))
     .with_related("cleanup", Failure::new("E_SECOND", "second"));
     let raw = failure
@@ -33,6 +35,20 @@ fn recorded_failure_retains_original_io_and_ordered_secondary_errors() {
         .unwrap();
     assert_eq!(raw.raw_os_error(), Some(5));
     let record = failure.record();
+    assert_eq!(failure.to_string(), "primary");
+    assert_eq!(record.error.to_string(), failure.to_string());
+    assert_eq!(record.error.context["path"], "actual");
+    assert_eq!(record.error.context.len(), 1);
+    assert_eq!(
+        failure
+            .related()
+            .map(|(role, error)| (role, error.to_string()))
+            .collect::<Vec<_>>(),
+        [
+            ("cleanup", "first".to_owned()),
+            ("cleanup", "second".to_owned())
+        ]
+    );
     let cause = record.error.source.as_ref().unwrap();
     assert_eq!(cause.code, "E_NATIVE_IO");
     assert_eq!(cause.native_code, Some(5));
@@ -48,7 +64,11 @@ fn recorded_failure_retains_original_io_and_ordered_secondary_errors() {
     let received = ReceivedError::from(
         serde_json::from_slice::<chrono_harness::process_error::ErrorRecord>(&wire).unwrap(),
     );
+    assert_eq!(received.to_string(), "primary");
     assert_eq!(received.error_node(), record.error);
+    let node_only = ReceivedError::from(record.error.clone());
+    assert_eq!(node_only.error_node(), received.error_node());
+    assert_eq!(node_only.source().unwrap().to_string(), cause.message);
     assert_eq!(received.source().unwrap().to_string(), cause.message);
 }
 

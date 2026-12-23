@@ -51,6 +51,96 @@ pub fn take_matching_front<T, F>(writers: &mut VecDeque<T>, matches: F) -> (orig
 {
     if writers.len() != 0 && matches(&writers[0]) { writers.pop_front() } else { None }
 }
+
+/// EOF is not a JSON parse error. A transport error wins over both.
+pub(crate) fn reply_line<T,E,F,D>(read: Result<usize,E>, eof: F, decode: D)
+    -> (out: Result<T,E>)
+    where F: FnOnce() -> E, D: FnOnce() -> Result<T,E>,
+    requires read == Ok::<usize,E>(0) ==> eof.requires(()),
+        read is Ok && read->Ok_0 > 0 ==> decode.requires(()),
+    ensures match read {
+        Err(e) => out == Err::<T,E>(e),
+        Ok(n) => if n == 0 { out is Err && eof.ensures((),out->Err_0) }
+            else { decode.ensures((),out) },
+    },
+{
+    if read? == 0 { return Err(eof()); }
+    decode()
+}
+
+/// Do not attempt framing or flushing after serialization has failed.
+pub(crate) fn finish_line<E,F>(encoded: Result<(),E>, complete: F) -> (out: Result<(),E>)
+    where F: FnOnce() -> Result<(),(E,&'static str)>,
+    requires encoded is Ok ==> complete.requires(()),
+    ensures match encoded {
+        Err(e) => out == Err::<(),E>(e),
+        Ok(()) => exists|r:Result<(),(E,&'static str)>| #[trigger] complete.ensures((),r)
+            && match r { Ok(()) => out is Ok, Err((error,_)) => out == Err::<(),E>(error) },
+    },
+{
+    encoded?;
+    let result = complete();
+    assert(complete.ensures((),result));
+    match result {
+        Ok(()) => Ok(()),
+        Err((error,_)) => Err(error),
+    }
+}
+
+/// A response may refer to a different writer. Preserve both the record
+/// and every unmatched native error for the next comparison.
+pub(crate) fn receive_record<R,W,T,M,N,F>(record:R, writers:&mut VecDeque<W>,
+    matches:M, native:N, wire:F) -> (out:T)
+    where M:FnOnce(&R,&W) -> bool, N:FnOnce(R,W) -> T, F:FnOnce(R) -> T,
+    requires forall|r:&R,w:&W| matches.requires((r,w)),
+        forall|w:W| native.requires((record,w)), wire.requires((record,)),
+    ensures if old(writers)@.len() == 0 {
+        final(writers)@ == old(writers)@ && wire.ensures((record,),out)
+    } else {
+        let first = old(writers)@[0];
+        (matches.ensures((&record,&first),false)
+            && final(writers)@ == old(writers)@ && wire.ensures((record,),out))
+        || (matches.ensures((&record,&first),true)
+            && final(writers)@ == old(writers)@.skip(1)
+            && native.ensures((record,first),out))
+    },
+{
+    let paired = take_matching_front(writers, |w:&W| -> (ok:bool)
+        ensures matches.ensures((&record,w),ok),
+        { matches(&record,w) });
+    match paired {
+        Some(writer) => native(record,writer),
+        None => wire(record),
+    }
+}
+
+pub(crate) fn diagnostic_exit<E,F>(result: Result<u8,E>, emit: F) -> (code: u8)
+    where F: FnOnce(E),
+    requires result is Err ==> emit.requires((result->Err_0,)),
+    ensures match result {
+        Ok(n) => code == n,
+        Err(e) => code == 2 && emit.ensures((e,),()),
+    },
+{
+    match result {
+        Ok(n) => n,
+        Err(e) => { emit(e); 2 }
+    }
+}
+
+/// Only an absent policy skips the diagnostics owner. Other lookup errors
+/// still go through that owner.
+pub(crate) fn logged_exit<W,L>(policy:Result<(),bool>, work:W, logged:L) -> (code:u8)
+    where W:FnOnce() -> u8, L:FnOnce(W) -> u8,
+    requires work.requires(()), logged.requires((work,)),
+    ensures if policy == Err::<(),bool>(true) { work.ensures((),code) }
+        else { logged.ensures((work,),code) },
+{
+    match policy {
+        Err(true) => work(),
+        _ => logged(work),
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -82,21 +172,25 @@ struct TraceMessage {
     event: tracing_tunnel::TracingEvent,
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f7f83c868db01f3bae54baee217db6831c72e6d556f88905b82f1da03390d7dd Bind serde_json serialization and write_output on the newline to finish_line.
 fn line(writer: &mut impl Write, data: impl Serialize) -> io::Result<()> {
-    serde_json::to_writer(&mut *writer, &data)?;
-    writer.write_all(b"\n")?;
-    writer.flush()
+    let encoded = serde_json::to_writer(&mut *writer, &data).map_err(io::Error::from);
+    finish_line(encoded, || crate::publication::write_output(writer, b"\n"))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8c0c4a7ae32c99fcde2fc99e6aa11c6a24b89dfc1d69a56283d8b6aa48ba5d5e Bind BufRead, UnexpectedEof and serde_json decoding to reply_line.
 fn read<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> io::Result<T> {
     let mut data = String::new();
-    if reader.read_line(&mut data)? == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "diagnostics session ended before its reply",
-        ));
-    }
-    serde_json::from_str(&data).map_err(io::Error::other)
+    reply_line(
+        reader.read_line(&mut data),
+        || {
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "diagnostics session ended before its reply",
+            )
+        },
+        || serde_json::from_str(&data).map_err(io::Error::other),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -119,27 +213,28 @@ fn context() -> io::Result<(PathBuf, String)> {
     ))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7ff2d3e40f77e8233575d22a91b3920c44810d7484196234588dee729f380421 Render diagnostic_exit errors on the CLI stderr handle.
 fn report(result: io::Result<u8>) -> u8 {
-    result.unwrap_or_else(|e| {
-        eprintln!("chrono-diagnostics: {e}");
-        2
-    })
+    diagnostic_exit(result, |e| eprintln!("chrono-diagnostics: {e}"))
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn logged_main(producer: &str, work: impl FnOnce() -> u8) -> u8 {
     report(context().map(|(root, operation)| logged_main_at(&root, producer, &operation, work)))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5a167993ca1963bf3ebd20bf47d4ecfeb684ffee1e168351e1208864ee295761 Pass the host policy metadata result and Diagnostics session to logged_exit.
 pub fn logged_main_at(
     root: &Path,
     producer: &str,
     operation: &str,
     work: impl FnOnce() -> u8,
 ) -> u8 {
-    match std::fs::symlink_metadata(root.join(".chrono-harness/logging.json")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => work(),
-        _ => report(cli(root, producer, operation, None, work)),
-    }
+    let policy = std::fs::symlink_metadata(root.join(".chrono-harness/logging.json"))
+        .map(|_| ())
+        .map_err(|e| e.kind() == io::ErrorKind::NotFound);
+    logged_exit(policy, work, |work| {
+        report(cli(root, producer, operation, None, work))
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -246,33 +341,37 @@ impl<I: Write, O: BufRead, W: Write> Trace<I, O, W> {
             }
         }
     }
+    // verus-boundary 662fe348ca18db0aa26a5f24249ed6be2efe04b968c8062836cab2f05d27ebb5 Borrow the native queue under its mutex and bind each deserialized reply to receive_record and writer_record_matches in wire order.
     fn finish_errors(&mut self, records: Vec<ErrorRecord>) -> Vec<ReceivedError> {
         let mut originals = self.originals.lock().unwrap();
         records
             .into_iter()
             .map(|record| {
-                let original = take_matching_front(&mut originals, |error| {
-                    let source = record
-                        .error
-                        .source
-                        .as_deref()
-                        .map(|source| (source.native_code, source.message.as_str()));
-                    writer_record_matches(
-                        &record.error.code,
-                        source,
-                        error.raw_os_error().map(i64::from),
-                        || error.to_string(),
-                    )
-                });
-                match original {
-                    Some(error) => ReceivedError::with_native(record, error),
-                    None => ReceivedError::from(record),
-                }
+                receive_record(
+                    record,
+                    &mut originals,
+                    |record, error| {
+                        let source = record
+                            .error
+                            .source
+                            .as_deref()
+                            .map(|source| (source.native_code, source.message.as_str()));
+                        writer_record_matches(
+                            &record.error.code,
+                            source,
+                            error.raw_os_error().map(i64::from),
+                            || error.to_string(),
+                        )
+                    },
+                    ReceivedError::with_native,
+                    ReceivedError::from,
+                )
             })
             .collect()
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a3319b9f57c85f61e5e819c2199ed5aac05f0315f6631fd8de889d159383828d Box the serialized IO cause and return the original native object through the diagnostic protocol adapter.
 fn protocol(error: io::Error) -> ReceivedError {
     let native = NativeIoError::new(error);
     let mut record = Failure::new("E_LOG_PROTOCOL", "diagnostic publication failed").record();

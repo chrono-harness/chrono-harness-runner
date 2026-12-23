@@ -485,6 +485,75 @@ fn errors_expose_the_observed_writer_then_the_recorded_source() {
     expect_true(policy::received_source(None, empty).is_none());
 }
 
+#[cfg(verus_keep_ghost)]
+fn short_writes_preserve_the_last_accepted_byte() {
+    use policy::publication::*;
+    let mut n:usize = 0;
+    let mut last = None;
+    let bytes = [97u8,10,98];
+    let first = written_prefix(&mut n,&mut last,&bytes,Ok::<usize,u8>(2));
+    assert(first is Ok && n == 2 && last == Some(10u8));
+    let zero = written_prefix(&mut n,&mut last,&bytes,Ok::<usize,u8>(0));
+    let bad = written_prefix(&mut n,&mut last,&bytes,Err::<usize,u8>(8));
+    assert(zero is Ok && bad == Err::<usize,u8>(8) && n == 2 && last == Some(10u8));
+    let errno = || -> (e:u8) ensures e == 9 { 9 };
+    let failed = native_result(-1,errno);
+    let empty = native_result(0,errno);
+    assert(failed == Err::<usize,u8>(9) && empty == Ok::<usize,u8>(0));
+    let limit = native_count(usize::MAX);
+    assert(limit == isize::MAX);
+}
+
+#[cfg(verus_keep_ghost)]
+fn framing_retries_only_the_missing_separator() {
+    use policy::publication::framed_write;
+    let mut pending = true;
+    let fail = |s:u8| -> (r:(u8,Result<(),u8>)) ensures r == (s,Err::<(),u8>(5))
+        { (s,Err(5)) };
+    let ok = |_:u8| -> (r:(u8,Result<(),u8>)) ensures r == (7u8,Ok::<(),u8>(()))
+        { (7,Ok(())) };
+    let event = |s:u8| -> (r:Result<usize,u8>) ensures r == Err::<usize,u8>(s) { Err(s) };
+    let lost = framed_write(&mut pending,1u8,fail,event);
+    assert(lost == Err::<usize,u8>(5) && pending);
+    let retried = framed_write(&mut pending,2u8,ok,event);
+    assert(retried == Err::<usize,u8>(7) && !pending);
+    let next = framed_write(&mut pending,3u8,fail,event);
+    assert(next == Err::<usize,u8>(3) && !pending);
+}
+
+#[cfg(verus_keep_ghost)]
+fn diagnostic_failures_do_not_replace_the_business_error() {
+    use policy::publication::*;
+    let first = || -> (o:Option<u8>) ensures o == Some(1u8) { Some(1) };
+    let second = || -> (o:Option<u8>) ensures o == Some(2u8) { Some(2) };
+    let join = |a:u8,b:u8| -> (r:u8) ensures r == if a == 1 && b == 2 { 12u8 } else { 0u8 }
+        { if a == 1 && b == 2 { 12 } else { 0 } };
+    let attempt = attempt_channels(first,second,join);
+    assert(attempt == Err::<(),u8>(12));
+    let empty = |_:&u8,_:bool| -> (d:std::collections::VecDeque<u8>) ensures d@.len() == 0
+        { std::collections::VecDeque::new() };
+    let failed = finish_output(7,attempt,Some(10u8),empty,join);
+    let ok = finish_output(7,Ok::<(),u8>(()),None,empty,join);
+    assert(failed == Err::<u8,u8>(12) && ok == Ok::<u8,u8>(7));
+}
+
+#[cfg(verus_keep_ghost)]
+fn diagnostics_distinguish_eof_read_failure_and_policy_errors() {
+    use policy::diagnostic_session::*;
+    let eof = || -> (e:u8) ensures e == 6 { 6 };
+    let decode = || -> (out:Result<u8,u8>) ensures out == Ok::<u8,u8>(9) { Ok(9) };
+    let absent = reply_line(Ok(0),eof,decode);
+    let broken = reply_line(Err(1u8),eof,decode);
+    let present = reply_line(Ok(1),eof,decode);
+    assert(absent == Err::<u8,u8>(6) && broken == Err::<u8,u8>(1) && present == Ok::<u8,u8>(9));
+    let work = || -> (n:u8) ensures n == 5 { 5 };
+    let logged = |_| -> (n:u8) ensures n == 2 { 2 };
+    let bypass = logged_exit(Err(true),work,logged);
+    let denied = logged_exit(Err(false),work,logged);
+    let enabled = logged_exit(Ok(()),work,logged);
+    assert(bypass == 5 && denied == 2 && enabled == 2);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn both_output_failures_keep_stdout_primary_and_stderr_secondary() {
     let unused = |a: u16, b: u16| -> (joined: u16) requires false { panic!() };
