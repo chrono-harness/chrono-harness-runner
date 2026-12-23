@@ -1321,6 +1321,52 @@ fn publication_boundary_retains_both_output_causes_and_unavailable_diagnostic_si
 }
 
 #[test]
+fn partial_stderr_controls_the_separator_and_keeps_the_first_native_error() {
+    use std::io::{self, Write};
+    struct Partial(PublicationCapture, usize, usize);
+    impl Write for Partial {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.2 += 1;
+            match self.2 {
+                1 => self.0.write(&bytes[..self.1]),
+                2 => Err(io::Error::from_raw_os_error(libc::ENOSPC)),
+                _ => self.0.write(bytes),
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+    let output = chrono_harness::CliOutput {
+        exit_code: 7,
+        stdout: "result".into(),
+        stderr: "abc\ntrailing".into(),
+    };
+    for prefix in [3, 4] {
+        let bytes = PublicationCapture::default();
+        let mut stdout = Vec::new();
+        let failure =
+            chrono_harness::publish_output(&output, &mut stdout, Partial(bytes.clone(), prefix, 0))
+                .unwrap_err();
+        assert_eq!(stdout, b"result");
+        let record = failure.record();
+        assert_eq!(record.error.context["stream"], "stderr");
+        assert_eq!(record.error.context["operation_succeeded"], false);
+        assert_eq!(record.error.context["published_bytes"], prefix);
+        assert_eq!(record.error.context["output_bytes"], output.stderr.len());
+        assert_eq!(
+            record.error.source.as_ref().unwrap().native_code,
+            Some(i64::from(libc::ENOSPC))
+        );
+        assert!(record.error.related.is_empty());
+        let captured = bytes.0.lock().unwrap();
+        assert!(captured.starts_with(b"abc\n{"));
+        let event: Value = serde_json::from_slice(&captured[4..]).unwrap();
+        assert_eq!(event["error"], serde_json::to_value(record).unwrap());
+    }
+}
+
+#[test]
 fn publication_boundary_keeps_stderr_flush_and_partial_diagnostic_write_failures() {
     use std::io::{self, Write};
     struct Sink(PublicationCapture, usize);
