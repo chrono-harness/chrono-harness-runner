@@ -380,8 +380,46 @@ pub fn collection_expired(age: Option<u64>) -> (ready: bool)
     match age { Some(seconds) => seconds >= 86400, None => false }
 }
 
-pub fn order_declarations(rows: &[Declaration], selector: &str, mode: &str) -> (out: Result<Vec<usize>, Error>)
-    ensures schedule_result(rows@, selector, mode, out),
+/// Check references in row and predecessor order. This scan needs only
+/// membership in the completed index, independent of how it was built.
+fn first_missing(rows: &[Declaration], index: &BTreeMap<usize, usize>)
+    -> (out: Option<(usize, usize)>)
+    requires vstd::std_specs::btree::btree_map_inv(index),
+    ensures match out {
+        None => referenced(rows@, index@, rows.len() as int),
+        Some((i, j)) => i < rows.len() && j < rows@[i as int].after.len()
+            && !index@.contains_key(rows@[i as int].after@[j as int])
+            && referenced(rows@, index@, i as int)
+            && forall|k: int| 0 <= k < j ==>
+                index@.contains_key(#[trigger] rows@[i as int].after@[k]),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant vstd::std_specs::btree::btree_map_inv(index), i <= rows.len(),
+            referenced(rows@, index@, i as int),
+        decreases rows.len() - i,
+    {
+        if let Some(j) = first_parent(&rows[i].after, index, false) {
+            return Some((i, j));
+        }
+        assert(referenced(rows@, index@, i + 1));
+        i += 1;
+    }
+    None
+}
+
+/// Establish admission once, before consulting any predecessor. A rejected
+/// declaration already determines the scheduler's final error.
+fn index_declarations(rows: &[Declaration], selector: &str, mode: &str)
+    -> (out: Result<BTreeMap<usize, usize>, Error>)
+    ensures match out {
+        Err(e) => schedule_result(rows@, selector, mode, Err(e)),
+        Ok(index) => vstd::std_specs::btree::btree_map_inv(&index)
+            && index@.len() == rows.len() && indexed(rows@, index@)
+            && index@ == declaration_index(rows@, rows.len() as int)
+            && admitted(rows@, rows.len() as int, selector, mode),
+    },
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut pending = BTreeMap::new();
@@ -393,24 +431,23 @@ pub fn order_declarations(rows: &[Declaration], selector: &str, mode: &str) -> (
     {
         let row = &rows[i];
         if let Some(e) = check_entry(row, &pending, selector, mode) {
+            assert(e == Error::Id || e == Error::Transport || e == Error::DuplicatePredecessor);
             assert(admitted(rows@, i as int, selector, mode));
             return Err(e);
         }
         pending.insert(row.id, i);
         i += 1;
     }
+    Ok(pending)
+}
+
+pub fn order_declarations(rows: &[Declaration], selector: &str, mode: &str) -> (out: Result<Vec<usize>, Error>)
+    ensures schedule_result(rows@, selector, mode, out),
+{
+    let pending = index_declarations(rows, selector, mode)?;
     if rows.is_empty() { return Err(Error::Empty); }
-    i = 0;
-    while i < rows.len()
-        invariant vstd::std_specs::btree::btree_map_inv(&pending), i <= rows.len(), pending@.len() == rows.len(), indexed(rows@, pending@),
-            pending@ == declaration_index(rows@, rows.len() as int),
-            admitted(rows@, rows.len() as int, selector, mode), referenced(rows@, pending@, i as int),
-        decreases rows.len() - i,
-    {
-        if let Some(j) = first_parent(&rows[i].after, &pending, false) {
-            return Err(Error::Missing(i, j));
-        }
-        i += 1;
+    if let Some((i, j)) = first_missing(rows, &pending) {
+        return Err(Error::Missing(i, j));
     }
     walk(rows, pending)
 }

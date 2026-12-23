@@ -9417,6 +9417,12 @@ fn judge_declarations_reject_the_first_error_before_checking_references() {
         Declaration { id: 1, empty: false, selector: "every-delta", modes: &modes, after: vec![3, 2] },
     ];
     expect_status_true(matches!(schedule(&missing, "every-delta", "evaluate"), Err(Error::Missing(0, 0))));
+    let multiple = vec![
+        Declaration { id: 0, empty: false, selector: "every-delta", modes: &modes, after: vec![2] },
+        Declaration { id: 1, empty: false, selector: "every-delta", modes: &modes, after: vec![0, 4, 5] },
+        Declaration { id: 2, empty: false, selector: "every-delta", modes: &modes, after: vec![3] },
+    ];
+    expect_status_true(matches!(schedule(&multiple, "every-delta", "evaluate"), Err(Error::Missing(1, 1))));
     proof {
         assert("evaluate"@[0] != "inventory"@[0]);
         assert("every-delta"@[0] != "other"@[0]);
