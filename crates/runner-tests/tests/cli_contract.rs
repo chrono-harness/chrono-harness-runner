@@ -1817,7 +1817,7 @@ fn retained_cli_config() -> Value {
 #[test]
 fn tool_version_query_applies_only_selected_minima_and_rejects_malformed_input() {
     let dir = tempfile::tempdir().unwrap();
-    let query = |minimum: &str, consumer: &str, observed: &str| {
+    let send = |input: Value| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
             .arg("tool-version-v1")
             .current_dir(dir.path())
@@ -1826,15 +1826,14 @@ fn tool_version_query_applies_only_selected_minima_and_rejects_malformed_input()
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        serde_json::to_writer(
-            child.stdin.take().unwrap(),
-            &json!({
-                "requirements":[{"consumer":"compile","feature":"new flag","minimum":minimum}],
-                "consumers":[consumer],"stdout":observed
-            }),
-        )
-        .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &input).unwrap();
         child.wait_with_output().unwrap()
+    };
+    let query = |minimum: &str, consumer: &str, observed: &str| {
+        send(json!({
+            "requirements":[{"consumer":"compile","feature":"new flag","minimum":minimum}],
+            "consumers":[consumer],"stdout":observed
+        }))
     };
     for (consumer, observed) in [
         ("compile", "tool 2.10.0\n"),
@@ -1884,6 +1883,65 @@ fn tool_version_query_applies_only_selected_minima_and_rejects_malformed_input()
     }
     for minimum in ["2", "2.9", "2.9.0-rc.1", "2.+9.0", "02.9.0", "   "] {
         assert_eq!(query(minimum, "lint", "").status.code(), Some(2));
+    }
+    let row = json!({"consumer":"build","feature":"compile files","minimum":"2.9.0"});
+    let other = json!({"consumer":"lint","feature":"compile files","minimum":"9.0.0"});
+    let bad = json!({"consumer":"lint","feature":"","minimum":"02.0.0"});
+    for (rows, selected, diagnostic) in [
+        (json!([other, row]), json!(["lint-extra", "build"]), ""),
+        (json!([row, other]), json!([]), ""),
+        (json!([row, row]), json!([]), "invalid or duplicate"),
+        (json!([row, bad]), json!([]), "invalid minimum"),
+        (
+            json!([other, bad]),
+            json!(["build", "lint"]),
+            "requires minimum 9.0.0",
+        ),
+        (
+            json!([bad]),
+            json!(["invalid\u{2003}consumer"]),
+            "invalid selected",
+        ),
+        (
+            json!([{"consumer":"build","feature":"x\u{7f}","minimum":"1.0.0"}]),
+            json!(["build"]),
+            "invalid or duplicate",
+        ),
+    ] {
+        let out = send(json!({"requirements":rows,"consumers":selected,"stdout":"tool v2.9.0"}));
+        if diagnostic.is_empty() {
+            assert_eq!(out.status.code(), Some(0), "{out:?}");
+            assert_eq!(out.stdout, br#"{"ok":true}"#);
+        } else {
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(out.stdout.is_empty(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(diagnostic),
+                "{out:?}"
+            );
+        }
+    }
+    let max = "18446744073709551615.0.0";
+    assert!(query(max, "compile", max).status.success());
+    assert_eq!(
+        query("18446744073709551616.0.0", "lint", "").status.code(),
+        Some(2)
+    );
+    for (output, code) in [
+        ("GNU bash, version 2.9.0(00)-release (arm)", 0),
+        ("GNU bash, version 2.9.0()-release (arm)", 2),
+        ("GNU bash, version 2.9.0(1)-release ()", 2),
+        ("git version 2.9.0 (also 3.0.0)", 2),
+        ("git version 2.9.0 extra", 2),
+        ("2.9.0\r\nother", 2),
+        ("x version 2.9.0", 2),
+        ("git version v2.9.0", 0),
+    ] {
+        assert_eq!(
+            query("2.9.0", "compile", output).status.code(),
+            Some(code),
+            "{output}"
+        );
     }
 }
 
@@ -2151,6 +2209,10 @@ fn prepare_enforces_only_the_selected_features_and_distinguishes_command_failure
         .as_object_mut()
         .unwrap()
         .remove("expected_version");
+    config["tools"][1]["version_requirements"] = json!([]);
+    assert!(run(&config).contains("version_requirements must be nonempty"));
+    config["tools"][1]["version_requirements"] = Value::Null;
+    assert!(run(&config).contains("invalid version_requirements"));
     config["tools"][1]["version_requirements"] = json!([
         {"consumer":"prepare.local","feature":"inputs","minimum":"0.1.1"},
         {"consumer":"prepare.ci","feature":"different","minimum":"5.0.0"}
