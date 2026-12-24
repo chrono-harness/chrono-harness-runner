@@ -5,11 +5,6 @@
 mod policy;
 #[cfg(not(verus_keep_ghost))]
 use chrono_harness::verified_shallow_reads as policy;
-#[cfg(verus_keep_ghost)]
-#[path = "../../proofs/identifiers/src/lib.rs"]
-mod identifiers;
-#[cfg(not(verus_keep_ghost))]
-use chrono_harness::verified_identifiers as identifiers;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
@@ -26,7 +21,7 @@ fn expect_true(value: bool)
 fn expect_state(actual: &str, expected: &str)
     requires actual == expected,
 {
-    expect_true(identifiers::equal_text(actual, expected));
+    expect_true(str::eq(actual, expected));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]

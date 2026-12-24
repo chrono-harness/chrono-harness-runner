@@ -4132,10 +4132,6 @@
             "operation": "verify.runner-status"
           },
           {
-            "path": "crates/runner-tests/tests/git_object_ids.rs",
-            "operation": "verify.git-object-ids"
-          },
-          {
             "path": "crates/runner/src/verified_status.rs",
             "operation": "runner.verify"
           },
@@ -5908,10 +5904,6 @@
         },
         {
           "kind": "test-execution",
-          "to": "test:shallow-reads-tests"
-        },
-        {
-          "kind": "test-execution",
           "to": "test:maintenance-notice-tests"
         },
         {
@@ -5931,16 +5923,8 @@
             "operation": "verify.identifiers"
           },
           {
-            "path": "crates/runner-tests/tests/verified_shallow_reads.rs",
-            "operation": "verify.shallow-reads-tests"
-          },
-          {
             "path": "crates/runner-tests/tests/git_object_ids.rs",
             "operation": "verify.git-object-ids"
-          },
-          {
-            "path": "crates/runner-tests/tests/verified_paths.rs",
-            "operation": "verify.report-paths-tests"
           },
           {
             "path": "crates/runner-tests/tests/blob_metadata.rs",
