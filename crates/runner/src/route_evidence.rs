@@ -478,7 +478,7 @@ pub fn pack_cargo_roots(
 
 /// The original Python command attaches both observed paths to relative_to failures.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2e4f9e4d17a73bbb58ee6c840267aa12d2f5048b4bca1840477ff531c1126f27 Bind JSON and canonical paths to bind_build, collect_root and collect_in_plan_order, then encode the complete original with best-level system zlib.
+// verus-boundary 4c792cbe7dbb93847637da72400b76125cf52edb4f9530dd56ab65efcc7208b3 Bind JSON and canonical paths to bind_build, collect_root and collect_in_plan_order, then encode the complete original as a zlib stream with libdeflate.
 pub fn pack_cargo_roots_with_path_error(
     records: &std::path::Path,
     requested: &[String],
@@ -594,9 +594,12 @@ pub fn pack_cargo_roots_with_path_error(
     }
     // The bounded archive carries the complete compiler stream as two hex
     // digits per compressed byte, alongside every root's original dep-info.
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-    encoder.write_all(&raw).map_err(|e| e.to_string())?;
-    let packed = encoder.finish().map_err(|e| e.to_string())?;
+    let mut encoder = libdeflater::Compressor::new(libdeflater::CompressionLvl::best());
+    let mut packed = vec![0; encoder.zlib_compress_bound(raw.len())];
+    let written = encoder
+        .zlib_compress(&raw, &mut packed)
+        .map_err(|e| e.to_string())?;
+    packed.truncate(written);
     #[derive(serde::Serialize)]
     struct Stream {
         hex: String,
