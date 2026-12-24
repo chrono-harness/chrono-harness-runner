@@ -5028,7 +5028,7 @@
     },
     {
       "path": "crates/runner/src/retained_artifacts/manifest.rs",
-      "owner": "runner-core",
+      "owner": "sealed-member",
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
@@ -5046,7 +5046,7 @@
         }
       ],
       "verification": {
-        "role": "program",
+        "role": "specification",
         "roots": [
           {
             "path": "crates/runner/src/retained_artifacts/manifest.rs",
