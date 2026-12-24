@@ -133,6 +133,52 @@ pub(crate) fn next_total(used: usize, header: usize, length: usize, limit: usize
     Some(used + header + length + 1)
 }
 
+/// Each parsed header length includes its LF. A frame also ends with a payload LF.
+pub(crate) open spec fn batch_bytes(objects: Seq<(BlobObject,usize)>, first: int, end: int) -> int
+    decreases end - first,
+{
+    if end <= first { 0 } else {
+        batch_bytes(objects,first,end-1) + objects[end-1].1 + objects[end-1].0.length + 1
+    }
+}
+
+/// Use the longest consecutive batch that fits. With fewer than two frames,
+/// read just the first object via show, even when its frame alone is too large.
+pub(crate) fn registry_group(objects: &[(BlobObject,usize)], first: usize, limit: usize)
+    -> (out: (usize,bool))
+    requires first < objects.len(),
+    ensures first < out.0 <= objects.len(),
+        out.1 == (out.0 == first + 1),
+        !out.1 ==> batch_bytes(objects@,first as int,out.0 as int) <= limit,
+        out.0 < objects.len() ==> batch_bytes(objects@,first as int,out.0 + 1) > limit,
+{
+    let mut end = first;
+    let mut used = 0usize;
+    while end < objects.len()
+        invariant first < objects.len(), first <= end <= objects.len(), used <= limit,
+            used == batch_bytes(objects@,first as int,end as int),
+        decreases objects.len() - end,
+    {
+        let (object, header) = &objects[end];
+        assert(batch_bytes(objects@,first as int,end + 1) == used + *header + object.length + 1);
+        match next_total(used, *header, object.length, limit) {
+            Some(total) => used = total,
+            None => {
+                if end == first {
+                    if first + 1 < objects.len() {
+                        assert(batch_bytes(objects@,first as int,first + 2)
+                            > batch_bytes(objects@,first as int,first + 1));
+                    }
+                    return (first + 1, true);
+                }
+                return (end, end == first + 1);
+            },
+        }
+        end += 1;
+    }
+    (end, end == first + 1)
+}
+
 pub(crate) fn batch_payload<'a>(stream: &'a [u8], offset: usize, header: &[u8], length: usize)
     -> (out: Result<(usize,usize,&'a [u8]),&'static str>)
     ensures ({

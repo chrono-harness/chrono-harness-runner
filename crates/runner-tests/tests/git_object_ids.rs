@@ -7,9 +7,6 @@ mod checkout;
 #[path = "support/cli_child.rs"]
 mod cli_child;
 #[cfg(verus_keep_ghost)]
-#[path = "../../runner/src/facts_binding.rs"]
-mod facts_binding;
-#[cfg(verus_keep_ghost)]
 use checkout::{git_facts_session, identifiers, initial};
 #[cfg(verus_keep_ghost)]
 #[path = "protocol_v1.rs"]
@@ -180,6 +177,32 @@ fn object_reads_stop_before_forbidden_calls() {
     let no_hash = |_: &[u8]| -> bool requires false, { panic!() };
     let keep = retain_object("x","y",Some(old.as_slice()),other.as_slice(),no_hash);
     assert(keep is Ok && keep->Ok_0 is Some && keep->Ok_0->Some_0@ == old@);
+}
+
+fn registry_group_splits_at_the_first_unaffordable_frame() {
+    use checkout::git_objects::*;
+    let entries = [
+        (BlobObject { oid: "a".to_string(), length: 86 }, 49usize),
+        (BlobObject { oid: "b".to_string(), length: 87 }, 49usize),
+        (BlobObject { oid: "c".to_string(), length: 6 }, 48usize),
+    ];
+    let rows = entries.as_slice();
+    let exact = registry_group(rows, 0, 273);
+    let over = registry_group(rows, 0, 272);
+    let resumed = registry_group(rows, 1, 272);
+    let tail = registry_group(rows, 2, 273);
+    let tiny = registry_group(rows, 0, 0);
+    proof {
+        reveal_with_fuel(batch_bytes, 4);
+        assert(batch_bytes(rows@,0,2) == 273);
+        assert(batch_bytes(rows@,0,3) == 328);
+        assert(batch_bytes(rows@,1,3) == 192);
+        assert(exact == (2usize,false));
+        assert(over == (1usize,true));
+        assert(resumed == (3usize,false));
+        assert(tail == (3usize,true));
+        assert(tiny == (1usize,true));
+    }
 }
 
 fn object_receipts_and_snapshot_budgets() {
@@ -412,6 +435,93 @@ fn registered_objects_bind_exact_frames_and_reject_trailing_data() {
         ),
     ] {
         assert_eq!(read(bytes).err().as_deref(), Some(expected));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn registered_batches_use_the_longest_prefix_and_resume_after_one_show() {
+    use chrono_harness::facts::acquire_registry_blobs;
+    use sha1::{Digest, Sha1};
+
+    let commit = "a".repeat(40);
+    let paths = ["one".to_string(), "two".to_string(), "three".to_string()];
+    for (second, batch, single) in [(87, 0..2, 2), (88, 1..3, 0)] {
+        let contents = [vec![0u8; 86], vec![255u8; second], vec![10u8; 6]];
+        let ids = contents.each_ref().map(|bytes| {
+            let mut hash = Sha1::new();
+            hash.update(format!("blob {}\0", bytes.len()));
+            hash.update(bytes);
+            hash.finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        });
+        let headers: [_; 3] =
+            std::array::from_fn(|i| format!("{} blob {}\n", ids[i], contents[i].len()));
+        let mut frames = Vec::new();
+        for i in batch.clone() {
+            frames.extend_from_slice(headers[i].as_bytes());
+            frames.extend_from_slice(&contents[i]);
+            frames.push(b'\n');
+        }
+        assert_eq!(frames.len(), if second == 87 { 273 } else { 193 });
+        let read = |stream: &[u8], expected_calls| {
+            let mut calls = 0;
+            let result = acquire_registry_blobs(
+                &commit,
+                &paths,
+                273,
+                |args, stdin| {
+                    calls += 1;
+                    match calls {
+                        1 => {
+                            assert_eq!(args, ["cat-file", "--batch-check"]);
+                            assert_eq!(
+                                stdin,
+                                format!("{commit}:one\n{commit}:two\n{commit}:three\n").as_bytes()
+                            );
+                            Ok((0, headers.concat().into_bytes()))
+                        }
+                        2 | 3 if calls == batch.start + 2 => {
+                            assert_eq!(args, ["cat-file", "--batch"]);
+                            assert_eq!(
+                                stdin,
+                                format!("{}\n", ids[batch.clone()].join("\n")).as_bytes()
+                            );
+                            Ok((calls - 1, stream.to_vec()))
+                        }
+                        2 | 3 => {
+                            assert_eq!(args, ["show", &format!("{commit}:{}", paths[single])]);
+                            assert!(stdin.is_empty());
+                            Ok((calls - 1, contents[single].clone()))
+                        }
+                        _ => panic!("unexpected read {calls}"),
+                    }
+                },
+                str::to_owned,
+            );
+            assert_eq!(calls, expected_calls);
+            result
+        };
+        let rows = read(&frames, 3).unwrap();
+        assert_eq!(rows.len(), 3);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.path, paths[i]);
+            assert_eq!(row.bytes, contents[i]);
+        }
+        let through_batch = batch.start + 2;
+        assert_eq!(
+            read(&frames[..frames.len() - 2], through_batch)
+                .err()
+                .as_deref(),
+            Some("truncated batch blob")
+        );
+        frames.push(0);
+        assert_eq!(
+            read(&frames, through_batch).err().as_deref(),
+            Some("trailing batch blob output")
+        );
     }
 }
 

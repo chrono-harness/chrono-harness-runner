@@ -667,7 +667,7 @@ fn sealed_receipts_survive_a_failed_aggregate_without_replaying_runner() {
 
 fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
     ensures accepted == ((index == 0 && digest@ == "ba3218d1cb5d4c6dddbd6ea25568e163b52cf95fb4bb602685b35541cdfea6c1"@)
-        || (index == 1 && digest@ == "4de64b6033773d4b893d9969876053841b7ab5bad081b996eda618068ebc0bcd"@)
+        || (index == 1 && digest@ == "5fd67dc8864ab3e68d68bfe52a307e8db4971c90e806b8e0c2a2200a32836614"@)
         || (index == 2 && digest@ == "a84456685a2fdab19d67a46c738803851b5d9bd7189e761cd1fcd71323028edf"@)
         || (index == 3 && digest@ == "639a26e8f3ce0a924f204330b2d1dfc086a6ca5d069d8c03bfc59567cab52c76"@)
         || (index == 4 && digest@ == "5f129e159cb309ac8a4bbea4f956715193cdaf0f034ed97a0c06265d914d8bd9"@)
@@ -679,7 +679,7 @@ fn matches_cargo_adapter(index: usize, digest: &String) -> (accepted: bool)
 {
     match index {
         0 => *digest == "ba3218d1cb5d4c6dddbd6ea25568e163b52cf95fb4bb602685b35541cdfea6c1".to_string(),
-        1 => *digest == "4de64b6033773d4b893d9969876053841b7ab5bad081b996eda618068ebc0bcd".to_string(),
+        1 => *digest == "5fd67dc8864ab3e68d68bfe52a307e8db4971c90e806b8e0c2a2200a32836614".to_string(),
         2 => *digest == "a84456685a2fdab19d67a46c738803851b5d9bd7189e761cd1fcd71323028edf".to_string(),
         3 => *digest == "639a26e8f3ce0a924f204330b2d1dfc086a6ca5d069d8c03bfc59567cab52c76".to_string(),
         4 => *digest == "5f129e159cb309ac8a4bbea4f956715193cdaf0f034ed97a0c06265d914d8bd9".to_string(),

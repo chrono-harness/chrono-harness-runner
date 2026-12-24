@@ -12,11 +12,6 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
 #[cfg(verus_keep_ghost)]
-#[path = "../../proofs/identifiers/src/lib.rs"]
-mod identifiers;
-#[cfg(not(verus_keep_ghost))]
-use chrono_harness::verified_identifiers as identifiers;
-#[cfg(verus_keep_ghost)]
 use vstd::vpanic as panic;
 
 verus! {
@@ -71,7 +66,7 @@ fn expect_path_true(actual: bool)
 fn expect_path_text(actual: &str, expected: &str)
     requires actual@ == expected@,
 {
-    let matched = identifiers::equal_text(actual, expected);
+    let matched = str::eq(actual, expected);
     expect_path_true(matched);
 }
 
@@ -386,7 +381,7 @@ fn parent_fixture_metadata(mode: u8, path: Vec<u8>) -> (out: (Vec<u8>, Result<bo
 
 fn parent_fixture_missing(error: &String) -> (out: bool)
     ensures out == (error@ == "missing: é\0end"@),
-{ identifiers::equal_text(error.as_str(), "missing: é\0end") }
+{ str::eq(error.as_str(), "missing: é\0end") }
 
 spec fn parent_fixture_path(count: u8, consumed: int) -> Seq<u8> {
     seq![77u8, 0, 255] + if consumed == 0 { seq![] }

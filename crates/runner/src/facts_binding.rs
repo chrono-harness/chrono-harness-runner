@@ -206,7 +206,7 @@ pub fn acquire_registry_blobs(
             .map(|path| format!("{oid}:{path}\n"))
             .collect::<String>();
         let (_, metadata) = git(&["cat-file", "--batch-check"], input.as_bytes())?;
-        let parse = || -> Result<Vec<BlobObject>, String> {
+        let parse = || -> Result<Vec<(BlobObject, usize)>, String> {
             let text = std::str::from_utf8(&metadata).map_err(|_| "non UTF-8 batch metadata")?;
             let rows = text
                 .strip_suffix('\n')
@@ -217,28 +217,17 @@ pub fn acquire_registry_blobs(
                 return Err("batch metadata count mismatch".into());
             }
             rows.iter()
-                .map(|row| BlobObject::parse(row, oid.len()))
+                .map(|row| BlobObject::parse(row, oid.len()).map(|object| (object, row.len() + 1)))
                 .collect()
         };
         let objects = parse().map_err(|e| error(&e))?;
         let mut first = 0;
         while first < paths.len() {
-            let mut end = first;
-            let mut length = 0usize;
-            while end < paths.len() {
-                let object = &objects[end];
-                let Some(total) =
-                    git_objects::next_total(length, object.header().len(), object.length, limit)
-                else {
-                    break;
-                };
-                length = total;
-                end += 1;
-            }
-            if end.saturating_sub(first) < 2 {
+            let (end, single) = git_objects::registry_group(&objects, first, limit);
+            if single {
                 let path = &paths[first];
                 let (process, original) = git(&["show", &format!("{oid}:{path}")], &[])?;
-                git_objects::batch_content(objects[first].matches(&original), true)
+                git_objects::batch_content(objects[first].0.matches(&original), true)
                     .map_err(&error)?;
                 acquired.push(RegistryBlob {
                     path: path.clone(),
@@ -248,17 +237,17 @@ pub fn acquire_registry_blobs(
                     },
                     bytes: original,
                 });
-                first += 1;
+                first = end;
                 continue;
             }
             let input = objects[first..end]
                 .iter()
-                .map(|object| format!("{}\n", object.oid))
+                .map(|(object, _)| format!("{}\n", object.oid))
                 .collect::<String>();
             let (process, original) = git(&["cat-file", "--batch"], input.as_bytes())?;
             let mut offset = 0;
             for i in first..end {
-                let object = &objects[i];
+                let object = &objects[i].0;
                 let header = object.header();
                 let (start, stop, content) =
                     git_objects::batch_payload(&original, offset, header.as_bytes(), object.length)

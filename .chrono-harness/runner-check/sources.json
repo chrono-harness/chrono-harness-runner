@@ -237,8 +237,7 @@
       "manifest": "crates/proofs/expectations/Cargo.toml",
       "sources": [
         "crates/runner-tests/tests/verified_shallow_reads.rs",
-        "crates/runner/src/verified_shallow_reads.rs",
-        "crates/proofs/identifiers/src/lib.rs"
+        "crates/runner/src/verified_shallow_reads.rs"
       ]
     },
     {
