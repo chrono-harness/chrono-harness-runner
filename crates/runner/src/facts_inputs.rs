@@ -31,7 +31,7 @@ pub fn observe_declared_guard<D,R,E,O: GuardObserver<D,R,E>>(declaration: Option
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub(crate) use native::{Guard, declaration};
+pub(crate) use native::{Guard, JsonBindingReferences, declaration};
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
@@ -61,7 +61,7 @@ mod native {
         for id in ids {
             let id = verified_git_binding::git_guard_id(id.as_str())?;
             let index = verified_git_binding::git_guard_reference(
-                &JsonGuardReferences(inputs),
+                &JsonBindingReferences(inputs),
                 id,
                 seen.insert(id),
             )
@@ -83,12 +83,15 @@ mod native {
         Ok(Some(selected))
     }
 
-    struct JsonGuardReferences<'a>(&'a [Value]);
+    pub(crate) struct JsonBindingReferences<'a>(pub(crate) &'a [Value]);
 
-    impl verified_git_binding::BindingReferenceRows for JsonGuardReferences<'_> {
+    impl verified_git_binding::BindingReferenceRows for JsonBindingReferences<'_> {
+        // verus-boundary 88025b3ff8352f2dd17e9fdd83d25dd2e27240a3533e98e72fb882771e6654c6 Report the original JSON array length, including rows without a string id.
         fn len(&self) -> usize {
             self.0.len()
         }
+
+        // verus-boundary 61e0758588605d803337914aac3a38220e881070a7d5b0d3f34ec675e4dc1663 Borrow the complete string id at the index checked by the reference selector.
         fn id(&self, index: usize) -> Option<&str> {
             self.0[index]["id"].as_str()
         }

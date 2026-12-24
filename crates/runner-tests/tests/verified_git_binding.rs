@@ -1753,3 +1753,123 @@ fn supplied_guard_reads_once_and_keeps_the_original_return() {
     );
     assert_eq!(observer.trace, [(7, Ok(7)), (0, Err(42))]);
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn json_git_references_preserve_full_ids_and_reject_nonadjacent_duplicates() {
+    use chrono_harness::facts::git_declaration;
+    use serde_json::{Value, json};
+
+    let original = json!({
+        "schema_version": 5,
+        "facts_git": {
+            "tool": "gλ\0t", "input": "bin\0λ",
+            "guard": {"schema":"chrono-git-inputs/v1","inputs":["cfgλ"]}
+        },
+        "tools": [
+            {"id": "gλ", "program": "other"},
+            {"id": 7}, {},
+            {"id":"gλ\0t","program":"git-wrapper","resolution":"PATH-once",
+             "version_argv":["--version"]}
+        ],
+        "environment":{"inputs":[
+            {"id": "bin","location":"other","presence":"absent"},
+            {"id":null},
+            {"id":"cfgλ","location":"config","presence":"absent"},
+            {"id":"bin\0λ","location":"wrapper","presence":"present"}
+        ]}
+    });
+    let selected = git_declaration(&original).unwrap();
+    assert!(std::ptr::eq(selected.tool, &original["tools"][3]));
+    assert!(std::ptr::eq(
+        selected.input.unwrap(),
+        &original["environment"]["inputs"][3]
+    ));
+    let mut reordered = original.clone();
+    reordered["environment"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 3);
+    let selected = git_declaration(&reordered).unwrap();
+    assert!(std::ptr::eq(selected.tool, &reordered["tools"][3]));
+    assert!(std::ptr::eq(
+        selected.input.unwrap(),
+        &reordered["environment"]["inputs"][0]
+    ));
+    let mut bare = original.clone();
+    bare["facts_git"] = json!({"tool":"gλ\0t"});
+    assert!(git_declaration(&bare).unwrap().input.is_none());
+
+    let check = |edit: fn(&mut Value), expected: &str| {
+        let mut config = original.clone();
+        edit(&mut config);
+        assert_eq!(git_declaration(&config).err().as_deref(), Some(expected));
+    };
+    check(|v| v["facts_git"]["tool"] = json!(7), "missing tool");
+    check(|v| v["facts_git"]["input"] = json!(""), "missing input");
+    check(
+        |v| v["tools"][0]["id"] = json!("gλ\0t"),
+        "missing/ambiguous facts_git reference gλ\0t",
+    );
+    check(
+        |v| v["environment"]["inputs"][0]["id"] = json!("bin\0λ"),
+        "missing/ambiguous facts_git reference bin\0λ",
+    );
+    check(
+        |v| v["environment"]["inputs"][3]["id"] = json!(false),
+        "missing/ambiguous facts_git reference bin\0λ",
+    );
+    check(
+        |v| v["environment"]["inputs"][0]["id"] = json!("cfgλ"),
+        "missing/ambiguous Git input cfgλ",
+    );
+    check(
+        |v| v["facts_git"]["guard"]["inputs"] = json!(["cfgλ", "cfgλ"]),
+        "duplicate Git input cfgλ",
+    );
+    let mut final_guard = original.clone();
+    final_guard["facts_git"]["guard"]["inputs"] = json!(["bin\0λ"]);
+    assert!(git_declaration(&final_guard).is_ok());
+    check(
+        |v| v["facts_git"]["guard"]["inputs"] = json!(["bin\0"]),
+        "missing/ambiguous Git input bin\0",
+    );
+    check(
+        |v| {
+            v["tools"][3]["version_argv"] = json!([]);
+            v["facts_git"]["guard"]["inputs"] = json!([]);
+        },
+        "facts_git requires version_argv",
+    );
+    check(
+        |v| {
+            v["tools"][3]["resolution"] = json!("PATH");
+            v["tools"][3]["version_argv"] = json!([]);
+        },
+        "facts_git requires a PATH-once tool",
+    );
+    check(
+        |v| {
+            v["tools"][3]["version_requirements"] = json!([]);
+            v["facts_git"]["tool"] = json!(false);
+        },
+        "tools[3]: version_requirements must be nonempty when declared",
+    );
+    check(
+        |v| {
+            v["tools"][0]["version_requirements"] = json!([]);
+            v["tools"][3]["version_argv"] = json!([]);
+        },
+        "tools[0]: version_requirements must be nonempty when declared",
+    );
+    check(
+        |v| {
+            v["environment"].as_object_mut().unwrap().remove("inputs");
+        },
+        "binding collection must be array",
+    );
+    check(
+        |v| v["environment"]["inputs"][2]["presence"] = json!("present "),
+        "Git input cfgλ requires explicit presence without a digest",
+    );
+}
