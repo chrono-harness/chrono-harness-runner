@@ -289,23 +289,10 @@ struct Bound {
     selection: Option<crate::facts_configs::Selection>,
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5b49d2feda50e9d6d4b181b6c8429341995024006af98cad06517b2f2a8bf019 Project the named JSON string into required_binding_text and render its missing-field diagnostic.
 fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
     verified_git_binding::required_binding_text(v[key].as_str(), key)
         .map_err(|missing| format!("{}{}", missing.prefix, missing.field))
-}
-
-#[cfg(not(verus_keep_ghost))]
-struct JsonBindingReferences<'a>(&'a [Value]);
-
-#[cfg(not(verus_keep_ghost))]
-impl verified_git_binding::BindingReferenceRows for JsonBindingReferences<'_> {
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn id(&self, index: usize) -> Option<&str> {
-        self.0[index]["id"].as_str()
-    }
 }
 
 /// Validate the new link without interpreting any historical config as v3.
@@ -334,7 +321,7 @@ pub fn declaration(config: &Value) -> Result<BindingDeclaration<'_>, String> {
     let unique = |collection: &Value, id: &str| -> Result<usize, String> {
         let rows = collection
             .as_array()
-            .map(|rows| JsonBindingReferences(rows));
+            .map(|rows| crate::facts_inputs::JsonBindingReferences(rows));
         verified_git_binding::unique_binding_reference(rows.as_ref(), id)?
             .ok_or_else(|| format!("missing/ambiguous facts_git reference {id}"))
     };
@@ -366,7 +353,7 @@ pub fn declaration(config: &Value) -> Result<BindingDeclaration<'_>, String> {
             )
         }),
     )?;
-    crate::tool_version::validate(tool)?;
+    // facts_configs::current validated the version requirements of every tool.
     let args: Vec<String> =
         serde_json::from_value(tool["version_argv"].clone()).map_err(|e| e.to_string())?;
     verified_git_binding::admit_binding_version_argv(args.len())?;
