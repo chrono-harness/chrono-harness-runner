@@ -367,6 +367,30 @@ fn policy_fields_keep_exact_schema_and_path_boundaries() {
     policy_case("chrono-unified-maintenance/v2", ".chrono-harness/state/m/", ".chrono-harness/state2/m", 0, "", false);
 }
 
+/// Prove both UTF-8 fixtures over the same path prefix.
+proof fn policy_path_endings(prefix: Seq<char>)
+    ensures
+        vstd::utf8::encode_utf8(prefix + "λ"@)
+            == vstd::utf8::encode_utf8(prefix) + seq![206u8, 187],
+        vstd::utf8::encode_utf8(prefix + "λ//"@)
+            == vstd::utf8::encode_utf8(prefix) + seq![206u8, 187, 47, 47],
+    decreases prefix.len(),
+{
+    if prefix.len() == 0 {
+        reveal_strlit("λ"); reveal_strlit("λ//");
+        assert('λ' as u32 == 955 && '/' as u32 == 47);
+        assert(vstd::utf8::encode_scalar(955) == seq![206u8, 187]) by (compute);
+        assert(vstd::utf8::encode_scalar(47) == seq![47u8]) by (compute);
+        reveal_with_fuel(vstd::utf8::encode_utf8, 4);
+        assert("λ".spec_bytes() =~= seq![206u8, 187]);
+        assert("λ//".spec_bytes() =~= seq![206u8, 187, 47, 47]);
+    } else {
+        assert((prefix + "λ"@).drop_first() =~= prefix.drop_first() + "λ"@);
+        assert((prefix + "λ//"@).drop_first() =~= prefix.drop_first() + "λ//"@);
+        policy_path_endings(prefix.drop_first());
+    }
+}
+
 proof fn unicode_policy_path_bytes()
     ensures ".chrono-harness/state/λ//".spec_bytes() == seq![46u8, 99, 104, 114, 111, 110, 111,
         45, 104, 97, 114, 110, 101, 115, 115, 47, 115, 116, 97, 116, 101, 47, 206, 187, 47, 47],
@@ -381,16 +405,9 @@ proof fn unicode_policy_path_bytes()
     vstd::string::is_ascii_spec_bytes(".chrono-harness/state/");
     assert(".chrono-harness/state/".spec_bytes() =~= seq![46u8, 99, 104, 114, 111, 110, 111,
         45, 104, 97, 114, 110, 101, 115, 115, 47, 115, 116, 97, 116, 101, 47]);
-    assert('λ' as u32 == 955 && '/' as u32 == 47);
-    assert(vstd::utf8::encode_scalar(955) == seq![206u8, 187]) by (compute);
-    assert(vstd::utf8::encode_scalar(47) == seq![47u8]) by (compute);
-    reveal_with_fuel(vstd::utf8::encode_utf8, 4);
-    assert("λ".spec_bytes() =~= seq![206u8, 187]);
-    assert("λ//".spec_bytes() =~= seq![206u8, 187, 47, 47]);
     assert(".chrono-harness/state/λ"@ =~= ".chrono-harness/state/"@ + "λ"@);
     assert(".chrono-harness/state/λ//"@ =~= ".chrono-harness/state/"@ + "λ//"@);
-    signal::identifiers::encode_concat(".chrono-harness/state/"@, "λ"@);
-    signal::identifiers::encode_concat(".chrono-harness/state/"@, "λ//"@);
+    policy_path_endings(".chrono-harness/state/"@);
 }
 }
 

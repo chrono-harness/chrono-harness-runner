@@ -1,9 +1,5 @@
 //! Physical artifact effects shared by lifecycle and explicit output retention owners.
 #![allow(unexpected_cfgs)]
-#[cfg(verus_keep_ghost)]
-use super::identifiers;
-#[cfg(not(verus_keep_ghost))]
-use crate::verified_identifiers as identifiers;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
@@ -121,7 +117,7 @@ pub fn dispose_checked<S, B, I, D, F>(state: S, kind: Entry, expected: &str,
     assert(identity.ensures((checked.0,), observed));
     match observed.1 {
         Err(error) => (observed.0, Err(error)),
-        Ok(actual) => if !identifiers::equal_text(actual.as_str(), expected) {
+        Ok(actual) => if !str::eq(actual.as_str(), expected) {
             (observed.0, Err("artifact identity changed before effect".to_string()))
         } else if matches!(kind, Entry::Directory) {
             rmdir(observed.0)
