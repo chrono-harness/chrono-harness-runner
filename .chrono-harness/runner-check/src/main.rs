@@ -12,9 +12,7 @@ mod policy;
 mod roots;
 
 #[cfg(verus_keep_ghost)]
-use super::{identifiers, policy};
-#[cfg(not(verus_keep_ghost))]
-use chrono_identifiers as identifiers;
+use super::policy;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -177,16 +175,16 @@ pub(crate) fn run<T>(mode: &str, mut args: Vec<T>) -> (out: Entry<T>)
             }
         } else { out is Usage },
 {
-    if identifiers::equal_text(mode, "--github-job") {
+    if str::eq(mode, "--github-job") {
         if args.len() == 1 { Entry::Github(args.remove(0)) } else { Entry::InvalidJob }
-    } else if identifiers::equal_text(mode, "--legacy-mode") { Entry::LegacyMode(args) }
-    else if identifiers::equal_text(mode, "--legacy-native") { Entry::LegacyNative(args) }
-    else if identifiers::equal_text(mode, "--legacy-cargo") { Entry::LegacyCargo(args) }
-    else if identifiers::equal_text(mode, "--legacy-list") { Entry::LegacyList }
-    else if identifiers::equal_text(mode, "--legacy-case") {
+    } else if str::eq(mode, "--legacy-mode") { Entry::LegacyMode(args) }
+    else if str::eq(mode, "--legacy-native") { Entry::LegacyNative(args) }
+    else if str::eq(mode, "--legacy-cargo") { Entry::LegacyCargo(args) }
+    else if str::eq(mode, "--legacy-list") { Entry::LegacyList }
+    else if str::eq(mode, "--legacy-case") {
         Entry::LegacyCase(if args.is_empty() { None } else { Some(args.remove(0)) })
-    } else if identifiers::equal_text(mode, "--in-native-scratch") { Entry::Scratch(args) }
-    else if identifiers::equal_text(mode, "--checkout-entry") && args.len() >= 2 {
+    } else if str::eq(mode, "--in-native-scratch") { Entry::Scratch(args) }
+    else if str::eq(mode, "--checkout-entry") && args.len() >= 2 {
         let ghost original = args@;
         let machine = args.remove(0);
         let script = args.remove(0);
@@ -233,9 +231,9 @@ pub(crate) fn maintenance_platform(os: &str, arch: &str) -> (out: Option<&'stati
         else if os@ == "linux"@ && arch@ == "x86_64"@ { Some("linux-x86_64") }
         else { None },
 {
-    if identifiers::equal_text(os, "macos") && identifiers::equal_text(arch, "aarch64") {
+    if str::eq(os, "macos") && str::eq(arch, "aarch64") {
         Some("macos-aarch64")
-    } else if identifiers::equal_text(os, "linux") && identifiers::equal_text(arch, "x86_64") {
+    } else if str::eq(os, "linux") && str::eq(arch, "x86_64") {
         Some("linux-x86_64")
     } else { None }
 }

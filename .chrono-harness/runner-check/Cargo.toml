@@ -8,6 +8,5 @@ publish = false
 chrono-harness.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-chrono-identifiers.workspace = true
 tempfile.workspace = true
 verus_builtin_macros.workspace = true

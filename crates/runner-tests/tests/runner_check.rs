@@ -791,6 +791,7 @@ fn checkout_entry_rejects_incomplete_modes_and_keeps_development_diagnostics() {
     let host = Host::new();
     for args in [
         &["--checkout-entry", "machine"][..],
+        &["--checkout-entry", "machine", "./check.sh", "--nativeX"],
         &[
             "--checkout-entry",
             "machine",
