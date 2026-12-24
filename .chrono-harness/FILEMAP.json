@@ -5904,10 +5904,6 @@
         },
         {
           "kind": "test-execution",
-          "to": "test:maintenance-notice-tests"
-        },
-        {
-          "kind": "test-execution",
           "to": "test:git-inventory-tests"
         }
       ],
@@ -5933,14 +5929,6 @@
           {
             "path": "crates/runner-tests/tests/check_workflow.rs",
             "operation": "verify.check-workflow"
-          },
-          {
-            "path": "crates/runner/src/maintenance_signal.rs",
-            "operation": "verify.maintenance-notice"
-          },
-          {
-            "path": "crates/runner-tests/tests/maintenance_signal.rs",
-            "operation": "verify.maintenance-notice-tests"
           },
           {
             "path": "crates/runner/src/checkout.rs",

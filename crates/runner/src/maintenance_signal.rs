@@ -9,18 +9,12 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
-#[cfg(verus_keep_ghost)]
-#[path = "../../proofs/identifiers/src/lib.rs"]
-#[rustfmt::skip]
-pub mod identifiers;
-#[cfg(not(verus_keep_ghost))]
-use crate::verified_identifiers as identifiers;
 verus! {
 pub fn maintenance_notice_required(status: &str) -> (required: bool)
     ensures required == (status@ != "not-adopted"@ && status@ != "maintenance-internal-no-new-event"@),
 {
-    !identifiers::equal_text(status, "not-adopted")
-        && !identifiers::equal_text(status, "maintenance-internal-no-new-event")
+    !str::eq(status, "not-adopted")
+        && !str::eq(status, "maintenance-internal-no-new-event")
 }
 
 #[verifier::inline]
@@ -41,9 +35,25 @@ pub fn valid_maintenance_location(path: &str, directory: bool) -> (valid: bool)
         assert(vstd::string::is_ascii(".chrono-harness/state/"));
         vstd::string::is_ascii_spec_bytes(".chrono-harness/state/");
     }
-    bytes.len() >= prefix.len()
-        && identifiers::equal_bytes(&bytes[0..prefix.len()], prefix)
-        && (bytes[bytes.len() - 1] == 47) == directory
+    if bytes.len() < prefix.len() { return false; }
+    let mut i = 0;
+    while i < prefix.len()
+        invariant
+            bytes@ == path.spec_bytes(),
+            prefix@ == ".chrono-harness/state/".spec_bytes(),
+            0 < prefix.len() <= bytes.len(),
+            i <= prefix.len(),
+            forall|j: int| 0 <= j < i ==> bytes@[j] == prefix@[j],
+        decreases prefix.len() - i,
+    {
+        if bytes[i] != prefix[i] {
+            assert(bytes@.take(prefix.len() as int)[i as int] != prefix@[i as int]);
+            return false;
+        }
+        i += 1;
+    }
+    assert(bytes@.take(prefix.len() as int) =~= prefix@);
+    (bytes[bytes.len() - 1] == 47) == directory
 }
 
 #[verifier::inline]
@@ -56,7 +66,7 @@ pub open spec fn maintenance_policy_fields(schema: &str, directory: &str, socket
 pub fn valid_maintenance_policy_fields(schema: &str, directory: &str, socket: &str) -> (valid: bool)
     ensures valid == maintenance_policy_fields(schema, directory, socket),
 {
-    identifiers::equal_text(schema, "chrono-unified-maintenance/v2")
+    str::eq(schema, "chrono-unified-maintenance/v2")
         && valid_maintenance_location(directory, true) && valid_maintenance_location(socket, false)
 }
 
