@@ -109,9 +109,52 @@ pub fn packs_original_compiler_stream_after_all_roots_pass() {
         invoke(&["main.rs"]).unwrap_err(),
         "Cargo compiler stdout changed after collection"
     );
-    fs::write(receipt, b"{}").unwrap();
+    fs::write(&receipt, b"{}").unwrap();
     assert_eq!(
         invoke(&["main.rs"]).unwrap_err(),
         "Cargo build receipt changed after collection"
     );
+
+    // The 12-root check has a 1 MiB stdout limit. Its uncompressed root
+    // records and receipt took 455,886 bytes, leaving 48 KiB per root for
+    // the hex stream. Exercise varied proof names across DEFLATE windows.
+    let mut report = String::from("{\n  \"func-details\": {\n");
+    for index in 0..5376 {
+        if index > 0 {
+            report.push_str(",\n");
+        }
+        report.push_str(&format!(
+            "    \"crate::module_{}::impl_{}::proof_{index}\": {{\n      \"obligation_proof_notes\": [],\n      \"failed_proof_notes\": []\n    }}",
+            index % 37,
+            index / 37,
+        ));
+    }
+    report.push_str("\n  }\n}\n");
+    let raw = report.as_bytes();
+    fs::write(cwd.join("stdout"), raw).unwrap();
+    let stdout = json!({"path":"stdout","size":raw.len(),"sha256":chrono_harness::sha256(raw)});
+    let original = serde_json::to_vec(&json!({"process":{"cwd":cwd,"stdout":stdout}})).unwrap();
+    fs::write(&receipt, &original).unwrap();
+    let reference =
+        json!({"path":receipt,"length":original.len(),"sha256":chrono_harness::sha256(&original)});
+    write_rows(&[("main.rs", &reference)]);
+    let bytes = invoke(&["main.rs"]).unwrap();
+    let archive: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(archive["receipt"]["process"]["stdout"], stdout);
+    let packed = chrono_harness::full::artifact_bytes(&archive, "cargo_stdout_zlib_hex").unwrap();
+    assert!(
+        packed.len() * 2 <= 48 * 1024,
+        "{} packed bytes",
+        packed.len()
+    );
+    // Use the existing bounded reader, including digest and length checks.
+    let restored = chrono_harness::full::expand_process(&json!({
+        "encoding":"chrono-retained-process/v2",
+        "stdout_zlib_hex":archive["cargo_stdout_zlib_hex"]["hex"],
+        "stdout_length":raw.len(),"stdout_sha256":stdout["sha256"],
+        "stderr_zlib_hex":"78da4bcecf2dc8cc492d52c82fca4ccfcc4bcce10200446d06db",
+        "stderr_length":stream.len(),"stderr_sha256":chrono_harness::sha256(stream)
+    }))
+    .unwrap();
+    assert_eq!(restored["stdout"].as_str().unwrap().as_bytes(), raw);
 }

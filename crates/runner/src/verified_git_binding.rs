@@ -924,8 +924,12 @@ impl<R: BindingReferenceRows> UniqueMatchRows for BindingMatches<'_, R> {
     spec fn matches(&self, index: int) -> bool {
         binding_reference_matches(self.rows, index, self.id)
     }
-    fn len(&self) -> usize { self.rows.len() }
-    fn matched(&self, index: usize) -> bool {
+    fn len(&self) -> (n: usize)
+        ensures n == self.rows.count(),
+    { self.rows.len() }
+    fn matched(&self, index: usize) -> (present: bool)
+        ensures present == binding_reference_matches(self.rows, index as int, self.id),
+    {
         match self.rows.id(index) {
             Some(text) => identifiers::equal_text(text, self.id),
             None => false,
@@ -1017,8 +1021,12 @@ struct CapturedMatches<'a, 'p, M: RegistryMembership> {
 impl<M: RegistryMembership> UniqueMatchRows for CapturedMatches<'_, '_, M> {
     spec fn count(&self) -> nat { self.paths@.len() }
     spec fn matches(&self, index: int) -> bool { self.values.has_path(self.paths@[index]) }
-    fn len(&self) -> usize { self.paths.len() }
-    fn matched(&self, index: usize) -> bool { self.values.contains_path(self.paths[index]) }
+    fn len(&self) -> (n: usize)
+        ensures n == self.paths@.len(),
+    { self.paths.len() }
+    fn matched(&self, index: usize) -> (present: bool)
+        ensures present == self.values.has_path(self.paths@[index as int]),
+    { self.values.contains_path(self.paths[index]) }
 }
 
 pub open spec fn unique_registry_index<M: RegistryMembership>(

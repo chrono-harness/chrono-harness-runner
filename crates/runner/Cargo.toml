@@ -39,6 +39,6 @@ serde_jcs = "=1.0.0"
 serde-content = { version = "=0.1.2", default-features = false, features = ["serde", "std"] }
 tempfile.workspace = true
 miniz_oxide = "=0.9.1"
-flate2 = { version = "1", default-features = false, features = ["zlib"] }
+libdeflater = "=1.27.1"
 soft-canonicalize = "0.5.6"
 verus_builtin_macros.workspace = true

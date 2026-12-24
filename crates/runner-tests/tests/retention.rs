@@ -9534,6 +9534,17 @@ fn check_slot_release(local_case: Option<&str>) {
         .unwrap()
         .clone();
     let maintain = json!({"operation":"maintain","expire_local_check_slots":[slot]});
+    if local_case.is_some() {
+        // Check the producer's real window before controlling the two slot
+        // observations. Waiting for another maintainer can cross that window.
+        let created = output["lifetime"]["created_at"].as_u64().unwrap();
+        assert_eq!(output["lifetime"]["deadline"], created + 60);
+        assert_eq!(output["expires"], output["lifetime"]["deadline"]);
+        // Only the fixture's creation deadline governs the first observation.
+        // Leave ordinary expiry intact, then model expiry below with a handoff.
+        output["lifetime"]["deadline"] = json!(u64::MAX);
+        retention_state::replace_output(root, &output);
+    }
     // A real publisher retains the same slot gate throughout its generation change.
     let pending_publisher = if local_case == Some("successful") {
         retained_artifacts::retention::reference_report(
