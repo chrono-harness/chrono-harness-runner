@@ -1,11 +1,7 @@
 //! The original Cargo archive command and its separately selectable native regression.
 #![allow(unexpected_cfgs)]
-#[cfg(verus_keep_ghost)]
-use super::identifiers;
 #[cfg(not(verus_keep_ghost))]
 use chrono_harness::route_evidence::pack_cargo_roots_with_path_error;
-#[cfg(not(verus_keep_ghost))]
-use chrono_identifiers as identifiers;
 #[cfg(not(verus_keep_ghost))]
 use std::{
     ffi::{OsStr, OsString},
@@ -120,7 +116,7 @@ pub(crate) fn run_case<F>(name: Option<&str>, test: F) -> (code: u8)
         else { code == 2 },
 {
     match name {
-        Some(s) if identifiers::equal_text(s, PACK_CASE) => { test(); 0 }
+        Some(s) if str::eq(s, PACK_CASE) => { test(); 0 }
         _ => 2,
     }
 }
@@ -136,11 +132,11 @@ pub(crate) fn archive_frame(error: &str, relative: bool) -> (frame: Option<(usiz
         else if relative { Some((97usize, 8usize)) }
         else { None }),
 {
-    if identifiers::equal_text(error, "Cargo build receipt changed after collection") { Some((92, 16)) }
-    else if identifiers::equal_text(error, "Cargo proof roots were collected from different builds") { Some((95, 12)) }
-    else if identifiers::equal_text(error, "duplicate collected Cargo source root") { Some((99, 12)) }
-    else if identifiers::equal_text(error, "Cargo proof root selection differs from its registration") { Some((102, 8)) }
-    else if identifiers::equal_text(error, "Cargo compiler stdout changed after collection") { Some((106, 8)) }
+    if str::eq(error, "Cargo build receipt changed after collection") { Some((92, 16)) }
+    else if str::eq(error, "Cargo proof roots were collected from different builds") { Some((95, 12)) }
+    else if str::eq(error, "duplicate collected Cargo source root") { Some((99, 12)) }
+    else if str::eq(error, "Cargo proof root selection differs from its registration") { Some((102, 8)) }
+    else if str::eq(error, "Cargo compiler stdout changed after collection") { Some((106, 8)) }
     else if relative { Some((97, 8)) }
     else { None }
 }

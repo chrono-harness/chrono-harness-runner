@@ -11,9 +11,6 @@ mod checkout_policy;
 #[cfg(verus_keep_ghost)]
 use checkout_policy as policy;
 #[cfg(verus_keep_ghost)]
-#[path = "../../proofs/identifiers/src/lib.rs"]
-mod identifiers;
-#[cfg(verus_keep_ghost)]
 #[path = "../../../.chrono-harness/runner-check/src/native.rs"]
 mod native;
 #[cfg(any(verus_keep_ghost, test))]
@@ -86,6 +83,28 @@ fn a_single_unknown_argument_does_not_start_the_native_pipeline(first: &str)
 {
     let kind = checkout_policy::invocation(1, first, "");
     assert(kind is Usage);
+}
+
+#[cfg(verus_keep_ghost)]
+fn byte_comparisons_reject_prefixes_and_use_the_first_complete_marker() {
+    let names = vec![vec![255u8, 65u8]];
+    let prefix = checkout_policy::requested_root(&names, &[255u8]);
+    let exact = checkout_policy::requested_root(&names, &[255u8, 65u8]);
+    let other = checkout_policy::same_bytes(&[65u8, 255u8], &[65u8, 254u8]);
+    assert(!prefix && exact && !other);
+    let head = checkout_policy::same_bytes(&[254u8, 65u8], &[255u8, 65u8]);
+    let empty = checkout_policy::same_bytes(&[], &[]);
+    assert(!head && empty);
+    let version = vec![255u8, 45,97,108,112,104,97,46, 45,97,108,112,104,97,46];
+    let first = checkout_policy::stable_version_end(&version);
+    assert(version@.subrange(1, 8) =~= seq![45u8,97u8,108u8,112u8,104u8,97u8,46u8]);
+    assert(!checkout_policy::alpha_at(version@, 0)) by {
+        assert(version@.subrange(0, 7)[0] == 255u8);
+    }
+    assert(checkout_policy::alpha_at(version@, 1));
+    assert(first == 1);
+    let incomplete = checkout_policy::stable_version_end(&[45u8,97,108,112,104,97]);
+    assert(incomplete == 6);
 }
 
 #[cfg(verus_keep_ghost)]

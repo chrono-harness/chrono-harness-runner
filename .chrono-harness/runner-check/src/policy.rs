@@ -5,11 +5,6 @@ use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[cfg(verus_keep_ghost)]
-use super::identifiers;
-#[cfg(not(verus_keep_ghost))]
-use chrono_identifiers as identifiers;
-
 verus! {
 /// Presence and nonemptiness are separate requirements for environment values.
 pub fn required_value<T, E, F>(input: Option<T>, missing: F) -> (out: Result<T, E>)
@@ -135,8 +130,8 @@ pub fn native_script(argc: usize, first: &str) -> (mode: NativeScript)
         else if argc >= 3 && first@ == "--pack-cargo-roots"@ { NativeScript::CargoArchive }
         else { NativeScript::Retention }),
 {
-    if argc == 1 && identifiers::equal_text(first, "--development") { NativeScript::Development }
-    else if argc >= 3 && identifiers::equal_text(first, "--pack-cargo-roots") { NativeScript::CargoArchive }
+    if argc == 1 && str::eq(first, "--development") { NativeScript::Development }
+    else if argc >= 3 && str::eq(first, "--pack-cargo-roots") { NativeScript::CargoArchive }
     else { NativeScript::Retention }
 }
 
@@ -151,10 +146,10 @@ pub fn invocation(argc: usize, first: &str, second: &str) -> (kind: Invocation)
     ),
 {
     if argc == 0 { Invocation::Development }
-    else if argc == 1 && identifiers::equal_text(first, "--native") { Invocation::Native }
-    else if argc >= 2 && identifiers::equal_text(first, "--cargo-verus-roots") { Invocation::Proofs }
-    else if argc == 4 && identifiers::equal_text(first, "--scoped") { Invocation::Scoped }
-    else if identifiers::equal_text(first, "--maintain") && (argc == 1 || (argc == 3 && identifiers::equal_text(second, "--keep-seconds"))) { Invocation::Maintenance }
+    else if argc == 1 && str::eq(first, "--native") { Invocation::Native }
+    else if argc >= 2 && str::eq(first, "--cargo-verus-roots") { Invocation::Proofs }
+    else if argc == 4 && str::eq(first, "--scoped") { Invocation::Scoped }
+    else if str::eq(first, "--maintain") && (argc == 1 || (argc == 3 && str::eq(second, "--keep-seconds"))) { Invocation::Maintenance }
     else { Invocation::Usage }
 }
 
@@ -167,7 +162,7 @@ pub fn requested_root(requests: &[Vec<u8>], root: &[u8]) -> (selected: bool)
             forall|j: int| 0 <= j < i ==> #[trigger] requests@[j]@ != root@,
         decreases requests.len() - i,
     {
-        if identifiers::equal_bytes(requests[i].as_slice(), root) { return true; }
+        if same_bytes(requests[i].as_slice(), root) { return true; }
         i += 1;
     }
     false
@@ -200,9 +195,23 @@ pub fn route_progress<C, E, F>(collecting: bool, command: C, redirect: F) -> (ou
     }
 }
 
-pub fn same_parent(observed: &[u8], expected: &[u8]) -> (matches: bool)
+pub fn same_bytes(observed: &[u8], expected: &[u8]) -> (matches: bool)
     ensures matches == (observed@ == expected@),
-{ identifiers::equal_bytes(observed, expected) }
+{
+    if observed.len() != expected.len() { return false; }
+    let mut end = observed.len();
+    while end > 0
+        invariant
+            end <= observed.len() == expected.len(),
+            forall|j: int| end <= j < observed.len() ==> observed[j] == expected[j],
+        decreases end,
+    {
+        end -= 1;
+        if observed[end] != expected[end] { return false; }
+    }
+    assert(observed@ =~= expected@);
+    true
+}
 
 #[cfg(verus_keep_ghost)]
 pub open spec fn receipt_id(id: Seq<char>) -> bool {
@@ -227,13 +236,13 @@ pub fn report_actions(status: &str, rows: &[(String, String)]) -> (actions: (boo
         decreases rows.len() - i,
     {
         let id = rows[i].0.as_str();
-        if identifiers::equal_text(rows[i].1.as_str(), "passed") {
-            let verified = identifiers::equal_text(id, "runner.verify");
+        if str::eq(rows[i].1.as_str(), "passed") {
+            let verified = str::eq(id, "runner.verify");
             runner = runner || verified;
-            receipts = receipts || verified || identifiers::equal_text(id, "verify.shallow-reads")
-                || identifiers::equal_text(id, "verify.shallow-reads-tests")
-                || identifiers::equal_text(id, "verify.resource-limits") || identifiers::equal_text(id, "verify.resource-limits-tests")
-                || identifiers::equal_text(id, "verify.sealed-member") || identifiers::equal_text(id, "verify.sealed-member-tests");
+            receipts = receipts || verified || str::eq(id, "verify.shallow-reads")
+                || str::eq(id, "verify.shallow-reads-tests")
+                || str::eq(id, "verify.resource-limits") || str::eq(id, "verify.resource-limits-tests")
+                || str::eq(id, "verify.sealed-member") || str::eq(id, "verify.sealed-member-tests");
         }
         proof {
             if !runner {
@@ -245,7 +254,7 @@ pub fn report_actions(status: &str, rows: &[(String, String)]) -> (actions: (boo
         }
         i += 1;
     }
-    (identifiers::equal_text(status, "passed") && runner, receipts)
+    (str::eq(status, "passed") && runner, receipts)
 }
 
 pub fn tag_version_start(tag: &[u8]) -> (start: usize)
@@ -271,7 +280,7 @@ pub fn stable_version_end(bytes: &[u8]) -> (end: usize)
         if bytes.len() - i >= 7 {
             let marker: &[u8] = &[45u8,97u8,108u8,112u8,104u8,97u8,46u8];
             let part = &bytes[i..i+7];
-            if identifiers::equal_bytes(part, marker) { return i; }
+            if same_bytes(part, marker) { return i; }
         }
         i += 1;
     }

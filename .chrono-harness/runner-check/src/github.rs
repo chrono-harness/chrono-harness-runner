@@ -1,11 +1,9 @@
 //! GitHub's two-runner checkout check and tag/build/publish jobs.
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
-use super::{identifiers, policy};
+use super::policy;
 #[cfg(not(verus_keep_ghost))]
 use crate::{Failure, policy, succeeded};
-#[cfg(not(verus_keep_ghost))]
-use chrono_identifiers as identifiers;
 #[cfg(not(verus_keep_ghost))]
 use serde_json::Value;
 use std::{
@@ -47,7 +45,7 @@ pub(crate) fn from_event<T, E, P, B>(event: &str, pull: P, other: B) -> (out: Re
         event@ != "pull_request"@ ==> other.requires(()),
     ensures if event@ == "pull_request"@ { pull.ensures((), out) } else { other.ensures((), out) },
 {
-    if identifiers::equal_text(event, "pull_request") { pull() } else { other() }
+    if str::eq(event, "pull_request") { pull() } else { other() }
 }
 
 /// First parent is the comparison base only for a merge of the expected PR head.
@@ -70,7 +68,7 @@ pub(crate) fn check_base<T, E, S, H>(first: Result<T, E>, second: S, head: H, mi
     let base = first?;
     let observed = second()?;
     let expected = head()?;
-    if policy::same_parent(&observed, &expected) { Ok(base) } else { Err(mismatch) }
+    if policy::same_bytes(&observed, &expected) { Ok(base) } else { Err(mismatch) }
 }
 
 /// Unknown jobs cannot start any checkout, build or publication operation.
@@ -88,10 +86,10 @@ pub(crate) fn dispatch_job<E, C, S, B, P>(name: &str, check: C, source: S, build
         else if name@ == "release-publish"@ { publish.ensures((), out) }
         else { out == Err::<(), E>(unknown) },
 {
-    if identifiers::equal_text(name, "check") { check() }
-    else if identifiers::equal_text(name, "release-source") { source() }
-    else if identifiers::equal_text(name, "release-build") { build() }
-    else if identifiers::equal_text(name, "release-publish") { publish() }
+    if str::eq(name, "check") { check() }
+    else if str::eq(name, "release-source") { source() }
+    else if str::eq(name, "release-build") { build() }
+    else if str::eq(name, "release-publish") { publish() }
     else { Err(unknown) }
 }
 
@@ -128,7 +126,7 @@ pub(crate) fn package_version<'a>(rows: &[(&str, Option<&'a str>)]) -> (out: Opt
             #[trigger] rows@[j].0@ != "chrono-harness"@,
         decreases rows.len() - i,
     {
-        if identifiers::equal_text(rows[i].0, "chrono-harness") { return rows[i].1; }
+        if str::eq(rows[i].0, "chrono-harness") { return rows[i].1; }
         i += 1;
     }
     None

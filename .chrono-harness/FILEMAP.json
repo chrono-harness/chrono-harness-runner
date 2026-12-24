@@ -5927,10 +5927,6 @@
             "operation": "verify.blob-metadata-tests"
           },
           {
-            "path": "crates/runner-tests/tests/check_workflow.rs",
-            "operation": "verify.check-workflow"
-          },
-          {
             "path": "crates/runner/src/checkout.rs",
             "operation": "verify.git-inventory"
           }
