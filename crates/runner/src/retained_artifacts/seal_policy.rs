@@ -5,6 +5,8 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 use super::SealError;
+#[cfg(verus_keep_ghost)]
+use super::{previous_colon, regular_file, same_data, stamp_data_end};
 #[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize};
 
@@ -64,19 +66,6 @@ pub(crate) fn persist_seal<S, F, G>(step: Result<(), SealError>, tree: bool,
             Ok(true)
         },
     }
-}
-
-/// Last colon strictly before the supplied endpoint, or -1 when absent.
-pub open spec fn previous_colon(stamp: Seq<u8>, end: int) -> int
-    decreases end,
-{
-    if end <= 0 || end > stamp.len() { -1 }
-    else if stamp[end - 1] == 58 { end - 1 }
-    else { previous_colon(stamp, end - 1) }
-}
-
-pub open spec fn stamp_data_end(stamp: Seq<u8>) -> int {
-    previous_colon(stamp, previous_colon(stamp, stamp.len() as int))
 }
 
 fn last_colon(stamp: &[u8], end: usize) -> (found: Option<usize>)
@@ -139,23 +128,12 @@ fn same_bytes(left: &[u8], right: &[u8]) -> (same: bool)
     same_prefix(left, right, left.len())
 }
 
-pub open spec fn regular_file(identity: Seq<u8>) -> bool {
-    identity.len() >= 5 && identity[identity.len() - 5] == 58
-        && identity[identity.len() - 4] == 102 && identity[identity.len() - 3] == 105
-        && identity[identity.len() - 2] == 108 && identity[identity.len() - 1] == 101
-}
-
 fn regular_file_identity(identity: &[u8]) -> (file: bool)
     ensures file == regular_file(identity@),
 {
     let n = identity.len();
     n >= 5 && identity[n - 5] == 58 && identity[n - 4] == 102
         && identity[n - 3] == 105 && identity[n - 2] == 108 && identity[n - 1] == 101
-}
-
-pub open spec fn same_data(left: Seq<u8>, right: Seq<u8>) -> bool {
-    let end = stamp_data_end(left);
-    end >= 0 && end == stamp_data_end(right) && left.take(end) =~= right.take(end)
 }
 
 /// Compare the sealed and observed bytes before any member can be unlinked.
