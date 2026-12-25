@@ -14,8 +14,166 @@ use std::io::{BufRead, Read, Write};
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
+
+/// Only the receipt arm may expand a process. Never expose a decoder error.
+pub(crate) fn trace_request<T, G, R>(
+    process: Option<T>, facts: Option<T>, unavailable: Option<String>, gap: G, read: R,
+) -> (out: Result<T, String>)
+    where G: FnOnce(String) -> T, R: FnOnce(T, Option<T>) -> Result<T, String>,
+    requires
+        unavailable is Some ==> gap.requires((unavailable->Some_0,)),
+        unavailable is None && process is Some ==> read.requires((process->Some_0, facts)),
+    ensures match unavailable {
+        Some(reason) => if process is None && facts is None && (
+            reason@ == "restricted"@ || reason@ == "expired"@ || reason@ == "missing"@
+        ) {
+            out is Ok && gap.ensures((reason,), out->Ok_0)
+        } else {
+            out is Err && out->Err_0@ == "E_PROCESS_TRACE: inconsistent availability"@
+        },
+        None => match process {
+            None => out is Err && out->Err_0@ == "E_PROCESS_TRACE: missing receipt"@,
+            Some(p) => match out {
+                Ok(value) => read.ensures((p, facts), Ok(value)),
+                Err(error) => error@ == "E_PROCESS_TRACE: inconsistent receipt"@
+                    && exists|cause: String| #[trigger] read.ensures((p, facts), Err(cause)),
+            },
+        },
+    },
+{
+    if let Some(reason) = unavailable {
+        if process.is_some() || facts.is_some()
+            || !(identifiers::equal_text(reason.as_str(), "restricted")
+                || identifiers::equal_text(reason.as_str(), "expired")
+                || identifiers::equal_text(reason.as_str(), "missing")) {
+            return Err("E_PROCESS_TRACE: inconsistent availability".to_string());
+        }
+        return Ok(gap(reason));
+    }
+    let p = match process {
+        None => return Err("E_PROCESS_TRACE: missing receipt".to_string()),
+        Some(p) => p,
+    };
+    let result = read(p, facts);
+    assert(read.ensures((p, facts), result));
+    match result {
+        Ok(value) => Ok(value),
+        Err(_) => Err("E_PROCESS_TRACE: inconsistent receipt".to_string()),
+    }
+}
+
+pub(crate) struct TraceWrite<'a> {
+    pub(crate) bytes: usize,
+    pub(crate) digest: &'a str,
+    pub(crate) complete: bool,
+    pub(crate) errno: Option<i32>,
+}
+
+/// A partial write may have an OS error. Only a complete write binds all stdin.
+pub(crate) open spec fn write_matches(stdin: &str, write: Option<TraceWrite>) -> bool {
+    match write {
+        None => true,
+        Some(w) => identifiers::digest_format(w.digest.spec_bytes())
+            && (w.bytes == 0 ==> w.digest@ == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"@)
+            && (w.complete ==> w.digest@ == stdin@ && w.errno is None),
+    }
+}
+
+pub(crate) fn valid_trace_write(stdin: &str, write: Option<TraceWrite>) -> (valid: bool)
+    ensures valid == write_matches(stdin, write),
+{
+    let w = match write { None => return true, Some(w) => w };
+    identifiers::valid_digest_text(w.digest)
+        && (w.bytes != 0 || identifiers::equal_text(w.digest,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
+        && (!w.complete || (identifiers::equal_text(w.digest, stdin) && w.errno.is_none()))
+}
+
+/// Stream hashes are observations of the supplied bytes, in stdout/stderr order.
+pub(crate) fn trace_integrity<H>(
+    stdin: &str, executable: &str, stdout: (&[u8], &str), stderr: (&[u8], &str),
+    write: Option<TraceWrite>, hash: H,
+) -> (valid: bool)
+    where H: Fn(&[u8]) -> String,
+    requires hash.requires((stdout.0,)), hash.requires((stderr.0,)),
+    ensures if !identifiers::digest_format(stdin.spec_bytes())
+        || !identifiers::digest_format(executable.spec_bytes()) {
+        !valid
+    } else {
+        exists|first: String| #[trigger] hash.ensures((stdout.0,), first)
+            && if first@ != stdout.1@ { !valid } else {
+                exists|second: String| #[trigger] hash.ensures((stderr.0,), second)
+                    && valid == (second@ == stderr.1@ && write_matches(stdin, write))
+            }
+    },
+{
+    if !identifiers::valid_digest_text(stdin) || !identifiers::valid_digest_text(executable) {
+        return false;
+    }
+    let first = hash(stdout.0);
+    assert(hash.ensures((stdout.0,), first));
+    if !identifiers::equal_text(first.as_str(), stdout.1) { return false; }
+    let second = hash(stderr.0);
+    assert(hash.ensures((stderr.0,), second));
+    identifiers::equal_text(second.as_str(), stderr.1) && valid_trace_write(stdin, write)
+}
+
+/// Only the bounded public process code may escape the structured error.
+pub(crate) open spec fn public_code(code: Seq<u8>) -> bool {
+    9 <= code.len() <= 64 && code.take(9) == "E_PROCESS".spec_bytes()
+        && forall|i: int| 0 <= i < code.len() ==> {
+            let byte = #[trigger] code[i];
+            byte == 95 || 65 <= byte <= 90
+        }
+}
+
+fn trace_code(code: &[u8]) -> (valid: bool)
+    ensures valid == public_code(code@),
+{
+    let prefix = "E_PROCESS".as_bytes();
+    proof { reveal_strlit("E_PROCESS"); }
+    if code.len() < 9 || code.len() > 64 || !identifiers::equal_bytes(&code[0..9], prefix) {
+        return false;
+    }
+    let mut i = 0;
+    while i < code.len()
+        invariant i <= code.len(), forall|j: int| 0 <= j < i ==> {
+            let byte = #[trigger] code@[j];
+            byte == 95 || 65 <= byte <= 90
+        },
+        decreases code.len() - i,
+    {
+        let byte = code[i];
+        if byte != b'_' && !(b'A' <= byte && byte <= b'Z') { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub(crate) fn trace_projection<'a, T, F>(valid: bool, code: Option<&'a str>, render: F)
+    -> (out: Result<T, String>)
+    where F: FnOnce(Option<&'a str>) -> T,
+    requires valid ==> forall|c: Option<&'a str>| #[trigger] render.requires((c,)),
+    ensures if !valid {
+        out is Err && out->Err_0@ == "invalid process digests"@
+    } else {
+        out is Ok && render.ensures((match code {
+            Some(s) if public_code(s.spec_bytes()) => Some(s),
+            _ => None,
+        },), out->Ok_0)
+    },
+{
+    if !valid { return Err("invalid process digests".to_string()); }
+    let safe = match code {
+        Some(s) => if trace_code(s.as_bytes()) { Some(s) } else { None },
+        None => None,
+    };
+    Ok(render(safe))
+}
 
 pub(crate) enum UnitTestsError {
     InvalidId,
@@ -249,20 +407,13 @@ impl Operation {
                 process,
                 request_git_facts,
                 unavailable,
-            } => {
-                if let Some(gap) = unavailable {
-                    if process.is_some()
-                        || request_git_facts.is_some()
-                        || !matches!(gap.as_str(), "restricted" | "expired" | "missing")
-                    {
-                        return Err("E_PROCESS_TRACE: inconsistent availability".into());
-                    }
-                    return Ok(json!({"state":"unknown","gap":gap}));
-                }
-                let process = process.ok_or("E_PROCESS_TRACE: missing receipt")?;
-                process_trace(process, request_git_facts.as_ref().unwrap_or(&Value::Null))
-                    .map_err(|_| "E_PROCESS_TRACE: inconsistent receipt".into())
-            }
+            } => trace_request(
+                process,
+                request_git_facts,
+                unavailable,
+                |gap| json!({"state":"unknown","gap":gap}),
+                |process, facts| process_trace(process, facts.as_ref().unwrap_or(&Value::Null)),
+            ),
             Operation::ExpandRecord { record } => crate::full::expand_record(&record),
             Operation::ObserveRecord { record } => {
                 let record = crate::full::expand_record(&record)?;
@@ -378,48 +529,38 @@ impl Operation {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a5e201f94ceeb39a2ed26240916a79b7cb9a52e24c888b1124f898c1cb9bb00b Bind Git reference expansion, serde, SHA-256 and JSON fields to trace_integrity and trace_projection.
 fn process_trace(process: Value, facts: &Value) -> Result<Value, String> {
     let process = crate::full::resolve_git_process(process, facts)?;
     let p = crate::ProcessResult::deserialize(crate::full::expand_process(&process)?)
         .map_err(|e| e.to_string())?;
-    let digest = |s: &str| {
-        s.len() == 64
-            && s.bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    };
-    if !digest(&p.stdin_sha256)
-        || !digest(&p.sha256)
-        || crate::sha256(&p.stdout_bytes) != p.stdout_sha256
-        || crate::sha256(&p.stderr_bytes) != p.stderr_sha256
-        || p.stdin_write.as_ref().is_some_and(|w| {
-            !digest(&w.sha256)
-                || (w.bytes == 0 && w.sha256 != crate::sha256(&[]))
-                || (w.complete && w.sha256 != p.stdin_sha256)
-                || (w.complete && w.errno.is_some())
-        })
-    {
-        return Err("invalid process digests".into());
-    }
+    let valid = trace_integrity(
+        &p.stdin_sha256,
+        &p.sha256,
+        (&p.stdout_bytes, &p.stdout_sha256),
+        (&p.stderr_bytes, &p.stderr_sha256),
+        p.stdin_write.as_ref().map(|w| TraceWrite {
+            bytes: w.bytes,
+            digest: &w.sha256,
+            complete: w.complete,
+            errno: w.errno,
+        }),
+        crate::sha256,
+    );
     // No command, environment, paths or untrusted error text leave this projection.
-    let code = p
-        .failure_record
-        .as_ref()
-        .map(|f| f.error.code.as_str())
-        .filter(|code| {
-            code.starts_with("E_PROCESS")
-                && code.len() <= 64
-                && code.bytes().all(|b| b == b'_' || b.is_ascii_uppercase())
-        });
-    Ok(json!({
-        "state":"observed","executable_sha256":p.sha256,"launcher_pid":p.launcher_pid,
-        "child_pid":p.child_pid,"declared_stdin_sha256":p.stdin_sha256,
-        "stdin_write":p.stdin_write,"stdin_read":"unknown",
-        "stdout_sha256":p.stdout_sha256,"stderr_sha256":p.stderr_sha256,
-        "stdout_complete":p.stdout_complete,"stderr_complete":p.stderr_complete,
-        "exit_code":p.exit_code,"exit_signal":p.exit_signal,
-        "owned_work_joined":p.owned_work_joined,"failure_code":code,
-        "failure_sha256":p.failure.map(|error| crate::sha256(error.as_bytes())),
-    }))
+    let code = p.failure_record.as_ref().map(|f| f.error.code.as_str());
+    trace_projection(valid, code, |code| {
+        json!({
+            "state":"observed","executable_sha256":p.sha256,"launcher_pid":p.launcher_pid,
+            "child_pid":p.child_pid,"declared_stdin_sha256":p.stdin_sha256,
+            "stdin_write":p.stdin_write,"stdin_read":"unknown",
+            "stdout_sha256":p.stdout_sha256,"stderr_sha256":p.stderr_sha256,
+            "stdout_complete":p.stdout_complete,"stderr_complete":p.stderr_complete,
+            "exit_code":p.exit_code,"exit_signal":p.exit_signal,
+            "owned_work_joined":p.owned_work_joined,"failure_code":code,
+            "failure_sha256":p.failure.map(|error| crate::sha256(error.as_bytes())),
+        })
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]

@@ -2577,6 +2577,66 @@ fn process_trace_distinguishes_pipe_writes_from_reads_and_hides_private_data() {
     let success = trace(request(&value!(recovered)));
     assert_eq!(success["Ok"]["stdin_write"]["bytes"], 0);
     assert!(success["Ok"]["failure_code"].is_null());
+    let inconsistent = value!({"Err":"E_PROCESS_TRACE: inconsistent receipt"});
+    let mut reference = value!(recovered);
+    let environment = reference
+        .as_object_mut()
+        .unwrap()
+        .remove("environment")
+        .unwrap();
+    let environment_digest = wire::digest(&environment).unwrap();
+    reference["environment_from_request"] = value!(0);
+    reference["environment_digest"] = value!(environment_digest);
+    assert_eq!(trace(request(&reference)), inconsistent);
+    let mut linked = request(&reference);
+    linked["request_git_facts"] = value!({"processes":[{
+        "environment":environment,"environment_digest":environment_digest
+    }]});
+    assert_eq!(trace(linked.clone()), success);
+    linked["request_git_facts"]["processes"][0]["environment"] = value!({});
+    assert_eq!(trace(linked), inconsistent);
+    let mut complete = value!(recovered);
+    complete["stdin_write"]["errno"] = value!(libc::EPIPE);
+    assert_eq!(trace(request(&complete)), inconsistent);
+    // Both digests agree, but zero bytes cannot have this digest.
+    let mut wrong_empty = value!(recovered);
+    wrong_empty["stdin_sha256"] = value!(sha256(b"x"));
+    wrong_empty["stdin_write"]["sha256"] = value!(sha256(b"x"));
+    assert_eq!(trace(request(&wrong_empty)), inconsistent);
+    let mut wrong_full = value!(recovered);
+    wrong_full["stdin_sha256"] = value!(sha256(b"x"));
+    assert_eq!(trace(request(&wrong_full)), inconsistent);
+    for key in ["stdin_sha256", "sha256", "stdout_sha256", "stderr_sha256"] {
+        let mut wrong = value!(recovered);
+        wrong[key] = value!("G".repeat(64));
+        assert_eq!(trace(request(&wrong)), inconsistent, "{key}");
+    }
+    let mut malformed = record.clone();
+    malformed["stdin_write"]["sha256"] = value!("A".repeat(64));
+    assert_eq!(trace(request(&malformed)), inconsistent);
+    let limit = format!("E_PROCESS{}", "_".repeat(55));
+    for (code, visible) in [
+        ("E_PROCESS", true),
+        ("E_PROCESS_STDOUT", true),
+        (&limit, true),
+        (&format!("{limit}_"), false),
+        ("E_PROCES", false),
+        ("X_PROCESS", false),
+        ("E_PROCESS_7", false),
+        ("E_PROCESS_private", false),
+        ("E_PROCESS_é", false),
+    ] {
+        let mut failed = value!(recovered);
+        failed["failure"] = value!("private detail");
+        failed["failure_record"] = value!({
+            "schema":"chrono-error/v1",
+            "error":{"type":"domain","code":code,"message":"private detail","context":{}}
+        });
+        let reply = trace(request(&failed));
+        assert_eq!(reply["Ok"]["failure_code"], value!(visible.then_some(code)));
+        assert_eq!(reply["Ok"]["failure_sha256"], sha256(b"private detail"));
+        assert!(!reply.to_string().contains("private detail"));
+    }
     assert_eq!(trace(request(&record)), result);
     record.as_object_mut().unwrap().remove("stdin_write");
     assert!(trace(request(&record))["Ok"]["stdin_write"].is_null());
@@ -2584,10 +2644,29 @@ fn process_trace_distinguishes_pipe_writes_from_reads_and_hides_private_data() {
     let invalid = trace(request(&record));
     assert!(invalid["Err"].is_string());
     assert!(!invalid.to_string().contains("private-digest"));
+    let unavailable = value!({"Err":"E_PROCESS_TRACE: inconsistent availability"});
+    let missing = value!({"Err":"E_PROCESS_TRACE: missing receipt"});
+    assert_eq!(trace(value!({"operation":"process-trace"})), missing);
+    assert_eq!(
+        trace(value!({"operation":"process-trace","request_git_facts":{}})),
+        missing
+    );
+    for reason in ["", "Expired", "missing ", "restricted\u{0}"] {
+        assert_eq!(
+            trace(value!({"operation":"process-trace","unavailable":reason})),
+            unavailable
+        );
+    }
     for reason in ["restricted", "expired", "missing"] {
         let gap = trace(value!({"operation":"process-trace","unavailable":reason}));
         assert_eq!(gap["Ok"], value!({"state":"unknown","gap":reason}));
-        assert!(trace(value!({"operation":"process-trace","unavailable":reason,"process":record}))["Err"].is_string());
+        // A contradictory declaration takes precedence over a malformed receipt.
+        for extra in [value!({"process":record}), value!({"request_git_facts":{}})] {
+            let mut frame = extra;
+            frame["operation"] = value!("process-trace");
+            frame["unavailable"] = value!(reason);
+            assert_eq!(trace(frame), unavailable);
+        }
     }
 }
 
