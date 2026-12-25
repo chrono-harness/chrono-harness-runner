@@ -9577,6 +9577,34 @@ fn check_slot_release(local_case: Option<&str>) {
     output["expires"] = json!(2);
     retention_state::replace_output(root, &output);
     if local_case.is_some() {
+        // Maintenance can wait longer than the input's creation window. Model
+        // reader admission separately from the expired report and restore the
+        // producer's actual record before observing maintenance with the lease.
+        let acquire_reader = || {
+            let original = ledger(root)["outputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == child_id)
+                .unwrap()
+                .clone();
+            let birth = original["lifetime"]["created_at"].as_u64().unwrap();
+            assert_eq!(original["lifetime"]["deadline"], birth + 60);
+            assert_eq!(original["expires"], original["lifetime"]["deadline"]);
+            let mut input = original.clone();
+            let mut set_birth = |at: u64| {
+                input["lifetime"] = json!({"created_at":at,"deadline":at + 60});
+                input["expires"] = json!(at + 60);
+                retention_state::replace_output(root, &input);
+            };
+            set_birth(1);
+            let error = inv.consume(&child_id).err().unwrap();
+            assert!(error.contains(&format!("output creation deadline closed: {child_id}")));
+            set_birth(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs());
+            let reader = inv.consume(&child_id).unwrap();
+            retention_state::replace_output(root, &original);
+            reader
+        };
         assert!(root.join(slot).exists());
         assert_eq!(observe()["status"], "retained");
         inv.reference("pending-handoff", &[]).unwrap();
@@ -9613,7 +9641,7 @@ fn check_slot_release(local_case: Option<&str>) {
             let other = ".chrono-harness/state/absent.json";
             let request =
                 json!({"operation":"observe-maintenance","expire_local_check_slots":[slot,other]});
-            let busy = inv.consume(&child_id).unwrap();
+            let busy = acquire_reader();
             let (_, blocked) = observed_maintenance(root, request.clone());
             assert_eq!(
                 blocked["local_check_slots"][slot]["status"],
@@ -9664,7 +9692,7 @@ fn check_slot_release(local_case: Option<&str>) {
             assert!(ledger(root)["roots"].get(&role).is_none());
             return;
         }
-        let reader = inv.consume(&child_id).unwrap();
+        let reader = acquire_reader();
         let busy = observe();
         assert_eq!(busy["status"], "not-established", "{busy}");
         assert!(root.join(slot).is_file());

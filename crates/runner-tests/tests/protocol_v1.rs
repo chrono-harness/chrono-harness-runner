@@ -2569,6 +2569,8 @@ fn process_trace_distinguishes_pipe_writes_from_reads_and_hides_private_data() {
     assert_eq!(observed["stdin_read"], "unknown");
     assert_eq!(observed["declared_stdin_sha256"], sha256(&input));
     assert_eq!(observed["exit_code"], 0);
+    assert_ne!(first.stdout_sha256, first.stderr_sha256);
+    assert_eq!(observed["stdout_sha256"], first.stdout_sha256);
     assert_eq!(observed["stderr_sha256"], first.stderr_sha256);
     for secret in ["private-environment", "original stdout", PROCESS_FIXTURE] {
         assert!(!result.to_string().contains(secret));
@@ -2640,6 +2642,9 @@ fn process_trace_distinguishes_pipe_writes_from_reads_and_hides_private_data() {
     assert_eq!(trace(request(&record)), result);
     record.as_object_mut().unwrap().remove("stdin_write");
     assert!(trace(request(&record))["Ok"]["stdin_write"].is_null());
+    let mut malformed_declaration = record.clone();
+    malformed_declaration["stdin_sha256"] = value!("G".repeat(64));
+    assert_eq!(trace(request(&malformed_declaration)), inconsistent);
     record["stderr_sha256"] = value!("private-digest");
     let invalid = trace(request(&record));
     assert!(invalid["Err"].is_string());
