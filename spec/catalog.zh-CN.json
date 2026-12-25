@@ -101,6 +101,20 @@
       ]
     },
     {
+      "id": "runner/first-registration-source-coverage",
+      "title": "首次登记时识别未变化的源码",
+      "behavior": "没有既往登记时，调用方可在限定范围内调用 source-coverage-v1，通过 adoption 提供实际基线提交和首次登记的检查配置路径。Runner 通过已观察到的 Git 绑定读取该检查配置、基线树和候选树，previous 保持为 null。",
+      "acceptance": [
+        "必须启用严格分类，实际基线提交必须与固定的 adoption_base 一致，基线中不得已有检查配置、宿主配置、文件登记表或项目登记表。若存在 canonical_check.initial_profile，检查配置路径必须与其完全一致。仅当该字段缺失时，才与限定范围内的 canonical_check.profile 精确匹配。",
+        "对于未分类的非 Rust 文件，只有两棵树中的路径、常规文件的 Git 模式（100644 或 100755）和 blob 对象 ID 均相同时，才视为已有文件。保留所有显式验证声明，对其余文件照常检查。",
+        "请求未提供 adoption 时，沿用原有的源码库存和证明要求。"
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/458"
+      ]
+    },
+    {
       "id": "runner/direct-verifier-library",
       "title": "接纳 Verus 直接编译的 C ABI 库",
       "behavior": "以同一整 crate 编译合同接纳 lib 或 cdylib，并把原始产物、dep-info 和源码绑定到登记操作与固定候选。宿主可通过现有保留进程原件交付调用收据。",
