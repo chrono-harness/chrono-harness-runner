@@ -36,7 +36,7 @@ jobs:
       - uses: chrono-harness/chrono-harness-judge-registration@d895e2f0b1b8366ba1ab766d4d13aedb2aaa27a8
         with:
           add-to-path: true
-      - uses: chrono-harness/chrono-harness-judge-routes@14014b7ee8f43a8d8b2cecba1c780a74660774d8
+      - uses: chrono-harness/chrono-harness-judge-routes@260ae082567aaf62663c9c99af549d0867df451d
         with:
           add-to-path: true
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01
