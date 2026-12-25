@@ -1,4 +1,5 @@
 {
+  "schema_version": 5,
   "registries": {
     "filemap": ".chrono-harness/FILEMAP.json",
     "projects": ".chrono-harness/projects.json",
