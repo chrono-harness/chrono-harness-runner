@@ -322,6 +322,18 @@ fn full_check_uses_registered_git_for_acquisition_and_registration() {
         json!(h.program)
     );
     let trace = h.trace();
+    let mut request: chrono_harness::wire::Request =
+        serde_json::from_value(report["request"].clone()).unwrap();
+    request.validate().unwrap();
+    request.observations["verified_registry_batches"] = json!(false);
+    let rejected = facts::Reader::for_request(&request).err().unwrap();
+    assert_eq!(rejected, "E_PROTOCOL: request identity/mode");
+    assert_eq!(h.trace(), trace, "invalid request reached Git");
+    request.candidate.commit = "invalid".into();
+    request.seal().unwrap();
+    let error = facts::Reader::for_request(&request).err().unwrap();
+    assert_eq!(error, facts::full_oid("invalid").unwrap_err());
+    assert_ne!(h.trace(), trace, "valid request did not open the binding");
     assert!(
         trace.contains("rev-parse --show-toplevel"),
         "the mock judge must recheck through the selected Git: {trace}"
@@ -563,6 +575,8 @@ fn scoped_snapshot_verifies_endpoints_and_reuses_sealed_batch_stdout() {
     let h = BoundHost::new(false, "pass");
     let root = h.host.root();
     let original = facts::Reader::for_config(root, CONFIG).unwrap();
+    assert!(original.is_bound());
+    assert!(!facts::Reader::legacy().is_bound());
     let endpoints = [&h.host.base, &h.host.candidate];
     let mut expected = Vec::new();
     for commit in endpoints {
@@ -570,13 +584,30 @@ fn scoped_snapshot_verifies_endpoints_and_reuses_sealed_batch_stdout() {
         expected.push(original.registry_snapshot(root, commit, CONFIG).unwrap());
     }
     let sealed = original.observation();
-    let mut observations = json!({
-        "git_facts":sealed, "environment":sealed["environment"],
-        "git_process_encoding":chrono_harness::full::REQUEST_GIT_PROCESS,
-    });
-    for use_batches in [false, true] {
-        if use_batches {
-            observations["verified_registry_batches"] = json!(true);
+    let current = Some(chrono_harness::full::REQUEST_GIT_PROCESS);
+    for (encoding, flags, use_batches, share_environment) in [
+        (
+            Some("chrono-request-git-process/v2"),
+            Some((true, true)),
+            false,
+            false,
+        ),
+        (None, Some((true, true)), false, false),
+        (current, None, false, false),
+        (current, Some((false, false)), false, false),
+        (current, Some((true, false)), true, false),
+        (current, Some((false, true)), false, true),
+        (current, Some((true, true)), true, true),
+    ] {
+        let mut observations = json!({
+            "git_facts":sealed, "environment":sealed["environment"],
+        });
+        if let Some((batches, environment)) = flags {
+            observations["verified_registry_batches"] = json!(batches);
+            observations["git_environment_from_request"] = json!(environment);
+        }
+        if let Some(version) = encoding {
+            observations["git_process_encoding"] = json!(version);
         }
         let reader =
             facts::Reader::from_observations(root, CONFIG, &h.host.candidate, &observations)
@@ -598,7 +629,29 @@ fn scoped_snapshot_verifies_endpoints_and_reuses_sealed_batch_stdout() {
                     .is_some_and(|arg| arg == "--batch")
             })
             .collect();
-        assert_eq!(!batches.is_empty(), use_batches);
+        assert_eq!(!batches.is_empty(), use_batches, "{encoding:?}");
+        assert_eq!(
+            processes
+                .iter()
+                .any(|p| p["environment_from_request"].is_u64()),
+            share_environment,
+            "{encoding:?}"
+        );
+        for process in processes {
+            if encoding != current {
+                assert!(process.get("stdout_from_request").is_none());
+            }
+            if !share_environment {
+                assert!(process.get("environment_from_request").is_none());
+            }
+            let restored =
+                chrono_harness::full::resolve_git_process(process.clone(), &sealed).unwrap();
+            assert!(restored["environment"].is_object());
+            assert_eq!(
+                restored["environment_digest"],
+                process["environment_digest"]
+            );
+        }
         for batch in batches {
             assert!(batch["stdout_from_request"].is_u64());
             let restored =

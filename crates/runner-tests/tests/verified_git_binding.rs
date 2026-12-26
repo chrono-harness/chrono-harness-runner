@@ -610,6 +610,49 @@ fn binding_passes_distinct_tool_and_input_indices() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn request_rejection_stops_before_open_or_install(first: u8) {
+    let never = || -> Result<u8,u8> requires false, { panic!() };
+    let denied = policy::validated_request(Err(first), never);
+    assert(denied == Err::<u8,u8>(first));
+    let opened = policy::validated_request(Ok(()),
+        || -> (r: Result<u8,u8>) ensures r == Ok::<u8,u8>(7u8), { Ok(7) });
+    assert(opened == Ok::<u8,u8>(7u8));
+    let no_install = |_:u8,_:bool,_:bool| -> u8 requires false, { panic!() };
+    let no_check = |_:&u8| -> Result<(),u8> requires false, { panic!() };
+    let failed = policy::checked_reader(Err(first),Some((true,true)),no_install,no_check);
+    assert(failed == Err::<u8,u8>(first));
+    let unchanged = policy::checked_reader(opened,None,no_install,
+        |x:&u8| -> (r:Result<(),u8>) requires *x == 7, ensures r == Ok::<(),u8>(()), { Ok(()) });
+    assert(unchanged == opened);
+}
+
+#[cfg(verus_keep_ghost)]
+fn candidate_is_checked_after_installation(failed: bool) {
+    let installed = policy::checked_reader(Ok(3u8),Some((true,false)),
+        |x:u8,b:bool,e:bool| -> (r:u8) requires x == 3 && b && !e, ensures r == 4, { 4 },
+        |x:&u8| -> (r:Result<(),u8>) requires *x == 4,
+            ensures r == if failed { Err::<(),u8>(9u8) } else { Ok(()) },
+            { if failed { Err(9) } else { Ok(()) } });
+    if failed { assert(installed == Err::<u8,u8>(9u8)); }
+    else { assert(installed == Ok::<u8,u8>(4u8)); }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn batch_binding_and_environment_are_independent() {
+    use policy::request_sources;
+    let version = "v1";
+    proof { reveal_strlit("v1"); reveal_strlit("v1\0"); }
+    expect_true(request_sources(None,version,true,Some(true),Some(true)).is_none());
+    expect_true(request_sources(Some("v1\0"),version,true,Some(true),Some(true)).is_none());
+    let unbound = request_sources(Some(version),version,false,Some(true),Some(true)).unwrap();
+    expect_true(!unbound.0 && unbound.1);
+    let explicit = request_sources(Some(version),version,true,Some(true),Some(false)).unwrap();
+    expect_true(explicit.0 && !explicit.1);
+    let missing = request_sources(Some(version),version,true,None,None).unwrap();
+    expect_true(!missing.0 && !missing.1);
+}
+
+#[cfg(verus_keep_ghost)]
 fn argument_failure_never_consults_the_guard(count: usize, first: String) {
     let no_args = || -> Result<usize, String> requires false, { panic!() };
     let no_guard = || -> Result<u8, String> requires false, { panic!() };

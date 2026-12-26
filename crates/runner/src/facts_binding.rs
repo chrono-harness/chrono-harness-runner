@@ -384,39 +384,50 @@ impl Reader {
             }
         })
     }
+    // verus-boundary 59e47961ddae362f868ded512a30753b1c1a399a403d952b09bedeb63e9eb0fe Supply wire validation and the same request's fields to validated_request.
     pub fn for_request(req: &wire::Request) -> Result<Self, String> {
-        req.validate()?;
-        Self::from_observations(
-            &req.candidate.root,
-            &req.config_path,
-            &req.candidate.commit,
-            &req.observations,
-        )
+        verified_git_binding::validated_request(req.validate(), || {
+            Self::from_observations(
+                &req.candidate.root,
+                &req.config_path,
+                &req.candidate.commit,
+                &req.observations,
+            )
+        })
     }
+    // verus-boundary e35619af34fc49f5f760bf7e557282a1beee015fce6828658051eceaacf19bd0 Project JSON, binding presence, native source indexes and candidate reads into request_sources and checked_reader.
     pub fn from_observations(
         root: &Path,
         config: &str,
         candidate: &str,
         observations: &Value,
     ) -> Result<Self, String> {
-        let mut reader = Self::open(
+        let opened = Self::open(
             root,
             config,
             Some(&observations["environment"]),
             Some(&observations["git_facts"]),
             None,
             false,
-        )?;
-        if observations["git_process_encoding"] == crate::full::REQUEST_GIT_PROCESS {
-            reader.verify_registry_batches =
-                reader.is_bound() && observations["verified_registry_batches"] == true;
-            reader.request_sources = RequestGitSources::new(
-                &observations["git_facts"],
-                observations["git_environment_from_request"] == true,
-            );
-        }
-        reader.verify_config(root, candidate)?;
-        Ok(reader)
+        );
+        let plan = verified_git_binding::request_sources(
+            observations["git_process_encoding"].as_str(),
+            crate::full::REQUEST_GIT_PROCESS,
+            opened.as_ref().is_ok_and(Self::is_bound),
+            observations["verified_registry_batches"].as_bool(),
+            observations["git_environment_from_request"].as_bool(),
+        );
+        verified_git_binding::checked_reader(
+            opened,
+            plan,
+            |mut reader, batches, environment| {
+                reader.verify_registry_batches = batches;
+                reader.request_sources =
+                    RequestGitSources::new(&observations["git_facts"], environment);
+                reader
+            },
+            |reader| reader.verify_config(root, candidate),
+        )
     }
     fn open(
         root: &Path,
@@ -643,6 +654,7 @@ impl Reader {
             }
         }
     }
+    // verus-boundary b3a2b3fc784901388961f71161a4d0830acbf6a447e3711cc08e789518804010 Expose only the presence of the native Git binding to request_sources and bound_read.
     pub fn is_bound(&self) -> bool {
         self.bound.is_some()
     }
