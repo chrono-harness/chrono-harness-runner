@@ -2711,6 +2711,15 @@ fn declarations_reject_special_files_without_blocking_or_disposing_originals() {
             serde_json::to_vec(&request).unwrap(),
         )
         .unwrap();
+        // Ordinary maintenance must wait for an existing system owner. Let it
+        // finish before timing the special-file probe. Drop the descriptor
+        // before spawn so the child still acquires the production lock itself.
+        let waiting = std::time::Instant::now();
+        {
+            let directory = fs::File::open("/").unwrap();
+            directory.lock().unwrap();
+        }
+        let waited = waiting.elapsed();
         // The managed real child is joined even if an unsafe FIFO open blocks.
         let result = chrono_harness::run_process(
             h.path(),
@@ -2730,7 +2739,11 @@ fn declarations_reject_special_files_without_blocking_or_disposing_originals() {
             },
             b"",
         )
-        .unwrap_or_else(|error| panic!("{namespace}/{kind}: {request}: {error}"));
+        .unwrap_or_else(|error| {
+            panic!(
+                "{namespace}/{kind}: {request} after {waited:?} waiting for maintenance: {error}"
+            )
+        });
         assert!(result.failure.is_none(), "{namespace}/{kind}: {result:?}");
         assert_eq!(result.exit_code, 0, "{namespace}/{kind}: {result:?}");
         let round: Value = serde_json::from_str(&result.stdout).unwrap();
