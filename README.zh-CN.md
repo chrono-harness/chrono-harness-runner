@@ -86,7 +86,7 @@ scoped CI 在 `judge-evidence-v1` 中使用 `scoped-report-path` 和 `scoped-ref
 
 ### 交接仍有读者的本地检查
 
-需要独立保存的检查结果（含终态失败）使用支持 `check-handoff` 的 Runner。无须保留的成功报告按普通流程到期。在源宿主目录运行受信的 `chrono-harness retained-artifacts-v1`，发送一行并保持标准输入打开。
+Runner 0.3.0 新增 `check-handoff`，用于需要独立保存的检查结果（含终态失败）。使用旧版时请保留源端原件，升级后再交接。无须保留的成功报告按普通流程到期。在源宿主目录运行受信的 `chrono-harness retained-artifacts-v1`，发送一行并保持标准输入打开。
 
 ```json
 {"operation":"inventory","fact":{"action":"check-handoff","slot":".chrono-harness/state/collection/check.json"}}

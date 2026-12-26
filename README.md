@@ -78,7 +78,7 @@ For local reports send `{"operation":"maintain","expire_local_check_slots":[".ch
 
 ### Hand off a local check that still has a reader
 
-Use a Runner with `check-handoff` for a result that needs independent custody, including a terminal failure. Leave disposable successes to ordinary expiry. Run the trusted `chrono-harness retained-artifacts-v1` in the source host. Send one line and keep stdin open.
+Runner 0.3.0 adds `check-handoff` for results that need independent custody, including terminal failures. On earlier versions, retain the source until you upgrade. Leave disposable successes to ordinary expiry. Run the trusted `chrono-harness retained-artifacts-v1` in the source host. Send one line and keep stdin open.
 
 ```json
 {"operation":"inventory","fact":{"action":"check-handoff","slot":".chrono-harness/state/collection/check.json"}}
