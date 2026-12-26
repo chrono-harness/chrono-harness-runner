@@ -429,6 +429,32 @@ fn native_dispatch_preserves_arguments_and_rejects_incomplete_maintenance() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn native_execution_short_circuits_and_preserves_status() {
+    use native_commands::{Action, entry, execute};
+    let intercepted = entry(Some(37u8), || -> (n: u8) requires false, { 0u8 });
+    assert(intercepted == 37);
+    let ordinary = entry(None, || -> (n: u8) ensures n == 19, { 19u8 });
+    assert(ordinary == 19);
+
+    let list = || requires false, { };
+    let case = |_: u8| -> (n: u8) requires false, { 0u8 };
+    let unread = |_: &'static str| -> (v: Option<u8>) requires false, { None };
+    let skip = |_: u8, _: &'static str, _: &'static str, _: &'static str, _: Option<u8>|
+        -> (r: Result<(), u8>) requires false, { Ok(()) };
+    let failed = |root: &u8| -> (e: Option<u8>)
+        requires *root == 4, ensures e == Some(9u8), { Some(9u8) };
+    let maintain = |root: u8, seconds: u8, program: &'static str| -> (r: Result<u8, u8>)
+        requires root == 7 && seconds == 60 && program@ == "git"@,
+        ensures r == Ok::<u8, u8>(37), { Ok(37u8) };
+    let report = |_: &'static str, _: u8| { };
+    let code = |v: u8| -> (n: u8) ensures n == v, { v };
+    let denied = execute(Action::Development(4u8), list, case, failed, unread, skip, maintain, report, code);
+    assert(denied == 1);
+    let kept = execute(Action::Maintain(7u8, 60u8), list, case, failed, unread, skip, maintain, report, code);
+    assert(kept == 37);
+}
+
+#[cfg(verus_keep_ghost)]
 fn archive_frames_keep_selection_and_path_errors_distinct() {
     use runner_check_legacy::archive_frame;
     let selection = archive_frame("Cargo proof root selection differs from its registration", false);
@@ -744,6 +770,130 @@ fn matches_deployed_contract(digest: &String) -> (matches: bool)
 {
     *digest == "ee656018eb528b1246f7819954766e5693233d5d9bf79cf245ae6009df11734d".to_string()
 }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn native_entry_uses_only_the_selected_command() {
+    use native_commands::{dispatch, entry, execute};
+    use std::cell::Cell;
+
+    assert_eq!(entry(Some(37u8), || panic!("read arguments for git")), 37);
+    let listed = Cell::new(false);
+    let run = |command, name| {
+        entry(None, || {
+            execute(
+                dispatch(command, name, None),
+                || listed.set(true),
+                |name| {
+                    assert_eq!(name, "fixture");
+                    37u8
+                },
+                |_| -> Option<()> { panic!("entered a directory") },
+                |_| panic!("read the environment"),
+                |_, _, _, _, _| panic!("started development"),
+                |_, _, _| panic!("started maintenance"),
+                |_, _| panic!("reported an error"),
+                |n| n,
+            )
+        })
+    };
+    assert_eq!(run("--legacy-list", None), 0);
+    assert!(listed.replace(false));
+    assert_eq!(run("--legacy-case", Some("fixture")), 37);
+    assert_eq!(run("--legacy-list", Some("extra")), 2);
+    assert_eq!(run("", None), 2);
+    assert!(!listed.get());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn native_development_stops_before_launch_and_reports_the_first_error() {
+    use native_commands::{dispatch, execute};
+    use std::cell::Cell;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let root = OsString::from_vec(vec![b'/', 0xff]);
+    for (denied, value, result, expected, message) in [
+        (true, None, Ok(()), 1, Some("development check: chdir")),
+        (false, None, Err("exec"), 1, Some("development check: exec")),
+        (false, Some(OsString::new()), Ok(()), 0, None),
+        (false, Some(OsString::from_vec(vec![0xfe])), Ok(()), 0, None),
+    ] {
+        let entered = Cell::new(false);
+        let read = Cell::new(false);
+        let mut launched = false;
+        let mut diagnostic = None;
+        let status = execute(
+            dispatch("development", Some(root.clone()), None),
+            || panic!(),
+            |_| panic!(),
+            |path| {
+                assert_eq!(path, &root);
+                entered.set(true);
+                denied.then_some("chdir")
+            },
+            |key| {
+                assert!(entered.get() && !denied);
+                assert_eq!(key, "CHRONO_CHECK_BASE");
+                read.set(true);
+                value.clone()
+            },
+            |path, script, target, runner, base| {
+                assert!(read.get() && !denied);
+                assert_eq!(path, root);
+                assert_eq!(
+                    (script, target, runner),
+                    ("check.sh", "refs/remotes/origin/dev", "chrono-harness")
+                );
+                assert_eq!(base, value);
+                launched = true;
+                result
+            },
+            |_, _, _| panic!(),
+            |prefix, error| diagnostic = Some(format!("{prefix}{error}")),
+            |n| n,
+        );
+        assert!(entered.get());
+        assert_eq!(launched, !denied);
+        assert_eq!((status, diagnostic.as_deref()), (expected, message));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn native_maintenance_preserves_the_code_or_reports_the_original_error() {
+    use native_commands::{dispatch, execute};
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let root = OsString::from_vec(vec![b'/', 0xfe]);
+    let seconds = OsString::from("60");
+    for (result, expected, message) in [
+        (Ok(2), 2, None),
+        (Ok(37), 37, None),
+        (Ok(0), 0, None),
+        (Err("busy"), 1, Some("busy")),
+    ] {
+        let mut diagnostic = None;
+        let status = execute(
+            dispatch("maintain", Some(root.clone()), Some(seconds.clone())),
+            || panic!(),
+            |_| panic!(),
+            |_| panic!(),
+            |_| panic!("read the environment"),
+            |_, _, _, _, _| panic!(),
+            |path, keep, program| {
+                assert_eq!(path, root);
+                assert_eq!(keep, seconds);
+                assert_eq!(program, "git");
+                result
+            },
+            |prefix, error| diagnostic = Some(format!("{prefix}{error}")),
+            |n| n,
+        );
+        assert_eq!((status, diagnostic.as_deref()), (expected, message));
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
