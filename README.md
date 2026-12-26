@@ -76,6 +76,20 @@ Initialize policy with `chrono-harness retention --host-root . --install-default
 
 For local reports send `{"operation":"maintain","expire_local_check_slots":[".chrono-harness/state/collection/check.json"]}` in the request file for `chrono-harness retention --host-root . --request PATH`. Set finite `max_lifetime_seconds`. Full reports must match sealed successful originals byte for byte. A `retained-reference/v2` entry must match original path and digest. Reading the entry and original uses one shared byte budget. Expiry starts at original creation. Maintenance checks generation, publication, holders and readers before releasing an expired local slot. Ordinary cleanup can then reclaim unreferenced originals. Copy durable results within the window and honor external handoffs. Inspect each slot in `local_check_slots`. Later passes may retry.
 
+### Hand off a local check that still has a reader
+
+Use a Runner with `check-handoff` for a result that needs independent custody, including a terminal failure. Leave disposable successes to ordinary expiry. Run the trusted `chrono-harness retained-artifacts-v1` in the source host. Send one line and keep stdin open.
+
+```json
+{"operation":"inventory","fact":{"action":"check-handoff","slot":".chrono-harness/state/collection/check.json"}}
+```
+
+1. Require `Ok` with schema `chrono-check-handoff/v1`. The session holds the publication slot and existing readers for this generation. It adds no consumer and never renews the deadline. Check `outcome`, `lifetime` and `original` against the selected check. For a separate source reader use `{"operation":"publication","action":{"kind":"read-selected","slot":"S","path":"P"}}` with the actual slot and retained path. Require a numeric token. Close with `release-read` and that token or end the session.
+2. The receiver owns storage, expiry and access. In a canonical absolute directory outside and disjoint from the source host, preserve `archived_slot.path` and every `members` entry at its original relative path. Use `path`, `identity`, `directory` and `bytes` to check the source. Include the original report and entire sealed directories, even siblings omitted from `publication.originals`. Use independent physical files. Sync, read back and verify lengths, digests and bytes. Switch real readers to that address. Close stdin and verify the session exit.
+3. After expiry and release of source readers, use `chrono-harness retention --host-root SOURCE --request REL`. In the host-relative request set `operation` to `release-preserved`. Copy only `original`, `roles`, `archived_slot`, `sha256` and `length` from the snapshot. Supply `survivor_root` (the independent directory), `survivor_path` (the value of `original.path`), a concrete `reason` and `current_consumers_released: true` after confirming the switch.
+
+The v1 report and slot must be byte-identical and together fit the smaller of `max_bytes_per_round` and 64 MiB. A v2 reference retains its 65,536-byte limit. Keep the original exit including failure (1) or transport error (2). On error preserve both locations and the request. After interruption reuse the exact request. A missing v1 slot requires the saved retirement identity. The bounded receipt records slot and role release only. Verify later reclamation and continued access at the receiver separately.
+
 ### Keep a session open
 
 `chrono-harness retained-artifacts-v1` holds a read scope in the current repository. Send one JSON request per line and read a Result line with `Ok` or `Err`. Host retention policy covers staging, original writes, dependency registration, reading and consumer custody. Read capability normally lasts until stdin closes. Actual downstream consumers release durable claims through retention commands.

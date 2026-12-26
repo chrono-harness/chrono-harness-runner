@@ -351,6 +351,36 @@ fn archived_generation_requires_expiry_and_singleton() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn handoff_retains_full_failure_and_rejects_changed_bytes_or_outcome() {
+    let ids = vec!["current".to_string()];
+    let one = handoff_generation(&ids);
+    let missing = handoff_generation(&[]);
+    assert(one is Ok && one->Ok_0@ == "current"@ && missing is Err);
+    let exact = archive_slot_limit(true,131074,65537);
+    let over = archive_slot_limit(true,131073,65537);
+    let reference = archive_slot_limit(false,u64::MAX,65537);
+    let large = archive_slot_limit(true,u64::MAX,u64::MAX);
+    assert(exact == Ok::<u64,String>(65537) && over is Err && large is Err);
+    assert(reference == Ok::<u64,String>(65536));
+    let raw = [1u8,2];
+    let changed = [1u8,3];
+    let failure = inline_slot(&raw,&raw,1,Some("failed"),false,true);
+    let blocked = inline_slot(&raw,&raw,1,Some("blocked"),false,true);
+    let wrong = inline_slot(&raw,&raw,0,Some("failed"),false,true);
+    let other = inline_slot(&raw,&changed,1,Some("failed"),false,true);
+    let error = inline_slot(&raw,&raw,2,None,true,false);
+    let mixed = inline_slot(&raw,&raw,2,Some("passed"),true,true);
+    assert(raw@[1] != changed@[1]);
+    assert(failure is Ok && blocked is Ok && wrong is Err && other is Err && error is Ok && mixed is Err);
+    let fresh = inline_intent(true,false,None);
+    let absent = inline_intent(true,true,None);
+    let replay = inline_intent(true,true,Some(true));
+    let different = inline_intent(true,false,Some(false));
+    assert(fresh == Ok::<bool,String>(true) && replay == Ok::<bool,String>(false));
+    assert(absent is Err && different is Err);
+}
+
+#[cfg(verus_keep_ghost)]
 fn archived_slot_must_be_independent() {
     let root = vec!["slot".to_string()];
     let overlap = archive_location(&root,"slot","report","dir","report",false,true);

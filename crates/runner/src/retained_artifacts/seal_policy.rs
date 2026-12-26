@@ -2253,6 +2253,64 @@ pub(crate) fn pointer_copy(identity:&str, published:&str) -> (out:Result<(),Stri
     Ok(())
 }
 
+/// A full slot and its original share the local report read budget. References
+/// keep their separate wire limit, irrespective of the report size.
+pub(crate) fn archive_slot_limit(inline:bool, budget:u64, length:u64) -> (limit:Result<u64,String>)
+    ensures if !inline { limit == Ok::<u64,String>(65536) }
+        else if 2 * length <= budget {
+            limit is Ok && limit->Ok_0 == length
+        } else { limit is Err && limit->Err_0@ == "full check exceeds the shared handoff budget"@ },
+{
+    if !inline { return Ok(65536); }
+    if length > budget / 2 { return Err("full check exceeds the shared handoff budget".to_string()); }
+    Ok(length)
+}
+
+/// Only the original terminal outcome can accompany the exact inline bytes.
+pub(crate) fn inline_slot(raw:&[u8], slot:&[u8], exit:u64, status:Option<&str>,
+    transport:bool, response:bool) -> (out:Result<(),String>)
+    ensures out.is_ok() == (raw@ == slot@ && if transport {
+        exit == 2 && !response
+    } else {
+        response && status is Some && (
+            (exit == 0 && (status->Some_0@ == "passed"@ || status->Some_0@ == "not-required"@))
+            || (exit == 1 && (status->Some_0@ == "failed"@ || status->Some_0@ == "blocked"@)))
+    }),
+        out is Err ==> out->Err_0@ == "full check slot or original outcome changed"@,
+{
+    let terminal = if transport { exit == 2 && !response }
+        else { response && match status {
+            Some(s) => (exit == 0 && (s == "passed" || s == "not-required"))
+                || (exit == 1 && (s == "failed" || s == "blocked")),
+            None => false,
+        } };
+    if !terminal || !same_bytes(raw,slot) {
+        return Err("full check slot or original outcome changed".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn handoff_generation(ids:&[String]) -> (out:Result<&str,String>)
+    ensures out.is_ok() == (ids.len() == 1),
+        out is Ok ==> out->Ok_0@ == ids@[0]@,
+        out is Err ==> out->Err_0@ == "expected one current check generation"@,
+{
+    if ids.len() != 1 { return Err("expected one current check generation".to_string()); }
+    Ok(ids[0].as_str())
+}
+
+pub(crate) fn handoff_member(entry:&Entry, slot:&str, fresh:bool) -> (out:Result<(),String>)
+    ensures out.is_ok() == (fresh && entry.path@ != slot@
+        && (entry.directory || regular_file(vstd::utf8::encode_utf8(entry.identity@)))),
+        out is Err ==> out->Err_0@ == "invalid check handoff member"@,
+{
+    if !fresh || entry.path.as_str() == slot
+        || (!entry.directory && !regular_file_identity(entry.identity.as_str().as_bytes())) {
+        return Err("invalid check handoff member".to_string());
+    }
+    Ok(())
+}
+
 pub(crate) fn pointer_reference(schema:&str, required:&str, path:&str, original:&str, hash:&str, digest:&str)
     -> (out:Result<(),String>)
     ensures out.is_ok() == (schema@ == required@ && path@ == original@ && hash@ == digest@),
@@ -2475,6 +2533,19 @@ pub(crate) fn run_pointer<F>(slot_id:&str, copy_id:&str, covered:F) -> (out:Resu
         if seen? { return Ok(()); }
     }
     Err("archived report must include the sealed run and an independent copy of its slot".to_string())
+}
+
+/// A missing inline slot is recoverable only after this generation was
+/// validated and its intent was persisted. Never replace a conflicting intent.
+pub(crate) fn inline_intent(inline:bool, missing:bool, same:Option<bool>) -> (save:Result<bool,String>)
+    ensures if !inline { save == Ok::<bool,String>(false) }
+        else if same == Some(true) { save == Ok::<bool,String>(false) }
+        else if same is None && !missing { save == Ok::<bool,String>(true) }
+        else { save is Err && save->Err_0@ == "missing or changed full check retirement generation"@ },
+{
+    if !inline || matches!(same, Some(true)) { return Ok(false); }
+    if same.is_none() && !missing { return Ok(true); }
+    Err("missing or changed full check retirement generation".to_string())
 }
 
 /// Only absence allows interrupted retirement to continue past metadata failure.
