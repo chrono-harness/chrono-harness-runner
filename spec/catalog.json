@@ -89,6 +89,7 @@
       "id": "runner/custody-integration",
       "title": "Verify evidence handoff and disk reclamation",
       "behavior": "Check expiry, durable handoff of necessary evidence and final disk usage in actual application directories.",
+      "details": "For a retained local check, inventory check-handoff holds the current slot and read leases for the sealed inputs through session EOF. Preserve the original result and every declared member independently. After readers switch and the window expires, release-preserved verifies the exact generation, complete v1 bytes within the shared read budget or the bounded v2 reference, and the entire sealed copy. A missing v1 slot requires its recorded retirement identity. Receipt replay never changes the check outcome. Disposable successful checks still use ordinary expiry.",
       "acceptance": [
         "Read matching bytes and digest at the destination, keep originals available within the window and verify actual removal of the source directory after consumer release."
       ],

@@ -653,6 +653,12 @@ pub(super) struct ArchivedSlot {
     path: String,
     identity: String,
 }
+#[cfg(not(verus_keep_ghost))]
+struct VerifiedSlot {
+    digest: String,
+    length: u64,
+    inline: bool,
+}
 /// Exact originals held for one actual caller until its durable output accepts them.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2336,7 +2342,7 @@ impl Inventory {
     /// A terminal caller preserves an exact original outside the retired host.
     /// This ends only its explicitly named roots; maintenance still owns disposal.
     #[allow(clippy::too_many_arguments)]
-    // verus-boundary 8a27a527ea50e52212d05221db9a290f25e734a935a4340e3d5a4b1d46b13e09 Supplies JSON receipt equality, locked ledger projections, file observations and durable IO to preserved_release, archived_or_local and retire_pointer.
+    // verus-boundary 2e5bb0654edc439eb712053619c7457acc17ccc8a883ae83b97e529029837fe2 Supplies receipt equality, locked ledger rows, slot identity and durable IO to preserved_release, inline_intent, current_pointer and retire_pointer.
     pub(super) fn release_preserved(
         &self,
         original: &OriginalIdentity,
@@ -2351,11 +2357,11 @@ impl Inventory {
     ) -> Result<Value, String> {
         use manifest::seal_policy::{
             archive_location, archive_migration, archived_generation, archived_or_local,
-            check_rows, current_pointer, current_roots, first_match, guard_slot, membership_update,
-            ordinary_release, physical_original, preserved_bytes, preserved_path,
-            preserved_release, protect_known, release_request, require_archive_slot,
-            retire_pointer, run_pointer, sealed_file, summary_excess, survivor_binding,
-            survivor_location,
+            check_rows, current_pointer, current_roots, first_match, guard_slot, inline_intent,
+            membership_update, ordinary_release, physical_original, preserved_bytes,
+            preserved_path, preserved_release, protect_known, release_request,
+            require_archive_slot, retire_pointer, run_pointer, sealed_file, summary_excess,
+            survivor_binding, survivor_location,
         };
         let valid = crate::verified_release::valid_request(
             roles,
@@ -2463,7 +2469,7 @@ impl Inventory {
                         .lifetime_for_existing(output, Some(self.policy.diagnostic_keep_seconds))?;
                     Ok(())
                 })?;
-                let output = &ledger.outputs[index];
+                let output = ledger.outputs[index].clone();
                 require_archive_slot(output.tree, archived_slot.is_some())?;
                 let roots: Vec<_> = ledger.roots.iter().collect();
                 let actual = check_rows(&roots, Vec::new(), |mut actual, (role, ids)| {
@@ -2535,9 +2541,10 @@ impl Inventory {
                     || verify(&survivor),
                 )?;
                 protect_known(slot_guard.as_ref(), |(slot, guard)| {
+                    let slot = *slot;
                     let path = no_symlink_parents(&self.root, &slot.path)?;
                     let slot_owner = self.removal_gate(std::slice::from_ref(&slot.path))?;
-                    let pointer_digest = archived_or_local(
+                    let verified = archived_or_local(
                         output.tree,
                         || {
                             let archived_slot = no_symlink_parents(survivor_root, &slot.path)?;
@@ -2546,23 +2553,36 @@ impl Inventory {
                                     .verified_archive_members(&ledger, slot, survivor_root)?
                                     .contains(run_report.as_str()))
                             })?;
-                            Ok((digest.to_owned(), length))
+                            Ok(VerifiedSlot {
+                                digest: digest.to_owned(),
+                                length,
+                                inline: false,
+                            })
                         },
-                        || self.verify_check_archive(&ledger, output, slot, survivor_root, digest),
+                        || self.verify_check_archive(&ledger, &output, slot, survivor_root, digest),
                     )?;
                     let metadata = fs::symlink_metadata(&path)
                         .map(|meta| meta.is_file())
                         .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e.to_string()));
+                    let save_intent = inline_intent(
+                        verified.inline,
+                        matches!(&metadata, Err((true, _))),
+                        output.expiring_slot.as_ref().map(|pending| pending == slot),
+                    )?;
                     retire_pointer(metadata, |file| {
                         current_pointer(
                             file,
                             &slot.identity,
-                            &pointer_digest.0,
-                            pointer_digest.1,
+                            &verified.digest,
+                            verified.length,
                             || identity(&path),
                             || crate::file_identity(&path),
                         )?;
                         crate::artifact_disposal::source_safe(&self.root, &slot.path)?;
+                        membership_update(save_intent, || {
+                            ledger.outputs[index].expiring_slot = Some(slot.clone());
+                            self.save(&ledger, &gate)
+                        })?;
                         crate::artifact_disposal::dispose_entry(
                             &self.root,
                             &slot.path,
@@ -2605,7 +2625,83 @@ impl Inventory {
         )?;
         Ok(receipt)
     }
-    // verus-boundary f022a3a4a9df495d42e3563d9b783c94ec5fa2ded60bd53a26d0c66b45b0c72e Supplies bounded JSON reads, host and request comparisons, and observed input membership to pointer_reference, local_publication and require_targets.
+    /// Keep the existing slot and every declared input readable until the
+    /// requesting session closes. Never enroll the receiver at the old host.
+    // verus-boundary 74157f9a2cea93c0a108252809ac7c0fff4ed08e65c295d457b3f87d6ff0b0ef Project the locked inventory, native leases and path set through handoff_generation, check_rows, handoff_member and require_targets into a JSON snapshot.
+    pub(super) fn check_handoff(&self, slot: &str) -> Result<(Value, Vec<Lease>), String> {
+        use manifest::seal_policy::{
+            check_rows, handoff_generation, handoff_member, locate, require_targets, sealed_input,
+        };
+        crate::units::artifact_path(slot)?;
+        let role = current_report_role(slot);
+        let slot_path = no_symlink_parents(&self.root, slot)?;
+        let publisher = self.address_gate_wait("slot", slot, &[], None)?;
+        let signature = identity(&slot_path)?;
+        let ledger = self.with_round_budget(|| {
+            let gate =
+                self.addressed_gate(&[], &[], std::slice::from_ref(&role), None, false, false)?;
+            read_access::confirmed(self.load(&gate), |_| self.stable(&gate))
+        })?;
+        let id = handoff_generation(ledger.roots.get(&role).map_or(&[], Vec::as_slice))?;
+        let output = locate(&ledger.outputs, id, |o| o.id.as_str())
+            .ok_or("missing current check original")?;
+        let digest = output
+            .sha256
+            .as_deref()
+            .ok_or("missing sealed check digest")?;
+        // The existing consumer reader acquires its own metadata gates. It
+        // verifies the path back to this role even after the creation deadline.
+        let state = (vec![publisher], BTreeSet::new(), Vec::new());
+        let (leases, paths, members) = check_rows(
+            &ledger.outputs,
+            state,
+            |(mut leases, paths, members), member| {
+                sealed_input(
+                    &member.phase,
+                    member.manifest.sealed,
+                    member.manifest.entries.len(),
+                    || format!("unsealed report input: {}", member.path),
+                )?;
+                leases.push(
+                    consumer_read_guard(&self.root, &member.path, &role)?
+                        .ok_or("check input has no retained reader")?,
+                );
+                check_rows(
+                    &member.manifest.entries,
+                    (leases, paths, members),
+                    |(leases, mut paths, mut members), entry| {
+                        handoff_member(entry, slot, paths.insert(entry.path.as_str()))?;
+                        Manifest::validate(entry, &self.root)?;
+                        members.push(json!({
+                            "path":entry.path, "identity":entry.identity,
+                            "directory":entry.directory, "bytes":entry.bytes
+                        }));
+                        Ok((leases, paths, members))
+                    },
+                )
+            },
+        )?;
+        let (_, originals) = self.check_publication(output, slot, digest, &self.root, false)?;
+        require_targets(
+            &originals,
+            |p| paths.contains(p.as_str()),
+            |_| "check handoff lacks a published input".into(),
+        )?;
+        read_access::recovery_identity(&identity(&slot_path)?, &signature)?;
+        check_rows(&leases, (), |(), lease| lease.stable())?;
+        Ok((
+            json!({
+                "schema":"chrono-check-handoff/v1", "roles":[role],
+                "original":{"id":id,"path":output.path,"identity":output.identity},
+                "archived_slot":{"path":slot,"identity":signature},
+                "sha256":digest, "length":output.length, "outcome":output.outcome,
+                "lifetime":output.lifetime, "members":members
+            }),
+            leases,
+        ))
+    }
+
+    // verus-boundary 8703c82760beb7a4270efd7afbe6f16825aba05d2208ddec086fa4e9cd4d1b1f Supply the observed archive identities and member set to pointer_copy, require_targets and recovery_identity.
     fn verify_check_archive(
         &self,
         ledger: &Ledger,
@@ -2613,47 +2709,115 @@ impl Inventory {
         slot: &ArchivedSlot,
         archive: &Path,
         digest: &str,
-    ) -> Result<(String, u64), String> {
-        use manifest::seal_policy::{
-            local_publication, pointer_copy, pointer_reference, require_targets,
-        };
+    ) -> Result<VerifiedSlot, String> {
+        use manifest::seal_policy::{pointer_copy, require_targets};
         let pointer = no_symlink_parents(archive, &slot.path)?;
-        pointer_copy(&identity(&pointer)?, &slot.identity)?;
-        let pointer_raw = crate::units::read_bounded(archive, &slot.path, 65536)?;
-        let reference: crate::units::ReportReference = decode(&pointer_raw)?;
-        pointer_reference(
-            &reference.schema,
-            crate::units::REPORT_REFERENCE,
-            &reference.original.path,
-            &output.path,
-            &reference.original.sha256,
-            digest,
-        )?;
-        let raw = crate::units::read_bounded(archive, &output.path, 64 * 1024 * 1024)?;
-        let report: Value = decode(&raw)?;
-        let request: crate::Request = serde_json::from_value(report["request"].clone())
-            .map_err(|e| format!("archived check request: {e}"))?;
-        let exit_code = output.outcome["exit_code"]
-            .as_u64()
-            .ok_or("archived check exit code")?;
-        let originals =
-            crate::scoped_report::archived_inputs(&report["publication"], &slot.path, exit_code)?;
-        local_publication(
-            &sha256(&raw),
-            digest,
-            report["schema"] == crate::scoped_report::SCHEMA,
-            report["retained_report"] == output.path,
-            request.scope.is_some(),
-            request.host_root == self.root,
-            output.outcome["request_id"] == request.request_id,
-        )?;
+        let signature = identity(&pointer)?;
+        pointer_copy(&signature, &slot.identity)?;
+        let (verified, originals) =
+            self.check_publication(output, &slot.path, digest, archive, true)?;
         let members = self.verified_archive_members(ledger, slot, archive)?;
         require_targets(
             &originals,
             |path| members.contains(path.as_str()),
             |_| "archived check does not cover its published inputs".into(),
         )?;
-        Ok((sha256(&pointer_raw), pointer_raw.len() as u64))
+        read_access::recovery_identity(&identity(&pointer)?, &signature)?;
+        Ok(verified)
+    }
+
+    /// Source reads already hold the slot and original leases. An independent
+    /// receiver may have its own enrolled readers, so honor them during replay.
+    // verus-boundary 22b8e6c74145ba8a77cf4f5013c9e5c027637f62f18ca793b458202b62ef469e Bind bounded native reads, JSON fields and hashes to recovered_report_kind, local_publication, archive_slot_limit, inline_slot and pointer_reference.
+    fn check_publication(
+        &self,
+        output: &Output,
+        slot: &str,
+        digest: &str,
+        root: &Path,
+        archived: bool,
+    ) -> Result<(VerifiedSlot, Vec<String>), String> {
+        use manifest::seal_policy::{
+            archive_slot_limit, archived_or_local, inline_slot, local_publication,
+            pointer_reference,
+        };
+        let read = |path: &str, limit| {
+            archived_or_local(
+                archived,
+                || crate::units::read_bounded(root, path, limit),
+                || super::retention_command::bounded_bytes(root, path, limit),
+            )
+        };
+        let limit = 64 * 1024 * 1024;
+        let raw = read(&output.path, limit)?;
+        let report: Value = decode(&raw)?;
+        let kind = release::recovered_report_kind(
+            report["schema"].as_str(),
+            None,
+            report["retained_report"].as_str(),
+            None,
+            &output.path,
+        );
+        let request: crate::Request = serde_json::from_value(report["request"].clone())
+            .map_err(|e| format!("archived check request: {e}"))?;
+        let exit_code = output.outcome["exit_code"]
+            .as_u64()
+            .ok_or("archived check exit code")?;
+        let originals =
+            crate::scoped_report::archived_inputs(&report["publication"], slot, exit_code)?;
+        local_publication(
+            &sha256(&raw),
+            digest,
+            matches!(kind, 1 | 2),
+            output.producer == "check-original"
+                && !output.tree
+                && output.length == Some(raw.len() as u64)
+                && (kind != 1
+                    || report["transport_failure"] == output.outcome["transport_failure"]),
+            request.scope.is_some(),
+            request.host_root == self.root,
+            output.outcome["request_id"] == request.request_id,
+        )?;
+        let bound = archive_slot_limit(
+            kind == 1,
+            self.policy.max_bytes_per_round.min(limit),
+            raw.len() as u64,
+        )?;
+        let pointer_raw = read(slot, bound)?;
+        let slot_digest = archived_or_local(
+            kind == 1,
+            || {
+                inline_slot(
+                    &raw,
+                    &pointer_raw,
+                    exit_code,
+                    report["response"]["status"].as_str(),
+                    report["transport_failure"].is_string(),
+                    report.get("response").is_some(),
+                )
+                .map(|()| digest.to_owned())
+            },
+            || {
+                let reference: crate::units::ReportReference = decode(&pointer_raw)?;
+                pointer_reference(
+                    &reference.schema,
+                    crate::units::REPORT_REFERENCE,
+                    &reference.original.path,
+                    &output.path,
+                    &reference.original.sha256,
+                    digest,
+                )
+                .map(|()| sha256(&pointer_raw))
+            },
+        )?;
+        Ok((
+            VerifiedSlot {
+                digest: slot_digest,
+                length: pointer_raw.len() as u64,
+                inline: kind == 1,
+            },
+            originals,
+        ))
     }
 
     // verus-boundary 2f37d06c54e5c4eae4ba3ba7b92b824a72ca8e63baf165c69cc3c392b3440fc5 Feeds observed entries, file identities and BTree set operations into nested check_rows, archived_entry, archive_payload and independent_archive.

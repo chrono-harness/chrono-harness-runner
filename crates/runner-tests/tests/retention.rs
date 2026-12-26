@@ -9346,6 +9346,253 @@ fn archived_check_requires_its_slot_and_every_sealed_input_before_release() {
     check_slot_release(None);
 }
 
+#[test]
+fn inline_check_handoff_keeps_the_original_result_and_sealed_directory() {
+    if !isolated_capability::run_isolated_test(
+        "inline_check_handoff_keeps_the_original_result_and_sealed_directory",
+        "CHRONO_RETENTION_CAPABILITY_TEST",
+        &[],
+        true,
+    ) {
+        return;
+    }
+    for (code, size) in [(1, 65537), (2, 1100), (0, 524288), (1, 524289)] {
+        inline_check_handoff(code, size);
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn inline_check_handoff(code: u8, size: usize) {
+    use chrono_harness::artifact_disposal::identity;
+    use retained_artifacts::retention::{
+        current_report_role, publish_final_original, reference_report, settle_report,
+    };
+
+    let host = deadline_host();
+    let root = host.path();
+    let archive = tempfile::tempdir().unwrap();
+    let dest = fs::canonicalize(archive.path()).unwrap();
+    let base = ".chrono-harness/state/fixtures";
+    let path = format!("{base}/check-attempt.json");
+    let slot = ".chrono-harness/state/check.json";
+    let tree = format!("{base}/judge");
+    let member = format!("{tree}/stdout");
+    let sibling = format!("{tree}/stderr");
+    let mut policy: Value =
+        serde_json::from_slice(&fs::read(root.join(POLICY_PATH)).unwrap()).unwrap();
+    policy["producers"]["check-original"] = json!([format!("{base}/")]);
+    fs::write(root.join(POLICY_PATH), policy.to_string()).unwrap();
+    let inv = inventory(root);
+    let mut report = json!({"schema":"chrono-check-report/v1","retained_report":path,
+        "request":{"host_root":fs::canonicalize(root).unwrap(),"request_id":"attempt",
+        "protocol":"chrono-ci-judge/v2","config_path":".chrono-harness/ci/check.json","config_sha256":"a".repeat(64),
+        "base":null,"candidate":"c".repeat(40),"initial":true},
+        "judge":{"stdout":""},"publication":{"schema":"chrono-report-publication/v1",
+        "slot":slot,"previous_sha256":null,"snapshot_failure":null,"originals":[member],
+        "native_delivery":null,"recovery_root":null,"exit_code":code}});
+    if code == 2 {
+        report["transport_failure"] = json!("lost judge result");
+    } else {
+        report["response"] = json!({"status": if code == 0 {"passed"} else {"failed"},
+            "protocol":"chrono-ci-judge/v2","request_id":"attempt","results":[],"evidence":{}});
+    }
+    report["judge"]["stdout"] = json!("x".repeat(size - report.to_string().len()));
+    let raw = serde_json::to_vec(&report).unwrap();
+    assert_eq!(raw.len(), size);
+    let digest = chrono_harness::sha256(&raw);
+    let outcome = json!({"request_id":"attempt","exit_code":code,"transport_failure":report["transport_failure"]});
+    {
+        let _activity = inv.read_scope().unwrap();
+        fs::create_dir(root.join(&tree)).unwrap();
+        fs::write(root.join(&member), b"result").unwrap();
+        fs::write(root.join(&sibling), b"diagnostic").unwrap();
+        let input = inventory(root).begin("fixture", &tree, json!({})).unwrap();
+        input.complete_sealed(json!({"exit_code":code})).unwrap();
+        assert!(
+            publish_final_original(
+                root,
+                "check-original",
+                &path,
+                &raw,
+                outcome.clone(),
+                code == 0
+            )
+            .unwrap()
+        );
+        let _guard =
+            reference_report(root, slot, &path, std::slice::from_ref(&member), None).unwrap();
+        fs::write(root.join(slot), &raw).unwrap();
+        settle_report(root, slot, &path).unwrap();
+    }
+    let role = current_report_role(slot);
+    let (id, _, _, _) = inv
+        .rooted_original("check-original", &role)
+        .unwrap()
+        .unwrap();
+    let request = json!({"operation":"release-preserved","original":original_identity(root,&id,&path),
+        "roles":[role],"survivor_root":dest,"survivor_path":path,"sha256":digest,"length":raw.len(),
+        "archived_slot":{"path":slot,"identity":identity(&root.join(slot)).unwrap()},
+        "reason":"History now reads the independent report and all its inputs","current_consumers_released":true});
+    fs::create_dir_all(dest.join(&tree)).unwrap();
+    for file in [&path, &member, &sibling, slot] {
+        fs::copy(root.join(file), dest.join(file)).unwrap();
+    }
+    let reject = |req: &Value| {
+        let published = fs::read(root.join(slot)).unwrap();
+        let result = consumer_call(root, req.clone());
+        assert_eq!(result.exit_code, 2, "{}", result.stdout);
+        assert_eq!(fs::read(root.join(slot)).unwrap(), published);
+        assert_eq!(ledger(root)["roots"][&role], json!([id]));
+        result.stderr
+    };
+    reject(&request);
+    for mut record in ledger(root)["outputs"].as_array().unwrap().clone() {
+        record["lifetime"] = json!({"created_at":1,"deadline":2});
+        record["expires"] = json!(2);
+        retention_state::replace_output(root, &record);
+    }
+    let handoff = json!({"operation":"inventory","fact":{"action":"check-handoff","slot":slot}});
+    let read = || {
+        let mut reply = Vec::new();
+        retained_artifacts::session::serve(root, format!("{handoff}\n").as_bytes(), &mut reply)
+            .unwrap();
+        serde_json::from_slice::<Result<Value, String>>(&reply).unwrap()
+    };
+    if size > 524288 {
+        assert!(read().unwrap_err().contains("shared handoff budget"));
+        assert!(reject(&request).contains("shared handoff budget"));
+        return;
+    }
+    let before = ledger(root);
+    let snapshot = read().unwrap();
+    assert_eq!(snapshot["schema"], "chrono-check-handoff/v1");
+    for key in ["original", "roles", "archived_slot", "sha256", "length"] {
+        assert_eq!(snapshot[key], request[key], "{key}");
+    }
+    assert_eq!(snapshot["lifetime"]["deadline"], 2);
+    assert_eq!(snapshot["outcome"], outcome);
+    let members = snapshot["members"].as_array().unwrap();
+    assert_eq!(members.len(), 4);
+    for file in [&path, &tree, &member, &sibling] {
+        let item = members.iter().find(|m| m["path"] == *file).unwrap();
+        assert_eq!(item["directory"], file == &tree);
+        assert_eq!(item["identity"], identity(&root.join(file)).unwrap());
+        if file != &tree {
+            assert_eq!(item["bytes"], fs::metadata(root.join(file)).unwrap().len());
+        }
+    }
+    assert_eq!(ledger(root), before);
+    if code == 1 {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        let (mut client, server) = UnixStream::pair().unwrap();
+        std::thread::scope(|scope| {
+            let session = scope.spawn(|| {
+                retained_artifacts::session::serve(
+                    root,
+                    BufReader::new(server.try_clone().unwrap()),
+                    server,
+                )
+                .unwrap()
+            });
+            writeln!(client, "{handoff}").unwrap();
+            let mut line = String::new();
+            BufReader::new(&client).read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["Ok"],
+                snapshot
+            );
+            assert!(read().unwrap_err().contains("transaction busy"));
+            assert_eq!(fs::read(root.join(slot)).unwrap(), raw);
+            drop(client);
+            session.join().unwrap();
+        });
+        fs::write(root.join(slot), b"other publication").unwrap();
+        assert!(read().is_err());
+        reject(&request);
+        fs::write(root.join(slot), &raw).unwrap();
+        let reader = retained_artifacts::retention::consumer_read_guard(root, &sibling, &role)
+            .unwrap()
+            .unwrap();
+        assert!(reject(&request).contains("live producer/readers"));
+        drop(reader);
+        let mut invalid = request.clone();
+        invalid["current_consumers_released"] = json!(false);
+        reject(&invalid);
+        invalid = request.clone();
+        invalid["original"]["identity"] = json!("other-original");
+        reject(&invalid);
+        invalid = request.clone();
+        invalid["sha256"] = json!("f".repeat(64));
+        reject(&invalid);
+        invalid = request.clone();
+        invalid["archived_slot"]["identity"] = json!("another-generation");
+        reject(&invalid);
+        fs::remove_file(dest.join(&sibling)).unwrap();
+        reject(&request);
+        fs::copy(root.join(&sibling), dest.join(&sibling)).unwrap();
+        fs::remove_file(dest.join(slot)).unwrap();
+        fs::remove_file(dest.join(&path)).unwrap();
+        fs::hard_link(root.join(slot), dest.join(&path)).unwrap();
+        fs::write(dest.join(slot), &raw).unwrap();
+        reject(&request);
+        fs::remove_file(dest.join(&path)).unwrap();
+        fs::copy(root.join(&path), dest.join(&path)).unwrap();
+        fs::remove_file(dest.join(slot)).unwrap();
+        fs::hard_link(root.join(slot), dest.join(slot)).unwrap();
+        reject(&request);
+        fs::remove_file(dest.join(slot)).unwrap();
+        fs::write(dest.join(slot), serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+        reject(&request);
+        fs::write(dest.join(slot), &raw).unwrap();
+    } else if code == 2 {
+        // Missing bytes alone cannot establish an interrupted retirement.
+        fs::remove_file(root.join(slot)).unwrap();
+        assert_eq!(consumer_call(root, request.clone()).exit_code, 2);
+        assert_eq!(ledger(root)["roots"][&role], json!([id]));
+        let mut pending = before["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == id)
+            .unwrap()
+            .clone();
+        pending["expiring_slot"] = request["archived_slot"].clone();
+        retention_state::replace_output(root, &pending);
+    }
+    let start = std::time::Instant::now();
+    let result = consumer_call(root, request.clone());
+    if code == 1 {
+        let observed = json!({"report_bytes":size,"slot_bytes":size,"members":members.len(),
+            "original_exit":code,"release_exit":result.exit_code,"release_us":start.elapsed().as_micros()});
+        eprintln!("CHRONO_TEST_OBSERVATION {observed}");
+    }
+    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+    let receipt: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(receipt["completion"], "not-established");
+    assert_eq!(receipt["disposal"], "not-attempted");
+    assert!(!root.join(slot).exists());
+    let released = ledger(root);
+    assert!(released["roots"].get(&role).is_none());
+    let retired = released["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == id)
+        .unwrap();
+    assert_eq!(retired["expiring_slot"], request["archived_slot"]);
+    assert_eq!(retired["outcome"], outcome);
+    let replay = consumer_call(root, request);
+    assert_eq!(replay.exit_code, 0, "{}", replay.stderr);
+    assert_eq!(replay.stdout, result.stdout);
+    assert_eq!(maintain_fixture_to(root, 0), 0);
+    assert!(!root.join(&path).exists());
+    assert!(!root.join(&tree).exists());
+    assert_eq!(fs::read(dest.join(slot)).unwrap(), raw);
+    assert_eq!(fs::read(dest.join(&path)).unwrap(), raw);
+    assert_eq!(fs::read(dest.join(&sibling)).unwrap(), b"diagnostic");
+}
+
 #[cfg(not(verus_keep_ghost))]
 fn observed_maintenance(root: &Path, request: Value) -> (Vec<Value>, Value) {
     let mut output = Vec::new();
