@@ -1726,6 +1726,68 @@ pub fn binding_rows<R: BindingReferenceRows>(
     Ok((tool, input))
 }
 
+/// A rejected wire request cannot open the host's Git configuration.
+pub fn validated_request<T,E,F>(valid: Result<(), E>, read: F) -> (out: Result<T,E>)
+    where F: FnOnce() -> Result<T,E>,
+    requires valid is Ok ==> read.requires(()),
+    ensures match valid {
+        Err(e) => out == Err::<T,E>(e),
+        Ok(()) => read.ensures((),out),
+    },
+{
+    valid?;
+    read()
+}
+
+/// The protocol controls access to the original streams. Batch verification
+/// also needs a bound reader. Sharing environments is a separate opt-in.
+pub fn request_sources(encoding: Option<&str>, expected: &str, bound: bool,
+    batches: Option<bool>, environment: Option<bool>) -> (plan: Option<(bool,bool)>)
+    ensures plan == if encoding is Some && encoding->Some_0@ == expected@ {
+        Some((bound && batches == Some(true), environment == Some(true)))
+    } else { None },
+{
+    let version = match encoding { Some(version) => version, None => return None };
+    if !identifiers::equal_text(version, expected) { return None; }
+    Some((bound && matches!(batches, Some(true)), matches!(environment, Some(true))))
+}
+
+/// Only a reader checked against the fixed candidate may escape. For an
+/// unsupported encoding check the opened reader without installing sources.
+pub fn checked_reader<T,E,S,V>(opened: Result<T,E>, plan: Option<(bool,bool)>,
+    install: S, verify: V) -> (out: Result<T,E>)
+    where S: FnOnce(T,bool,bool) -> T, V: FnOnce(&T) -> Result<(),E>,
+    requires
+        opened is Ok && plan is Some ==>
+            install.requires((opened->Ok_0,plan->Some_0.0,plan->Some_0.1)),
+        opened is Ok && plan is None ==> verify.requires((&(opened->Ok_0),)),
+        forall|r:T| opened is Ok && plan is Some &&
+            #[trigger] install.ensures((opened->Ok_0,plan->Some_0.0,plan->Some_0.1),r)
+            ==> verify.requires((&r,)),
+    ensures match opened {
+        Err(e) => out == Err::<T,E>(e),
+        Ok(initial) => match out {
+            Ok(t) => verify.ensures((&t,),Ok::<(),E>(())) && match plan {
+                None => t == initial,
+                Some((b,e)) => install.ensures((initial,b,e),t),
+            },
+            Err(err) => exists|r:T| #[trigger] verify.ensures((&r,),Err::<(),E>(err)) &&
+                match plan {
+                    None => r == initial,
+                    Some((b,e)) => install.ensures((initial,b,e),r),
+                },
+        },
+    },
+{
+    let initial = opened?;
+    let reader = match plan {
+        Some((b,e)) => install(initial,b,e),
+        None => initial,
+    };
+    verify(&reader)?;
+    Ok(reader)
+}
+
 /// Finish only the selected binding, preserving the first failure before
 /// consulting the guard. The decoder supplies the actual argument count.
 pub fn finish_binding<G, A: FnOnce() -> Result<usize, String>, F: FnOnce() -> Result<G, String>>(
