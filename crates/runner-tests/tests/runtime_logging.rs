@@ -75,6 +75,18 @@ fn cli_forwards_lifecycle_and_diagnostics_without_changing_the_business_streams(
     assert!(rows.iter().any(|r| r["exit_code"] == 0));
     assert!(rows.iter().any(|r| r["exit_code"] == 2));
     assert!(lines.contains("cli.diagnostic"));
+    let messages: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.pointer("/event/new_event/values"))
+        .filter(|fields| fields["event_id"]["string"] == "cli.diagnostic")
+        .map(|fields| fields["message"]["string"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        messages,
+        [chrono_harness::dispatch(&["unknown-command"])
+            .stderr
+            .as_str()]
+    );
 }
 #[test]
 fn cli_preserves_owner_failure_before_ready_and_after_business_output() {
@@ -827,4 +839,69 @@ fn cli_invalid_argument_logs_exact_bytes_before_business_without_a_policy() {
             ]
         );
     }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_requires_the_exact_ready_object_before_work() {
+    for reply in [
+        json!({"ready":true,"extra":1}),
+        json!({"ready":false}),
+        json!({"ready":1}),
+        json!(true),
+    ] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        policy(&root, 1024);
+        fs::write(
+            root.join("mock-diagnostics.json"),
+            json!({"record":true,"reply":reply}).to_string(),
+        )
+        .unwrap();
+        let actual = Command::new(binary())
+            .arg("--version")
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(actual.stdout.is_empty(), "{reply}");
+        assert_eq!(actual.status.code(), Some(2));
+        assert_eq!(
+            actual.stderr,
+            b"chrono-diagnostics: invalid diagnostics ready reply\n"
+        );
+        let line = fs::read(root.join("mock-diagnostics.jsonl")).unwrap();
+        let start: Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(start["start"]["operation"], "--version");
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_reports_a_conflicting_child_exit_after_publishing_the_business_result() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    policy(&root, 1024);
+    fs::write(
+        root.join("mock-diagnostics.json"),
+        br#"{"record":true,"status":37}"#,
+    )
+    .unwrap();
+    let actual = Command::new(binary())
+        .arg("--version")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    let expected = chrono_harness::dispatch(&["--version"]);
+    assert_eq!(expected.exit_code, 0);
+    assert_eq!(actual.stdout, expected.stdout.as_bytes());
+    assert_eq!(actual.status.code(), Some(2));
+    assert_eq!(
+        actual.stderr,
+        b"chrono-diagnostics: diagnostics exited exit status: 37 after business exit 0\n"
+    );
+    let lines = fs::read_to_string(root.join("mock-diagnostics.jsonl")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(lines.lines().last().unwrap()).unwrap(),
+        json!({"exit_code":0})
+    );
 }

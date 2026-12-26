@@ -39,6 +39,14 @@ fn cli(root: &Path, name: &str, operation: &str, pid: &str, input: &mut impl Buf
         eprintln!("mock policy rejected");
         return 2;
     }
+    if let Some(reply) = spec.get("reply") {
+        send(reply.clone());
+        // Drain until the caller closes its input, including any forbidden output.
+        for line in input.lines() {
+            record(serde_json::from_str(&line.unwrap()).unwrap());
+        }
+        return 0;
+    }
     send(json!({"ready":true}));
     loop {
         let r = receive(input);
@@ -54,6 +62,9 @@ fn cli(root: &Path, name: &str, operation: &str, pid: &str, input: &mut impl Buf
             if spec["finish_failure"] == true {
                 eprintln!("mock cannot finish");
                 return 2;
+            }
+            if let Some(status) = spec["status"].as_u64() {
+                return u8::try_from(status).unwrap();
             }
             return exit as u8;
         }
