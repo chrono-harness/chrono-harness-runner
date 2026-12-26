@@ -1,6 +1,9 @@
 //! 直接调用真实实现的独立资源边界预期；相同测试体也参与整 crate 证明。
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
+#[path = "process_fds.rs"]
+mod descriptor_capacity;
+#[cfg(verus_keep_ghost)]
 #[path = "../../runner/src/verified_limits.rs"]
 mod policy;
 #[cfg(not(verus_keep_ghost))]

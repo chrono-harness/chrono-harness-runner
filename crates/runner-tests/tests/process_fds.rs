@@ -1,4 +1,23 @@
 #![cfg(unix)]
+#[cfg(test)]
+use verus_builtin_macros::verus;
+#[cfg(not(test))]
+use vstd::prelude::*;
+
+verus! {
+// With 256 slots, 202..=254 holds 53 carriers including the old numbers.
+// The new high count is maximal subject to both the lease count and capacity.
+fn high_replacements(inherited: usize) -> (n: usize)
+    ensures
+        n <= inherited,
+        inherited > 53 ==> n == 0,
+        inherited <= 53 ==> n + inherited <= 53 && (n == inherited || n + inherited == 53),
+{
+    if inherited > 53 { 0 } else if inherited <= 26 { inherited } else { 53 - inherited }
+}
+}
+
+#[cfg(test)]
 #[path = "support/native_executable.rs"]
 mod native_executable;
 
@@ -50,7 +69,7 @@ fn descriptor_capacity_at_256() {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        if !out.status.success() {
+        if !chrono_test_process::isolated_test_passed(out.status.success(), &out.stdout) {
             failures.push(count);
         }
     }
@@ -159,7 +178,7 @@ fn capacity_helper() {
         high += usize::from(fd >= 202);
     }
     println!("high={high} low={}", count - high);
-    assert_eq!(high, count.min(53 - count));
+    assert_eq!(high, high_replacements(count));
     for (i, fd) in leases.iter().enumerate() {
         assert_eq!(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) }, 0);
         assert_eq!(
@@ -205,6 +224,7 @@ fn check_and_close_carriers() {
     }
 }
 
+#[cfg(test)]
 fn private_capacity_boundaries(mut limit: libc::rlimit) {
     use chrono_harness::process_fds::forward_command;
     use std::os::fd::{FromRawFd, OwnedFd};
@@ -279,6 +299,7 @@ fn private_capacity_boundaries(mut limit: libc::rlimit) {
     );
 }
 
+#[cfg(test)]
 fn nested_capacity(root: &Path, last: &std::os::fd::OwnedFd) {
     let mut nested = spec(
         std::env::current_exe().unwrap().to_str().unwrap(),
@@ -306,13 +327,16 @@ fn nested_capacity(root: &Path, last: &std::os::fd::OwnedFd) {
     assert_eq!(&bytes[..n], b"nested-env-clearnative-after-engine");
 }
 
+#[cfg(test)]
 use chrono_harness::{CommandSpec, process_fds::Scope, run_process_observed, sha256};
+#[cfg(test)]
 use std::{
     collections::BTreeMap,
     fs,
     os::fd::{AsFd, AsRawFd},
     path::Path,
 };
+#[cfg(test)]
 fn spec(program: &str, args: Vec<String>) -> CommandSpec {
     CommandSpec {
         program: program.into(),
@@ -322,11 +346,13 @@ fn spec(program: &str, args: Vec<String>) -> CommandSpec {
         output_limit_bytes: 65536,
     }
 }
+#[cfg(test)]
 fn inherited_count() -> usize {
     std::env::var("CHRONO_PROCESS_FDS")
         .map(|value| value.split(',').count())
         .unwrap_or(0)
 }
+#[cfg(test)]
 fn capability_probe(count: usize) -> CommandSpec {
     let mut command = spec(
         std::env::current_exe().unwrap().to_str().unwrap(),
