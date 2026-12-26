@@ -710,3 +710,121 @@ fn declaration_query_checks_roots_and_preserves_reference_path_order() {
         [true, false, false, true]
     );
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn cli_logs_only_under_the_first_complete_host_root() {
+    use std::process::Stdio;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let cwd = workspace.path().canonicalize().unwrap();
+    let first = cwd.join("first");
+    let second = cwd.join("second");
+    for root in [&first, &second, &cwd] {
+        policy(root, 1024);
+        fs::write(root.join("mock-diagnostics.json"), br#"{"record":true}"#).unwrap();
+    }
+    for (args, expected_root) in [
+        (
+            vec!["unknown", "--host-root", "first", "--host-root", "second"],
+            &first,
+        ),
+        (
+            vec!["unknown", "--host-root", "second", "--host-root"],
+            &second,
+        ),
+        (vec!["unknown", "--host-root"], &cwd),
+    ] {
+        let expected = chrono_harness::dispatch(&args);
+        let child = Command::new(binary())
+            .args(args)
+            .current_dir(&cwd)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let actual = child.wait_with_output().unwrap();
+        assert_eq!(actual.status.code(), Some(2));
+        assert_eq!(actual.stdout, expected.stdout.as_bytes());
+        assert_eq!(actual.stderr, expected.stderr.as_bytes());
+        for root in [&first, &second, &cwd] {
+            let records = root.join("mock-diagnostics.jsonl");
+            assert_eq!(records.exists(), root == expected_root, "{root:?}");
+            if root == expected_root {
+                let lines = fs::read_to_string(&records).unwrap();
+                let rows: Vec<Value> = lines
+                    .lines()
+                    .map(|l| serde_json::from_str(l).unwrap())
+                    .collect();
+                assert_eq!(
+                    rows[0],
+                    json!({"start":{"name":"chrono-harness","operation":"unknown","pid":pid}})
+                );
+                assert_eq!(rows.last(), Some(&json!({"exit_code":2})));
+                assert!(lines.contains("cli.diagnostic"));
+                fs::remove_file(records).unwrap();
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn cli_invalid_argument_logs_exact_bytes_before_business_without_a_policy() {
+    use std::os::unix::ffi::OsStringExt;
+    use std::process::Stdio;
+
+    for (args, index, name) in [
+        (
+            vec!["--version", "--host-root", "first", "--host-root", "last"],
+            6,
+            "--version",
+        ),
+        (vec![], 1, ""),
+    ] {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = workspace.path().canonicalize().unwrap();
+        let first = cwd.join("first");
+        fs::create_dir(&first).unwrap();
+        let selected = if args.is_empty() { &cwd } else { &first };
+        fs::write(
+            selected.join("mock-diagnostics.json"),
+            br#"{"record":true}"#,
+        )
+        .unwrap();
+        let bytes = vec![0x61, 0xff, 0x80, 0x62];
+        let child = Command::new(binary())
+            .args(args)
+            .arg(std::ffi::OsString::from_vec(bytes.clone()))
+            .arg(std::ffi::OsString::from_vec(vec![0xfe]))
+            .current_dir(&cwd)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let actual = child.wait_with_output().unwrap();
+        assert_eq!(actual.status.code(), Some(2));
+        assert!(actual.stdout.is_empty());
+        let error: Value = serde_json::from_slice(&actual.stderr).unwrap();
+        assert_eq!(error["event"], "cli.invalid_argument");
+        assert_eq!(
+            error["error"]["error"]["context"],
+            json!({"argv_index":index,"argument_index":index-1,"argument_bytes":bytes})
+        );
+        let lines = fs::read_to_string(selected.join("mock-diagnostics.jsonl")).unwrap();
+        let rows: Vec<Value> = lines
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                json!({"start":{"name":"chrono-harness","operation":name,"pid":pid}}),
+                json!({"invalid_argument":{"argv_index":index,"bytes":bytes}}),
+                json!({"exit_code":2}),
+            ]
+        );
+    }
+}

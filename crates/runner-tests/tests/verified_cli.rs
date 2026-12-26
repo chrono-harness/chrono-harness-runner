@@ -538,6 +538,55 @@ fn diagnostic_failures_do_not_replace_the_business_error() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn diagnostic_context_uses_only_the_first_complete_flag() {
+    use policy::diagnostic_session::*;
+    let flag = |v: &u8, key: &'static str| -> (yes: bool)
+        requires key@ == "--host-root"@,
+        ensures yes == (*v == 1),
+        { *v == 1 };
+    let args = [7u8, 1, 9, 1, 8];
+    let root = root_argument(&args, flag);
+    assert(!flag.ensures((&args@[1],"--host-root"),false));
+    assert(root == Some(&9u8));
+    let orphan = root_argument(&[7u8, 1], flag);
+    assert(orphan.is_none());
+    let pair = [1u8, 1, 9];
+    let adjacent = root_argument(&pair, flag);
+    assert(!flag.ensures((&pair@[0],"--host-root"),false));
+    assert(adjacent == Some(&1u8));
+    let path = |v: &u8| -> (p: u8) ensures p == *v, { *v };
+    let unused = || -> Result<u8,u8> requires false, { panic!() };
+    let decode = |v: &u8| -> (text: Option<&str>)
+        requires *v == 7, ensures text == Some("run"), { Some("run") };
+    let context = resolve_context(&args,root,path,unused,decode);
+    assert(context is Ok && context->Ok_0.0 == 9 && context->Ok_0.1@ == "run"@);
+    let current = || -> (p:Result<u8,u8>) ensures p == Ok::<u8,u8>(3), { Ok(3) };
+    let bad = |_: &u8| -> (text:Option<&str>) ensures text == None, { None };
+    let fallback = resolve_context(&[7u8],None,path,current,bad);
+    assert(fallback is Ok && fallback->Ok_0.0 == 3 && fallback->Ok_0.1@ == ""@);
+    let empty = resolve_context(&[],None,path,current,bad);
+    assert(empty is Ok && empty->Ok_0.0 == 3 && empty->Ok_0.1@ == ""@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn diagnostic_context_stops_on_lookup_failure_and_preserves_the_payload() {
+    use policy::diagnostic_session::*;
+    let no_path = |_: &u8| -> u8 requires false, { panic!() };
+    let current = || -> (r: Result<u8,u8>) ensures r == Err::<u8,u8>(17), { Err(17) };
+    let name = |_: &u8| -> Option<&str> requires false, { panic!() };
+    let broken = resolve_context(&[7u8],None,no_path,current,name);
+    let skip = |_:u8,_:&str,_:String,_:u8| -> Result<u8,u8> requires false, { panic!() };
+    let failed = with_context(broken,"runner",0u8,skip);
+    assert(failed == Err::<u8,u8>(17));
+    let event = |root:u8,producer:&str,op:String,data:(usize,u8)| -> (out: Result<u8,u8>)
+        requires root == 9 && producer@ == "runner"@ && op@ == "run"@ && data == (6usize,255u8),
+        ensures out == Err::<u8,u8>(37),
+        { Err(37) };
+    let submitted = with_context(Ok((9u8,"run".to_owned())),"runner",(6usize,255u8),event);
+    assert(submitted == Err::<u8,u8>(37));
+}
+
+#[cfg(verus_keep_ghost)]
 fn diagnostics_distinguish_eof_read_failure_and_policy_errors() {
     use policy::diagnostic_session::*;
     let eof = || -> (e:u8) ensures e == 6 { 6 };

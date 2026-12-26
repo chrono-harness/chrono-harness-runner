@@ -141,6 +141,78 @@ pub(crate) fn logged_exit<W,L>(policy:Result<(),bool>, work:W, logged:L) -> (cod
         _ => logged(work),
     }
 }
+
+/// Only a flag with a following OS argument names a root. Keep the first
+/// such argument, even when it is not valid text or is itself a flag.
+pub(crate) fn root_argument<'a,T,F>(args: &'a [T], equal: F) -> (root: Option<&'a T>)
+    where F: Fn(&'a T, &'static str) -> bool,
+    requires forall|v:&'a T| equal.requires((v,"--host-root")),
+    ensures match root {
+        Some(value) => exists|i:int| 0 <= i && i + 1 < args.len()
+            && #[trigger] equal.ensures((&args@[i],"--host-root"),true)
+            && *value == args@[i+1]
+            && forall|j:int| 0 <= j < i ==>
+                #[trigger] equal.ensures((&args@[j],"--host-root"),false),
+        None => forall|j:int| 0 <= j && j + 1 < args.len() ==>
+            #[trigger] equal.ensures((&args@[j],"--host-root"),false),
+    },
+{
+    let mut i = 0;
+    while i < args.len()
+        invariant i <= args.len(), forall|v:&'a T| equal.requires((v,"--host-root")),
+            forall|j:int| 0 <= j < i ==> #[trigger] equal.ensures((&args@[j],"--host-root"),false),
+        decreases args.len() - i,
+    {
+        if i + 1 == args.len() { return None; }
+        if equal(&args[i],"--host-root") {
+            assert(equal.ensures((&args@[i as int],"--host-root"),true));
+            return Some(&args[i + 1]);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Resolve a native root before decoding the operation. A failed lookup
+/// stops both the decoder and the caller's session.
+pub(crate) fn resolve_context<'a,T,P,E,R,C,D>(args: &'a [T], root: Option<&'a T>,
+    path: R, current: C, decode: D) -> (out: Result<(P,String),E>)
+    where R:FnOnce(&'a T) -> P, C:FnOnce() -> Result<P,E>, D:FnOnce(&'a T) -> Option<&'a str>,
+    requires root is Some ==> path.requires((root->Some_0,)),
+        root is None ==> current.requires(()),
+        args.len() > 0 && (root is Some || exists|p:P| #[trigger] current.ensures((),Ok::<P,E>(p)))
+            ==> decode.requires((&args@[0],)),
+    ensures match out {
+        Err(e) => root is None && current.ensures((),Err::<P,E>(e)),
+        Ok((p,op)) => (match root {
+            Some(arg) => path.ensures((arg,),p),
+            None => current.ensures((),Ok::<P,E>(p)),
+        }) && if args.len() == 0 { op@ == ""@ } else {
+            (decode.ensures((&args@[0],),None) && op@ == ""@)
+            || exists|name:&'a str| #[trigger] decode.ensures((&args@[0],),Some(name)) && op@ == name@
+        },
+    },
+{
+    let directory = match root { Some(arg) => path(arg), None => current()? };
+    let name = if args.is_empty() { None } else { decode(&args[0]) };
+    let op = match name { Some(text) => text, None => "" };
+    Ok((directory, op.to_owned()))
+}
+
+/// The same lookup gates the normal command and the raw argument diagnostic.
+/// Preserve both the submitted payload and the original failure.
+pub(crate) fn with_context<P,E,A,F>(context: Result<(P,String),E>, producer:&str, payload:A, run:F)
+    -> (out:Result<u8,E>)
+    where F:FnOnce(P,&str,String,A) -> Result<u8,E>,
+    requires context is Ok ==> run.requires((context->Ok_0.0,producer,context->Ok_0.1,payload)),
+    ensures match context {
+        Err(e) => out == Err::<u8,E>(e),
+        Ok((root,op)) => run.ensures((root,producer,op,payload),out),
+    },
+{
+    let (root,op) = context?;
+    run(root,producer,op,payload)
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -198,19 +270,13 @@ pub fn log_cli_error(message: &str) {
     tracing::error!(event_id = "cli.diagnostic", message = message);
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 92621588f7f6c5fa7954d05481f70700017becb57eb791ee9538ac31d41ec56b Bind OS argv, native equality, path conversion, current directory and UTF-8 decoding to root_argument and resolve_context.
 fn context() -> io::Result<(PathBuf, String)> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let root = match args.windows(2).find(|p| p[0] == "--host-root") {
-        Some(pair) => PathBuf::from(&pair[1]),
-        None => std::env::current_dir()?,
-    };
-    Ok((
-        root,
-        args.first()
-            .and_then(|a| a.to_str())
-            .unwrap_or("")
-            .to_owned(),
-    ))
+    let root = root_argument(&args, |arg, flag| arg == flag);
+    resolve_context(&args, root, PathBuf::from, std::env::current_dir, |arg| {
+        arg.to_str()
+    })
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 7ff2d3e40f77e8233575d22a91b3920c44810d7484196234588dee729f380421 Render diagnostic_exit errors on the CLI stderr handle.
@@ -218,8 +284,14 @@ fn report(result: io::Result<u8>) -> u8 {
     diagnostic_exit(result, |e| eprintln!("chrono-diagnostics: {e}"))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 675ab2331f673df0ccb4e6329485f7eb173b2e34cc0703d03fc4f18cb3462f14 Pass the native host context and business callback through with_context to the logging policy adapter and report.
 pub fn logged_main(producer: &str, work: impl FnOnce() -> u8) -> u8 {
-    report(context().map(|(root, operation)| logged_main_at(&root, producer, &operation, work)))
+    report(with_context(
+        context(),
+        producer,
+        work,
+        |root, name, op, work| Ok(logged_main_at(&root, name, &op, work)),
+    ))
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 5a167993ca1963bf3ebd20bf47d4ecfeb684ffee1e168351e1208864ee295761 Pass the host policy metadata result and Diagnostics session to logged_exit.
@@ -238,16 +310,22 @@ pub fn logged_main_at(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 093ae493372c0bbd71968411e3038a9ce454fa71acd542b10181ff985b10e5c4 Encode the original invalid argument payload from with_context for the native diagnostic session and report its result.
 pub(crate) fn invalid_argument(producer: &str, index: usize, bytes: &[u8]) -> u8 {
-    report(context().and_then(|(root, op)| {
-        cli(
-            &root,
-            producer,
-            &op,
-            Some(json!({"invalid_argument":{"argv_index":index,"bytes":bytes}})),
-            || 2,
-        )
-    }))
+    report(with_context(
+        context(),
+        producer,
+        (index, bytes),
+        |root, name, op, (index, bytes)| {
+            cli(
+                &root,
+                name,
+                &op,
+                Some(json!({"invalid_argument":{"argv_index":index,"bytes":bytes}})),
+                || 2,
+            )
+        },
+    ))
 }
 
 #[cfg(not(verus_keep_ghost))]
