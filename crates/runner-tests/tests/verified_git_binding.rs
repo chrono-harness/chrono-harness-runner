@@ -18,6 +18,32 @@ use vstd::vpanic as panic;
 use chrono_harness::verified_identifiers::equal_text as text_matches;
 #[cfg(verus_keep_ghost)]
 use policy::identifiers::equal_text as text_matches;
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn input_file_rejects_a_leaf_link_even_if_its_target_is_missing() {
+    use chrono_harness::input_file::observe_file;
+    use std::{fs, os::unix::fs::symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let link = root.join("leaf");
+    let target = root.join("target");
+    symlink(&target, &link).unwrap();
+    let expected = Err(format!("E_INPUT_PATH: symlink input: {}", link.display()));
+    assert_eq!(observe_file(&link), expected);
+    fs::write(target, b"bytes").unwrap();
+    assert_eq!(observe_file(&link), expected);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn input_file_preserves_a_failed_identity_instead_of_reporting_absence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    assert_eq!(
+        chrono_harness::input_file::observe_file(&root),
+        Err(format!("not a regular input file: {}", root.display()))
+    );
+}
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
@@ -59,6 +85,47 @@ fn input_file_observes_only_the_final_absence_and_rejects_the_first_link() {
 }
 
 verus! {
+#[cfg(verus_keep_ghost)]
+fn component_checks_only_valid_parts_and_keeps_the_first_fault() {
+    use policy::input_file::component;
+    let never = || -> Result<bool,(bool,u8)> requires false, { panic!() };
+    let invalid = component(false, never);
+    let missing = component(true, || -> (v:Result<bool,(bool,u8)>)
+        ensures v == Err::<bool,_>((true,15u8)), { Err((true,15)) });
+    let failed = component(true, || -> (v:Result<bool,(bool,u8)>)
+        ensures v == Err::<bool,_>((false,37u8)), { Err((false,37)) });
+    let link = component(true, || -> (v:Result<bool,(bool,u8)>)
+        ensures v == Ok::<bool,(bool,u8)>(true), { Ok(true) });
+    let ordinary = component(true, || -> (v:Result<bool,(bool,u8)>)
+        ensures v == Ok::<bool,(bool,u8)>(false), { Ok(false) });
+    assert(invalid == Err::<bool,Option<u8>>(None));
+    assert(missing == Ok::<bool,Option<u8>>(false) && ordinary == missing);
+    assert(failed == Err::<bool,_>(Some(37u8)));
+    assert(link == Ok::<bool,Option<u8>>(true));
+}
+
+#[cfg(verus_keep_ghost)]
+fn observation_stops_before_unused_reads_and_preserves_identity_errors() {
+    use policy::input_file::finish_observation;
+    let no_probe = || -> Result<(),(bool,u8)> requires false, { panic!() };
+    let no_read = || -> Result<u8,u8> requires false, { panic!() };
+    let denied = finish_observation(Err::<(),u8>(17),no_probe,no_read);
+    let missing = finish_observation(Ok(()), || -> (v:Result<(),(bool,u8)>)
+        ensures v == Err::<(),_>((true,22u8)), { Err((true,22)) }, no_read);
+    let failed = finish_observation(Ok(()), || -> (v:Result<(),(bool,u8)>)
+        ensures v == Err::<(),_>((false,23u8)), { Err((false,23)) }, no_read);
+    let exists = || -> (v:Result<(),(bool,u8)>) ensures v is Ok, { Ok(()) };
+    let bad = finish_observation(Ok(()),exists, || -> (v:Result<u8,u8>)
+        ensures v == Err::<u8,u8>(37), { Err(37) });
+    let good = finish_observation(Ok(()),exists, || -> (v:Result<u8,u8>)
+        ensures v == Ok::<u8,u8>(41), { Ok(41) });
+    assert(denied == Err::<Option<u8>,u8>(17));
+    assert(missing == Ok::<Option<u8>,u8>(None));
+    assert(failed == Err::<Option<u8>,u8>(23));
+    assert(bad == Err::<Option<u8>,u8>(37));
+    assert(good == Ok::<Option<u8>,u8>(Some(41u8)));
+}
+
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn input_file_prefix_and_terminal_failures_are_distinct() {
