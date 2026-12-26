@@ -261,7 +261,22 @@ fn private_capacity_boundaries(mut limit: libc::rlimit) {
         assert!(fd >= minimum);
         unsafe { OwnedFd::from_raw_fd(fd) }
     };
-    let mut held: Vec<_> = (202..255).map(fill).chain((10..197).map(fill)).collect();
+    // Cargo and other callers may already hold low descriptors.
+    let existing = fill(10);
+    assert!(existing.as_raw_fd() < 197);
+    let mut held = Vec::new();
+    for slot in (202..255).chain(10..197) {
+        if flags(slot) < 0 {
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EBADF)
+            );
+            let filler = fill(slot);
+            assert_eq!(filler.as_raw_fd(), slot);
+            held.push(filler);
+        }
+    }
+    assert_eq!(flags(197), -1);
     let scope = Scope::new(&[file.as_fd()]).unwrap();
     assert_eq!(flags(197), libc::FD_CLOEXEC);
     let exhausted = || {
@@ -279,11 +294,15 @@ fn private_capacity_boundaries(mut limit: libc::rlimit) {
     for slot in [198, 199, 200, 201, 255] {
         assert_eq!(flags(slot), -1);
         exhausted();
-        held.push(fill(slot));
+        let filler = fill(slot);
+        assert_eq!(filler.as_raw_fd(), slot);
+        held.push(filler);
     }
     exhausted();
     drop(scope);
     drop(held);
+    assert_eq!(flags(existing.as_raw_fd()), libc::FD_CLOEXEC);
+    drop(existing);
     assert_eq!(occupied(), initial);
 
     // A high minimum outside the limit is EINVAL. Free low slots do not
