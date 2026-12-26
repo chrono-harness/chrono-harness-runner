@@ -1,5 +1,31 @@
 //! Protocol double for the runner's diagnostics subprocess. Only scripted replies and caller IO are exercised here.
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+/// Preserve owner failure even when the fixture requests a conflicting status.
+pub(crate) fn scripted_exit(failed: bool, status: Option<u64>, business: u8)
+    -> (code: Option<u8>)
+    ensures code == if failed { Some(2u8) } else { match status {
+        Some(value) => if value <= 255 { Some(value as u8) } else { None },
+        None => Some(business),
+    } },
+{
+    if failed { return Some(2); }
+    match status {
+        Some(value) if value <= 255 => Some(value as u8),
+        Some(_) => None,
+        None => Some(business),
+    }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 use std::{
     env, fs,
     io::{self, BufRead, Write},
@@ -7,17 +33,20 @@ use std::{
     process::ExitCode,
 };
 
+#[cfg(not(verus_keep_ghost))]
 fn receive(input: &mut impl BufRead) -> Value {
     let mut line = String::new();
     assert_ne!(input.read_line(&mut line).unwrap(), 0);
     serde_json::from_str(&line).unwrap()
 }
+#[cfg(not(verus_keep_ghost))]
 fn send(value: Value) {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, &value).unwrap();
     out.write_all(b"\n").unwrap();
     out.flush().unwrap()
 }
+#[cfg(not(verus_keep_ghost))]
 fn cli(root: &Path, name: &str, operation: &str, pid: &str, input: &mut impl BufRead) -> u8 {
     let fixture = root.join("mock-diagnostics.json");
     let spec = fs::read(&fixture)
@@ -39,6 +68,14 @@ fn cli(root: &Path, name: &str, operation: &str, pid: &str, input: &mut impl Buf
         eprintln!("mock policy rejected");
         return 2;
     }
+    if let Some(reply) = spec.get("reply") {
+        send(reply.clone());
+        // Drain until the caller closes its input, including any forbidden output.
+        for line in input.lines() {
+            record(serde_json::from_str(&line.unwrap()).unwrap());
+        }
+        return 0;
+    }
     send(json!({"ready":true}));
     loop {
         let r = receive(input);
@@ -51,14 +88,15 @@ fn cli(root: &Path, name: &str, operation: &str, pid: &str, input: &mut impl Buf
             );
         }
         if let Some(exit) = r["exit_code"].as_u64() {
-            if spec["finish_failure"] == true {
+            let failed = spec["finish_failure"] == true;
+            if failed {
                 eprintln!("mock cannot finish");
-                return 2;
             }
-            return exit as u8;
+            return scripted_exit(failed, spec["status"].as_u64(), exit as u8).unwrap();
         }
     }
 }
+#[cfg(not(verus_keep_ghost))]
 fn writer_error(phase: &str, attempt: Option<&[u8]>, ack: &Value) -> Value {
     let e = &ack["error"];
     let mut context = json!({"phase":phase});
@@ -67,6 +105,7 @@ fn writer_error(phase: &str, attempt: Option<&[u8]>, ack: &Value) -> Value {
     }
     json!({"schema":"chrono-error/v1","error":{"type":"fixture","code":"E_LOG_IO","message":"writer failed","context":context,"source":{"type":"std::io::Error","code":format!("io::{}",e["kind"].as_str().unwrap()),"context":{},"message":e["message"],"native_code":e["native_code"],"source":null}}})
 }
+#[cfg(not(verus_keep_ghost))]
 fn trace(input: &mut impl BufRead) -> u8 {
     send(json!("ready"));
     let mut errors = vec![];
@@ -121,6 +160,7 @@ fn trace(input: &mut impl BufRead) -> u8 {
         send(json!("accepted"));
     }
 }
+#[cfg(not(verus_keep_ghost))]
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let mut input = io::stdin().lock();

@@ -1,6 +1,9 @@
 //! 参数原文保全、首错和两种位置的独立预期，同时执行 Verus 与 Rust。
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
+#[path = "support/diagnostics_mock.rs"]
+mod diagnostics_mock;
+#[cfg(verus_keep_ghost)]
 #[path = "../../runner/src/verified_cli.rs"]
 mod policy;
 #[cfg(verus_keep_ghost)]
@@ -584,6 +587,85 @@ fn diagnostic_context_stops_on_lookup_failure_and_preserves_the_payload() {
         { Err(37) };
     let submitted = with_context(Ok((9u8,"run".to_owned())),"runner",(6usize,255u8),event);
     assert(submitted == Err::<u8,u8>(37));
+}
+
+#[cfg(verus_keep_ghost)]
+fn diagnostics_mock_uses_only_the_selected_terminal_status() {
+    use diagnostics_mock::scripted_exit;
+    let code = scripted_exit(true, Some(37), 0);
+    assert(code == Some(2u8));
+    let code = scripted_exit(true, Some(256), 0);
+    assert(code == Some(2u8));
+    let code = scripted_exit(false, Some(37), 0);
+    assert(code == Some(37u8));
+    let code = scripted_exit(false, Some(255), 1);
+    assert(code == Some(255u8));
+    let code = scripted_exit(false, Some(256), 1);
+    assert(code.is_none());
+    let code = scripted_exit(false, None, 17);
+    assert(code == Some(17u8));
+}
+#[cfg(verus_keep_ghost)]
+fn cli_requires_ready_and_sends_the_initial_record_first() {
+    use policy::diagnostic_session::*;
+    let no_send = |_:u8, _:u8| -> Result<u8,u8> requires false, { panic!() };
+    let no_error = || -> u8 requires false, { panic!() };
+    let invalid = || -> (e:u8) ensures e == 17, { 17 };
+    let broken = begin_cli(Err(15u8),9u8,Some(8u8),no_send,no_error);
+    assert(broken == Err::<u8,u8>(15));
+    let extra = begin_cli(Ok(Some((2usize,true))),9u8,Some(8u8),no_send,invalid);
+    let refused = begin_cli(Ok(Some((1usize,false))),9u8,None,no_send,invalid);
+    let scalar = begin_cli(Ok(None),9u8,None,no_send,invalid);
+    assert(extra == Err::<u8,u8>(17) && refused == extra && scalar == extra);
+    let ready = Ok::<Option<(usize,bool)>,u8>(Some((1usize,true)));
+    let plain = begin_cli(ready,9u8,None,no_send,no_error);
+    assert(plain == Ok::<u8,u8>(9));
+    let fail = |writer:u8, event:u8| -> (out:Result<u8,u8>)
+        requires writer == 9 && event == 8, ensures out == Err::<u8,u8>(33),
+        { Err(33) };
+    let first = begin_cli(ready,9u8,Some(8u8),fail,no_error);
+    assert(first == Err::<u8,u8>(33));
+}
+
+#[cfg(verus_keep_ghost)]
+fn cli_keeps_the_first_write_error_and_the_original_exit_frame() {
+    use policy::diagnostic_session::*;
+    let fail = || -> (out:Result<(),u8>) ensures out == Err::<(),u8>(12), { Err(12) };
+    let never = || -> Result<(),u8> requires false, { panic!() };
+    let last = |_:u8| -> Result<(),u8> requires false, { panic!() };
+    let first = send_cli(Ok(()),fail);
+    assert(first == Err::<(),u8>(12));
+    let again = send_cli(first,never);
+    let broken = end_cli(again,1,last);
+    assert(broken == Err::<u8,u8>(12));
+    let good = || -> (out:Result<(),u8>) ensures out == Ok::<(),u8>(()), { Ok(()) };
+    let clean = send_cli(Ok(()),good);
+    assert(clean is Ok);
+    let finish = |code:u8| -> (out: Result<(),u8>)
+        requires code == 255, ensures out == Ok::<(),u8>(()), { Ok(()) };
+    let passed = end_cli(clean,255,finish);
+    assert(passed == Ok::<u8,u8>(255));
+    let write = |code:u8| -> (out:Result<(),u8>)
+        requires code == 0, ensures out == Err::<(),u8>(11), { Err(11) };
+    let failed = end_cli(Ok(()),0,write);
+    assert(!write.ensures((0u8,),Ok::<(),u8>(())));
+    assert(failed == Err::<u8,u8>(11));
+}
+
+#[cfg(verus_keep_ghost)]
+fn cli_reconciles_the_owner_and_business_outcomes_after_waiting() {
+    use policy::diagnostic_session::*;
+    let never = |_:u8| -> u8 requires false, { panic!() };
+    let conflict = |code:u8| -> (e:u8) requires code == 0, ensures e == 88, { 88 };
+    let reported = cli_outcome(Err(41u8),Some(2i32),never);
+    let owner = cli_outcome(Ok(0u8),Some(2i32),never);
+    let original = cli_outcome(Err(41u8),None,never);
+    let exact = cli_outcome(Ok(255u8),Some(255i32),never);
+    let wrong = cli_outcome(Ok(0u8),Some(37i32),conflict);
+    let missing = cli_outcome(Ok(0u8),None,conflict);
+    assert(reported == Ok::<u8,u8>(2) && owner == reported);
+    assert(original == Err::<u8,u8>(41) && exact == Ok::<u8,u8>(255));
+    assert(wrong == Err::<u8,u8>(88) && missing == wrong);
 }
 
 #[cfg(verus_keep_ghost)]

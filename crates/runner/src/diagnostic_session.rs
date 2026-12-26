@@ -213,6 +213,84 @@ pub(crate) fn with_context<P,E,A,F>(context: Result<(P,String),E>, producer:&str
     let (root,op) = context?;
     run(root,producer,op,payload)
 }
+
+/// Start only on the exact one-field ready object. The initial argument
+/// diagnostic, when present, must be sent before the business callback.
+pub(crate) fn begin_cli<W,A,E,F,I>(ready: Result<Option<(usize,bool)>,E>,
+    writer: W, initial: Option<A>, send: F, invalid: I) -> (out:Result<W,E>)
+    where F: FnOnce(W,A) -> Result<W,E>, I: FnOnce() -> E,
+    requires
+        ready is Ok && ready->Ok_0 != Some((1usize,true)) ==> invalid.requires(()),
+        ready == Ok::<Option<(usize,bool)>,E>(Some((1usize,true))) && initial is Some
+            ==> send.requires((writer,initial->Some_0)),
+    ensures match ready {
+        Err(e) => out == Err::<W,E>(e),
+        Ok(reply) => if reply == Some((1usize,true)) {
+            match initial {
+                None => out == Ok::<W,E>(writer),
+                Some(event) => send.ensures((writer,event),out),
+            }
+        } else { out is Err && invalid.ensures((),out->Err_0) },
+    },
+{
+    match ready? {
+        Some((1,true)) => (),
+        _ => return Err(invalid()),
+    }
+    match initial {
+        Some(event) => send(writer,event),
+        None => Ok(writer),
+    }
+}
+
+/// Preserve the first error across tracing callbacks and the final frame.
+/// No further writes are attempted once a callback has failed.
+pub(crate) fn send_cli<E,F>(previous: Result<(),E>, send: F) -> (out:Result<(),E>)
+    where F: FnOnce() -> Result<(),E>,
+    requires previous is Ok ==> send.requires(()),
+    ensures match previous { Err(e) => out == Err::<(),E>(e), Ok(()) => send.ensures((),out) },
+{
+    previous?;
+    send()
+}
+
+pub(crate) fn end_cli<E,F>(previous: Result<(),E>, code: u8, send: F) -> (out:Result<u8,E>)
+    where F: FnOnce(u8) -> Result<(),E>,
+    requires previous is Ok ==> send.requires((code,)),
+    ensures match previous {
+        Err(e) => out == Err::<u8,E>(e),
+        Ok(()) => match out {
+            Err(e) => send.ensures((code,),Err::<(),E>(e)),
+            Ok(n) => n == code && send.ensures((code,),Ok::<(),E>(())),
+        },
+    },
+{
+    previous?;
+    send(code)?;
+    Ok(code)
+}
+
+/// The owner already reported exit 2 on stderr. Otherwise keep the first
+/// protocol error, or require the child's status to match the business code.
+pub(crate) fn cli_outcome<E,F>(run: Result<u8,E>, status: Option<i32>, mismatch: F)
+    -> (out:Result<u8,E>)
+    where F: FnOnce(u8) -> E,
+    requires run is Ok && status != Some(2i32) && status != Some(run->Ok_0 as i32)
+        ==> mismatch.requires((run->Ok_0,)),
+    ensures if status == Some(2i32) { out == Ok::<u8,E>(2) }
+        else { match run {
+            Err(e) => out == Err::<u8,E>(e),
+            Ok(code) => if status == Some(code as i32) { out == Ok::<u8,E>(code) }
+                else { out is Err && mismatch.ensures((code,),out->Err_0) },
+        } },
+{
+    if let Some(2) = status { return Ok(2); }
+    let code = run?;
+    if let Some(n) = status {
+        if n == code as i32 { return Ok(code); }
+    }
+    Err(mismatch(code))
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -266,6 +344,7 @@ fn read<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> io::Result
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary afa61c37e301496eaef291f841208d9d47587784838592c9406f98b3c69af6b3 Emit the original stderr text through tracing at the call site selected by cli_entry::publish.
 pub fn log_cli_error(message: &str) {
     tracing::error!(event_id = "cli.diagnostic", message = message);
 }
@@ -329,6 +408,7 @@ pub(crate) fn invalid_argument(producer: &str, index: usize, bytes: &[u8]) -> u8
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b2477a07abeaa88b3f2cbde94f9f54643181cf0aa5fb072a29b527b43c4b22c9 Bind process pipes, JSON fields, the tracing subscriber and wait status to begin_cli, send_cli, end_cli and cli_outcome.
 fn cli(
     root: &Path,
     producer: &str,
@@ -346,42 +426,43 @@ fn cli(
         .stdout(Stdio::piped())
         .spawn()?;
     let mut reply = BufReader::new(child.stdout.take().unwrap());
-    let mut writer = BufWriter::new(child.stdin.take().unwrap());
+    let writer = BufWriter::new(child.stdin.take().unwrap());
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> io::Result<u8> {
-        let ready: Value = read(&mut reply)?;
-        if ready != json!({"ready":true}) {
-            return Err(io::Error::other("invalid diagnostics ready reply"));
-        }
-        if let Some(event) = event {
-            line(&mut writer, event)?;
-        }
-        let state = Arc::new(Mutex::new((writer, None)));
+        let ready = read::<Value>(&mut reply).map(|value| {
+            let object = value.as_object()?;
+            Some((object.len(), object.get("ready")?.as_bool()?))
+        });
+        let writer = begin_cli(
+            ready,
+            writer,
+            event,
+            |mut writer, event| {
+                line(&mut writer, event)?;
+                Ok(writer)
+            },
+            || io::Error::other("invalid diagnostics ready reply"),
+        )?;
+        let state = Arc::new(Mutex::new((writer, Ok(()))));
         let to_session = state.clone();
         let subscriber = Source::new(move |event| {
             let mut s = to_session.lock().unwrap();
-            if s.1.is_none() {
-                s.1 = line(&mut s.0, TraceMessage { event }).err();
-            }
+            s.1 = send_cli(std::mem::replace(&mut s.1, Ok(())), || {
+                line(&mut s.0, TraceMessage { event })
+            });
         });
         let code = tracing::subscriber::with_default(subscriber, work);
         let mut s = state.lock().unwrap();
-        if let Some(error) = s.1.take() {
-            return Err(error);
-        }
-        line(&mut s.0, json!({"exit_code":code}))?;
-        Ok(code)
+        end_cli(std::mem::replace(&mut s.1, Ok(())), code, |exit| {
+            line(&mut s.0, json!({"exit_code":exit}))
+        })
     }));
     let status = child.wait()?;
-    match run {
-        Ok(Ok(code)) if status.code() == Some(i32::from(code)) => Ok(code),
-        // The diagnostics owner has already emitted its original diagnostic to stderr.
-        Ok(_) if status.code() == Some(2) => Ok(2),
-        Ok(Err(error)) => Err(error),
-        Ok(Ok(code)) => Err(io::Error::other(format!(
+    let result = run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    cli_outcome(result, status.code(), |code| {
+        io::Error::other(format!(
             "diagnostics exited {status} after business exit {code}"
-        ))),
-        Err(panic) => std::panic::resume_unwind(panic),
-    }
+        ))
+    })
 }
 #[cfg(not(verus_keep_ghost))]
 #[derive(Deserialize)]
