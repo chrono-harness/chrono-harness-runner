@@ -27,6 +27,51 @@ mod retention_frontier;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn trace_gaps_precede_receipt_expansion(process: Option<u8>, facts: Option<u8>) {
+    use policy::judge_evidence::trace_request;
+    let result = trace_request(process, facts, Some("expired".to_string()),
+        |reason: String| -> (v: u8) requires reason@ == "expired"@, ensures v == 1, { 1 },
+        |_: u8, _: Option<u8>| -> (v: Result<u8, String>) requires false, { Ok(0) });
+    if process.is_some() || facts.is_some() {
+        assert(result is Err && result->Err_0@ == "E_PROCESS_TRACE: inconsistent availability"@);
+    } else {
+        assert(result == Ok::<u8, String>(1));
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn trace_expansion_uses_both_inputs_and_hides_the_cause(p: u8, facts: Option<u8>, cause: String) {
+    use policy::judge_evidence::trace_request;
+    let result = trace_request(Some(p), facts, None,
+        |_: String| -> (v: u8) requires false, { 0 },
+        |actual: u8, received: Option<u8>| -> (v: Result<u8, String>)
+            requires actual == p, received == facts,
+            ensures v == Err::<u8, String>(cause), { Err(cause) });
+    assert(result is Err && result->Err_0@ == "E_PROCESS_TRACE: inconsistent receipt"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn trace_write_distinguishes_prefix_from_completion(digest: &str, stdin: &str, error: i32)
+    requires identifiers::digest_format(vstd::utf8::encode_utf8(digest@)),
+{
+    use policy::judge_evidence::{TraceWrite, valid_trace_write};
+    let prefix = valid_trace_write(stdin, Some(TraceWrite {
+        bytes: 1, digest, complete: false, errno: Some(error),
+    }));
+    let complete = valid_trace_write(stdin, Some(TraceWrite {
+        bytes: 1, digest, complete: true, errno: Some(error),
+    }));
+    assert(prefix && !complete);
+}
+
+#[cfg(verus_keep_ghost)]
+fn trace_rejection_never_renders_private_data(code: Option<&str>) {
+    let result = policy::judge_evidence::trace_projection(false, code,
+        |_: Option<&str>| -> (v: u8) requires false, { 0 });
+    assert(result is Err && result->Err_0@ == "invalid process digests"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn collection_selects_all_and_only_owners(units: &std::collections::BTreeMap<String, policy::Unit>,
     selected: &std::collections::BTreeSet<String>, owner: String, other: String, shared: String)
     requires vstd::laws_cmp::obeys_cmp::<String>(),
