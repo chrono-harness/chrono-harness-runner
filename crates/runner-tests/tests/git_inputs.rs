@@ -1812,23 +1812,59 @@ fn platform_selection_must_match_both_fixed_candidate_blobs() {
     if !git_fixture::isolated("platform_selection_must_match_both_fixed_candidate_blobs") {
         return;
     }
-    for path in [SELECTOR, CONFIG] {
+    for (change_selector, change_config) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
         let mut h = Host::new(json!({"mode":"repository"}));
-        let selector = selection();
+        let mut selector = selection();
         select(&h, &selector);
         let candidate = commit(&h);
-        if path == SELECTOR {
-            let mut changed = selector;
-            changed["platforms"]["future-system"] = json!(".chrono-harness/future.json");
-            select(&h, &changed);
-        } else {
+        if change_selector {
+            selector["platforms"]["future-system"] = json!(".chrono-harness/future.json");
+            select(&h, &selector);
+        }
+        if change_config {
             h.config["environment"]["values"]["DECLARED_VALUE"] = json!("changed");
             h.save();
         }
         let reader = Reader::for_config(&h.root, SELECTOR).unwrap();
         assert!(reader.is_bound());
-        let error = reader.verify_config(&h.root, &candidate).unwrap_err();
-        assert!(error.contains("fixed candidate"), "{path}: {error}");
+        let before = reader.observation();
+        Reader::legacy().verify_config(&h.root, "short").unwrap();
+        assert_eq!(
+            reader.verify_config(&h.root, "short").unwrap_err(),
+            "expected full nonzero lowercase commit OID"
+        );
+        assert_eq!(reader.observation(), before);
+        let result = reader.verify_config(&h.root, &candidate);
+        let after = reader.observation();
+        if change_selector || change_config {
+            let error = result.unwrap_err();
+            let failure: Value =
+                serde_json::from_str(error.strip_prefix("E_GIT_FACTS: ").unwrap()).unwrap();
+            let message = if change_selector {
+                "Git config selector differs from fixed candidate"
+            } else {
+                "Git facts config differs from fixed candidate"
+            };
+            assert_eq!(failure["message"], message);
+            assert_eq!(failure["observation"], after);
+        } else {
+            result.unwrap();
+        }
+        let calls = &after["processes"].as_array().unwrap()
+            [before["processes"].as_array().unwrap().len()..];
+        let files = if change_selector {
+            &[SELECTOR][..]
+        } else {
+            &[SELECTOR, CONFIG][..]
+        };
+        assert_eq!(calls.len(), files.len());
+        for (call, path) in calls.iter().zip(files) {
+            let argv = call["argv"].as_array().unwrap();
+            assert!(argv.ends_with(&[json!("show"), json!(format!("{candidate}:{path}"))]));
+            assert_eq!(call["exit_code"], 0);
+        }
     }
 }
 

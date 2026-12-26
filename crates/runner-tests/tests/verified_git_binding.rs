@@ -610,6 +610,50 @@ fn binding_passes_distinct_tool_and_input_indices() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn fixed_config_skips_unbound_and_invalid_candidates(candidate: &str)
+    requires !policy::identifiers::oid(candidate.spec_bytes()),
+{
+    let never = |_:&str,_:&str| -> Result<Vec<u8>,String> requires false, { panic!() };
+    let report = |msg:&'static str| -> (s:String) ensures s@ == msg@, { msg.to_string() };
+    let unbound = policy::verify_fixed_config(candidate,None,never,report);
+    assert(unbound.is_ok());
+    let files: Option<(Option<policy::ConfigFile>,policy::ConfigFile)> = Some((Some(("selector",b"a")),("config",b"b")));
+    let invalid = policy::verify_fixed_config(candidate,files,never,report);
+    assert(invalid matches Err(e) && e@ == "expected full nonzero lowercase commit OID"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn fixed_selector_failure_never_reads_the_target(candidate:&str, failed:bool)
+    requires policy::identifiers::oid(candidate.spec_bytes()),
+{
+    let files: Option<(Option<policy::ConfigFile>,policy::ConfigFile)> = Some((Some(("selector",b"a")),("config",b"b")));
+    let out = policy::verify_fixed_config(candidate,files,
+        |oid:&str,path:&str| -> (r:Result<Vec<u8>,String>)
+            requires oid == candidate && path == "selector",
+            ensures if failed { r matches Err(e) && e@ == "read"@ }
+                else { r matches Ok(bytes) && bytes@.len() == 0 },
+        { if failed { Err("read".to_string()) } else { Ok(Vec::new()) } },
+        |msg:&'static str| -> (s:String) ensures s@ == msg@, { msg.to_string() });
+    assert(out matches Err(e) && e@ == (if failed { "read"@ }
+        else { "Git config selector differs from fixed candidate"@ }));
+}
+
+#[cfg(verus_keep_ghost)]
+fn fixed_target_matches_every_byte(candidate:&str, bytes:Vec<u8>, expected:&[u8])
+    requires policy::identifiers::oid(candidate.spec_bytes()),
+{
+    let out = policy::verify_fixed_config(candidate,Some((None,("config",expected))),
+        |oid:&str,path:&str| -> (r:Result<Vec<u8>,String>)
+            requires oid == candidate && path == "config",
+            ensures r matches Ok(v) && v@ == bytes@, { Ok(bytes.clone()) },
+        |msg:&'static str| -> (s:String) ensures s@ == msg@, { msg.to_string() });
+    proof {
+        if bytes@ == expected@ { assert(out.is_ok()); }
+        else { assert(out matches Err(e) && e@ == "Git facts config differs from fixed candidate"@); }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
 fn request_rejection_stops_before_open_or_install(first: u8) {
     let never = || -> Result<u8,u8> requires false, { panic!() };
     let denied = policy::validated_request(Err(first), never);
