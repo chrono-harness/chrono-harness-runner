@@ -681,6 +681,45 @@ fn expect_guard_error<T>(result: Result<T, policy::GitGuardError<'_>>, prefix: &
     }
 }
 
+// This covers every suffix after a first, uniquely resolved but malformed file.
+// A missing location must win even when the presence is also invalid.
+fn first_guard_location_precedes_presence<'a,T:policy::GuardRequest,R:policy::GuardFiles<'a,T>>(
+    ids: &'a Vec<T>, files: &R, id: &'a str, index: usize,
+)
+    requires ids.len() > 0, ids@[0].text() == Some(id), id@.len() > 0,
+        policy::unique_binding_reference_index(files,id,index as int),
+        files.observed(index as int).location.is_none(),
+        files.observed(index as int).presence.is_none(),
+{
+    use policy::SelectorSeen;
+    let mut seen = SeenRows(Vec::new());
+    proof { assert(seen.seen() =~= Set::empty()); }
+    let header = policy::GuardHeader {
+        fields: Some(2), schema: Some("chrono-git-inputs/v1"), inputs: true, ids: Some(ids),
+    };
+    let out = policy::declare_guard(Some(header),Some(files),&mut seen);
+    proof {
+        assert forall|j:int| #[trigger] policy::unique_binding_reference_index(files,id,j)
+            implies j == index by {
+            if j != index { assert(!policy::binding_reference_matches(files,j,id)); }
+        }
+        assert(policy::guard_keys(ids@,0) == Set::empty());
+        assert forall|prefix:Seq<T>| #[trigger] policy::guard_selected(files,ids@,prefix)
+            implies prefix.len() == 0 by {
+            if prefix.len() > 0 {
+                assert(policy::guard_choice(files,Some(id),Set::empty(),
+                    Ok::<T,policy::GuardFailure>(prefix[0])));
+            }
+        }
+    }
+    match out {
+        Err(policy::GuardFailure::Message(m)) => {
+            expect_true(policy::matches_expected(m,Some("Git input location required")));
+        },
+        _ => panic!(),
+    }
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn guard_header_keeps_object_shape_schema_and_array_boundaries() {
     let shape = "Git input guard requires only schema chrono-git-inputs/v1 and inputs";

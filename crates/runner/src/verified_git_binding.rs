@@ -1315,6 +1315,254 @@ pub fn admit_git_guard_presence<'a>(id: &'a str, presence: Option<&str>, digest_
         suffix: " requires explicit presence without a digest" }) }
 }
 
+/// JSON provides the requested text, unmodified file and platform path observation.
+/// Neither the adapter nor the file reader decides which rows to accept.
+pub trait GuardRequest {
+    spec fn text(&self) -> Option<&str>;
+    fn requested(&self) -> (id: Option<&str>)
+        ensures id == self.text();
+}
+
+pub struct GuardFields<'a> {
+    pub location: Option<&'a str>,
+    pub absolute: bool,
+    pub presence: Option<&'a str>,
+    pub digest_present: bool,
+    pub digest: Option<&'a str>,
+}
+
+pub trait GuardFiles<'a,T>: BindingReferenceRows {
+    spec fn observed(&self, i: int) -> GuardFields<'a>;
+    spec fn original(&self, i: int) -> T;
+
+    fn fields(&self, i: usize) -> (row: GuardFields<'a>)
+        requires i < self.count(),
+        ensures row == self.observed(i as int);
+
+    fn copy_row(&self, i: usize) -> (row: T)
+        requires i < self.count(),
+        ensures row == self.original(i as int);
+}
+
+pub struct GuardHeader<'a,T> {
+    pub fields: Option<usize>,
+    pub schema: Option<&'a str>,
+    pub inputs: bool,
+    pub ids: Option<&'a Vec<T>>,
+}
+
+pub enum GuardFailure<'a> {
+    Message(&'static str),
+    Relative(&'a str),
+    Input(GitGuardError<'a>),
+}
+
+impl GuardFailure<'_> {
+    pub fn render<F: Fn(&str) -> String>(self, invalid: F) -> (out: String)
+        requires match self {
+            Self::Relative(path) => invalid.requires((path,)),
+            _ => true,
+        },
+        ensures match self {
+            Self::Message(message) => out@ == message@,
+            Self::Relative(path) => invalid.ensures((path,), out),
+            Self::Input(e) => out@ == e.prefix@ + e.id@ + e.suffix@,
+        },
+    {
+        match self {
+            Self::Message(message) => message.to_owned(),
+            Self::Relative(path) => invalid(path),
+            Self::Input(e) => {
+                let mut message = e.prefix.to_owned();
+                message.push_str(e.id);
+                message.push_str(e.suffix);
+                message
+            },
+        }
+    }
+}
+
+pub open spec fn guard_message<T>(out: Result<T,GuardFailure>, expected: &str) -> bool {
+    match out { Err(GuardFailure::Message(m)) => m@ == expected@, _ => false }
+}
+
+pub open spec fn guard_input_failure<T>(
+    out: Result<T,GuardFailure>, prefix: &str, id: &str, suffix: &str,
+) -> bool {
+    match out {
+        Err(GuardFailure::Input(e)) => e.prefix@ == prefix@ && e.id == id && e.suffix@ == suffix@,
+        _ => false,
+    }
+}
+
+pub open spec fn guard_file_result<'a,T,R:GuardFiles<'a,T>>(
+    files: &R, index: int, id: &str, out: Result<T,GuardFailure>,
+) -> bool {
+    let row = files.observed(index);
+    if !binding_text_present(row.location) {
+        guard_message(out, "Git input location required")
+    } else if !row.absolute && !paths::relative_path(row.location.unwrap().spec_bytes()) {
+        out == Err::<T,GuardFailure>(GuardFailure::Relative(row.location.unwrap()))
+    } else if !git_guard_presence(row.presence, row.digest_present, row.digest) {
+        guard_input_failure(out, "Git input ", id, " requires explicit presence without a digest")
+    } else {
+        out == Ok::<T,GuardFailure>(files.original(index))
+    }
+}
+
+pub open spec fn guard_choice<'a,T,R:GuardFiles<'a,T>>(
+    files: &R, request: Option<&str>, seen: Set<Seq<char>>, out: Result<T,GuardFailure>,
+) -> bool {
+    if !binding_text_present(request) {
+        guard_message(out, "invalid Git input ID")
+    } else {
+        let id = request.unwrap();
+        if seen.contains(id@) {
+            guard_input_failure(out, "duplicate Git input ", id, "")
+        } else if exists|j:int| #[trigger] unique_binding_reference_index(files,id,j) {
+            exists|j:int| #[trigger] unique_binding_reference_index(files,id,j)
+                && guard_file_result(files,j,id,out)
+        } else {
+            guard_input_failure(out, "missing/ambiguous Git input ", id, "")
+        }
+    }
+}
+
+fn select_guard_file<'a,T,R:GuardFiles<'a,T>,S:SelectorSeen<'a>>(
+    files: &R, request: Option<&'a str>, seen: &mut S,
+) -> (out: Result<T,GuardFailure<'a>>)
+    ensures guard_choice(files,request,old(seen).seen(),out),
+        out.is_ok() ==> request.is_some() && final(seen).seen() == old(seen).seen().insert(request.unwrap()@),
+{
+    let id = match git_guard_id(request) {
+        Ok(id) => id,
+        Err(m) => return Err(GuardFailure::Message(m)),
+    };
+    let index = match git_guard_reference(files, id, seen.record(id)) {
+        Ok(i) => i,
+        Err(e) => return Err(GuardFailure::Input(e)),
+    };
+    assert(unique_binding_reference_index(files,id,index as int));
+    let row = files.fields(index);
+    let path = match git_guard_location(row.location) {
+        Ok(path) => path,
+        Err(m) => return Err(GuardFailure::Message(m)),
+    };
+    if !row.absolute && !paths::valid_relative_path(path.as_bytes()) {
+        return Err(GuardFailure::Relative(path));
+    }
+    match admit_git_guard_presence(id, row.presence, row.digest_present, row.digest) {
+        Err(e) => Err(GuardFailure::Input(e)),
+        Ok(()) => Ok(files.copy_row(index)),
+    }
+}
+
+pub open spec fn guard_keys<T:GuardRequest>(ids: Seq<T>, n: int) -> Set<Seq<char>>
+    decreases n,
+{
+    if n <= 0 { Set::empty() }
+    else {
+        let earlier = guard_keys(ids, n-1);
+        match ids[n-1].text() {
+            Some(key) => earlier.insert(key@),
+            None => earlier,
+        }
+    }
+}
+
+pub open spec fn guard_selected<'a,T:GuardRequest,R:GuardFiles<'a,T>>(
+    files: &R, ids: Seq<T>, selected: Seq<T>,
+) -> bool {
+    selected.len() <= ids.len()
+    && forall|j:int| 0 <= j < selected.len() ==> guard_choice(files, ids[j].text(),
+        guard_keys(ids,j), Ok::<T,GuardFailure>(#[trigger] selected[j]))
+}
+
+pub open spec fn guard_walk<'a,T:GuardRequest,R:GuardFiles<'a,T>>(
+    files: &R, ids: Seq<T>, out: Result<Option<Vec<T>>,GuardFailure>,
+) -> bool {
+    match out {
+        Ok(Some(selected)) => selected@.len() == ids.len() && guard_selected(files,ids,selected@),
+        Ok(None) => false,
+        Err(e) => exists|prefix:Seq<T>| #[trigger] guard_selected(files,ids,prefix)
+            && prefix.len() < ids.len() && guard_choice(files,ids[prefix.len() as int].text(),
+                guard_keys(ids,prefix.len() as int),Err::<T,GuardFailure>(e)),
+    }
+}
+
+pub open spec fn declaration_result<'a,T:GuardRequest,R:GuardFiles<'a,T>>(
+    header: Option<GuardHeader<'a,T>>, files: Option<&R>, out: Result<Option<Vec<T>>,GuardFailure>,
+) -> bool {
+    match header {
+        None => out == Ok::<Option<Vec<T>>,GuardFailure>(None),
+        Some(h) => if h.fields.is_none() {
+            guard_message(out, "Git input guard must be an object")
+        } else if h.fields != Some(2usize) || !required_text_matches(h.schema, "chrono-git-inputs/v1") || !h.inputs {
+            guard_message(out, "Git input guard requires only schema chrono-git-inputs/v1 and inputs")
+        } else if h.ids.is_none() || h.ids.unwrap().len() == 0 {
+            guard_message(out, "Git input guard requires nonempty inputs")
+        } else if files.is_none() {
+            guard_message(out, "Git input guard requires file inputs")
+        } else {
+            guard_walk(files.unwrap(),h.ids.unwrap()@,out)
+        },
+    }
+}
+
+/// Pass only the requested original rows, in order, or the first declaration error.
+pub fn declare_guard<'a,T:GuardRequest,R:GuardFiles<'a,T>,S:SelectorSeen<'a>>(
+    header: Option<GuardHeader<'a,T>>, files: Option<&R>, seen: &mut S,
+) -> (out: Result<Option<Vec<T>>,GuardFailure<'a>>)
+    requires old(seen).seen() == Set::<Seq<char>>::empty(),
+    ensures declaration_result(header,files,out),
+{
+    let Some(h) = header else { return Ok(None); };
+    if let Err(m) = admit_git_guard_object(h.fields, h.schema, h.inputs) {
+        return Err(GuardFailure::Message(m));
+    }
+    let ids = match git_guard_ids(match h.ids { Some(v) => Some((v,v.len())), None => None }) {
+        Ok(ids) => ids,
+        Err(m) => return Err(GuardFailure::Message(m)),
+    };
+    let rows = match git_guard_files(files) {
+        Ok(rows) => rows,
+        Err(m) => return Err(GuardFailure::Message(m)),
+    };
+    collect_guard_files(ids,rows,seen)
+}
+
+fn collect_guard_files<'a,T:GuardRequest,R:GuardFiles<'a,T>,S:SelectorSeen<'a>>(
+    ids: &'a Vec<T>, rows: &R, seen: &mut S,
+) -> (out: Result<Option<Vec<T>>,GuardFailure<'a>>)
+    requires old(seen).seen() == Set::<Seq<char>>::empty(),
+    ensures guard_walk(rows,ids@,out),
+{
+    let mut selected = Vec::new();
+    let mut i = 0;
+    while i < ids.len()
+        invariant i == selected@.len(), guard_selected(rows,ids@,selected@),
+            seen.seen() == guard_keys(ids@, i as int),
+        decreases ids.len() - i,
+    {
+        let id = ids[i].requested();
+        match select_guard_file(rows, id, seen) {
+            Ok(file) => {
+                proof {
+                    assert(guard_choice(rows, ids@[i as int].text(), guard_keys(ids@, i as int),
+                        Ok::<T,GuardFailure>(file)));
+                }
+                selected.push(file);
+            },
+            Err(e) => {
+                assert(guard_walk(rows,ids@,Err::<Option<Vec<T>>,GuardFailure>(e)));
+                return Err(e);
+            },
+        }
+        i += 1;
+    }
+    Ok(Some(selected))
+}
+
 pub open spec fn binding_version(schema: u64, present: bool, _null: bool, text: Option<&str>) -> bool {
     schema == 5 && !present && text.is_none()
 }
