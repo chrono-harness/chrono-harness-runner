@@ -2730,7 +2730,7 @@ fn declarations_reject_special_files_without_blocking_or_disposing_originals() {
             },
             b"",
         )
-        .unwrap();
+        .unwrap_or_else(|error| panic!("{namespace}/{kind}: {request}: {error}"));
         assert!(result.failure.is_none(), "{namespace}/{kind}: {result:?}");
         assert_eq!(result.exit_code, 0, "{namespace}/{kind}: {result:?}");
         let round: Value = serde_json::from_str(&result.stdout).unwrap();
