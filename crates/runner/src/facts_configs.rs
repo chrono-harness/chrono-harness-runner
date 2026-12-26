@@ -631,10 +631,11 @@ impl crate::verified_git_binding::GitTargetRows for JsonTargetRows<'_> {
 
 #[derive(Default)]
 #[cfg(not(verus_keep_ghost))]
-struct SeenSelectorText<'a>(std::collections::BTreeSet<&'a str>);
+pub(crate) struct SeenSelectorText<'a>(std::collections::BTreeSet<&'a str>);
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> crate::verified_git_binding::SelectorSeen<'a> for SeenSelectorText<'a> {
+    // verus-boundary 1d96cde7ec3712db0034ae98ac83062e62d98541a40ab5b41308dc6c6f902f80 Use standard BTreeSet insertion and its original freshness result for complete borrowed strings.
     fn record(&mut self, text: &'a str) -> bool {
         self.0.insert(text)
     }

@@ -126,52 +126,30 @@ pub(crate) use native::{Guard, JsonBindingReferences, declaration};
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use crate::{input_file::observe_file, relative_path, verified_git_binding};
+    use crate::{facts_configs::SeenSelectorText, input_file::observe_file, verified_git_binding};
     use serde_json::{Value, json};
-    use std::{
-        collections::{BTreeMap, BTreeSet},
-        path::Path,
-    };
+    use std::{collections::BTreeMap, path::Path};
 
+    // verus-boundary f5ec301bc6bc31389ad95568eba5cd93b8e06804ee68f692e0e88cc4e97f2b74 Borrow the optional JSON header and file table, supply an empty set and format relative paths with Rust Debug.
     pub(crate) fn declaration(config: &Value) -> Result<Option<Vec<Value>>, String> {
-        let Some(guard) = config["facts_git"].get("guard") else {
-            return Ok(None);
-        };
-        verified_git_binding::admit_git_guard_object(
-            guard.as_object().map(|object| object.len()),
-            guard["schema"].as_str(),
-            guard.get("inputs").is_some(),
-        )?;
-        let ids = verified_git_binding::git_guard_ids(
-            guard["inputs"].as_array().map(|ids| (ids, ids.len())),
-        )?;
-        let inputs =
-            verified_git_binding::git_guard_files(config["environment"]["inputs"].as_array())?;
-        let mut seen = BTreeSet::new();
-        let mut selected = vec![];
-        for id in ids {
-            let id = verified_git_binding::git_guard_id(id.as_str())?;
-            let index = verified_git_binding::git_guard_reference(
-                &JsonBindingReferences(inputs),
-                id,
-                seen.insert(id),
-            )
-            .map_err(guard_error)?;
-            let input = &inputs[index];
-            let location = verified_git_binding::git_guard_location(input["location"].as_str())?;
-            if !Path::new(location).is_absolute() {
-                relative_path(location)?;
-            }
-            verified_git_binding::admit_git_guard_presence(
-                id,
-                input["presence"].as_str(),
-                input.get("sha256").is_some(),
-                input["sha256"].as_str(),
-            )
-            .map_err(guard_error)?;
-            selected.push(input.clone());
-        }
-        Ok(Some(selected))
+        let header =
+            config["facts_git"]
+                .get("guard")
+                .map(|guard| verified_git_binding::GuardHeader {
+                    fields: guard.as_object().map(|object| object.len()),
+                    schema: guard["schema"].as_str(),
+                    inputs: guard.get("inputs").is_some(),
+                    ids: guard["inputs"].as_array(),
+                });
+        let files = config["environment"]["inputs"]
+            .as_array()
+            .map(|rows| JsonBindingReferences(rows));
+        verified_git_binding::declare_guard(
+            header,
+            files.as_ref(),
+            &mut SeenSelectorText::default(),
+        )
+        .map_err(|error| error.render(|invalid| format!("invalid relative path: {invalid:?}")))
     }
 
     pub(crate) struct JsonBindingReferences<'a>(pub(crate) &'a [Value]);
@@ -188,8 +166,31 @@ mod native {
         }
     }
 
-    fn guard_error(error: verified_git_binding::GitGuardError<'_>) -> String {
-        format!("{}{}{}", error.prefix, error.id, error.suffix)
+    impl verified_git_binding::GuardRequest for Value {
+        // verus-boundary d4063ad81bb7307e8d5cbe4cf204d123421f9b1aa18e33107e678161aa5e0bb8 Borrow the complete requested JSON string, preserving non-string absence.
+        fn requested(&self) -> Option<&str> {
+            self.as_str()
+        }
+    }
+
+    impl<'a> verified_git_binding::GuardFiles<'a, Value> for JsonBindingReferences<'a> {
+        // verus-boundary cd9e44a3b9ff4e1744e798979168d51c45ceb7f16a2f7b477d59424d46423534 Project original JSON fields, digest key membership and the platform's Path::is_absolute observation.
+        fn fields(&self, index: usize) -> verified_git_binding::GuardFields<'a> {
+            let input = &self.0[index];
+            let location = input["location"].as_str();
+            verified_git_binding::GuardFields {
+                location,
+                absolute: location.is_some_and(|path| Path::new(path).is_absolute()),
+                presence: input["presence"].as_str(),
+                digest_present: input.get("sha256").is_some(),
+                digest: input["sha256"].as_str(),
+            }
+        }
+
+        // verus-boundary ae0c153d10bb92f648898844281ef91b59324b44a82e44009374d425fc6a5cfb Clone the complete JSON value at the selected file index without reconstructing it from fields.
+        fn copy_row(&self, index: usize) -> Value {
+            self.0[index].clone()
+        }
     }
 
     pub(crate) struct Guard {

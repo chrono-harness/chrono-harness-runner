@@ -740,6 +740,59 @@ fn artifact_inventory_preserves_noncanonical_paths_and_checks_bound_inputs() {
 }
 
 #[test]
+fn guard_declaration_reports_the_first_invalid_field_before_any_observation() {
+    if !git_fixture::isolated(
+        "guard_declaration_reports_the_first_invalid_field_before_any_observation",
+    ) {
+        return;
+    }
+    for (requests, location, expected) in [
+        (
+            json!(["git-config", "other"]),
+            json!(null),
+            "Git input location required",
+        ),
+        (
+            json!(["git-config", "other"]),
+            json!("../bad\nλ"),
+            "invalid relative path: \"../bad\\nλ\"",
+        ),
+        (
+            json!(["git-config", "other"]),
+            json!("ok"),
+            "Git input git-config requires explicit presence without a digest",
+        ),
+        (
+            json!(["λ\0", "git-config"]),
+            json!(null),
+            "missing/ambiguous Git input λ\0",
+        ),
+        (
+            json!(["", "git-config"]),
+            json!(null),
+            "invalid Git input ID",
+        ),
+        (
+            json!(["no-extra-config", "no-extra-config", "git-config"]),
+            json!(null),
+            "duplicate Git input no-extra-config",
+        ),
+    ] {
+        let mut h = Host::new(json!({"mode":"repository"}));
+        // An earlier valid reference would fail observation if opened too soon.
+        fs::write(h.root.join(".git/config.worktree"), "unexpected").unwrap();
+        h.config["facts_git"]["guard"]["inputs"] = requests;
+        h.config["environment"]["inputs"][1]["location"] = location;
+        h.config["environment"]["inputs"][1]["presence"] = json!("invalid");
+        let Err(failure) = h.open() else {
+            panic!("accepted an invalid declaration")
+        };
+        assert_eq!(failure.message, format!("E_GIT_FACTS: {expected}"));
+        assert!(!h.root.join("trace").exists());
+    }
+}
+
+#[test]
 fn mismatches_and_undeclared_guard_references_do_not_launch_git() {
     if !git_fixture::isolated("mismatches_and_undeclared_guard_references_do_not_launch_git") {
         return;
