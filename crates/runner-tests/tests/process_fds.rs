@@ -1,4 +1,311 @@
 #![cfg(unix)]
+#[path = "support/native_executable.rs"]
+mod native_executable;
+
+#[test]
+fn descriptor_capacity_at_256() {
+    use std::os::unix::process::CommandExt;
+    let mut failures = Vec::new();
+    for count in [24, 25, 27, 31, 0] {
+        let leases: Vec<i32> = std::env::var("CHRONO_PROCESS_FDS")
+            .ok()
+            .map(|s| s.split(',').map(|n| n.parse().unwrap()).collect())
+            .unwrap_or_default();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "capacity_helper", "--nocapture"])
+            .env("CHRONO_FD_CAPACITY", count.to_string());
+        if count == 0 {
+            cmd.env_remove("CHRONO_PROCESS_FDS");
+        } else {
+            cmd.env(
+                "CHRONO_PROCESS_FDS",
+                (202..202 + count)
+                    .map(|fd| fd.to_string())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
+        unsafe {
+            cmd.pre_exec(move || {
+                // Keep enclosing test leases alive outside the isolated namespace.
+                for fd in &leases {
+                    if libc::fcntl(*fd, libc::F_DUPFD, 256) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                for fd in leases.iter().copied().chain([198, 199, 200]) {
+                    if libc::close(fd) < 0 {
+                        let error = std::io::Error::last_os_error();
+                        if error.raw_os_error() != Some(libc::EBADF) {
+                            return Err(error);
+                        }
+                    }
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        println!(
+            "{count}: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if !out.status.success() {
+            failures.push(count);
+        }
+    }
+    assert!(failures.is_empty(), "failed counts: {failures:?}");
+}
+
+#[test]
+fn capacity_helper() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let Ok(count) = std::env::var("CHRONO_FD_CAPACITY") else {
+        return;
+    };
+    let count: usize = count.parse().unwrap();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    assert!(limit.rlim_cur >= 256);
+    limit.rlim_cur = 256;
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    if count == 0 {
+        return private_capacity_boundaries(limit);
+    }
+    let leases: Vec<_> = (0..count)
+        .map(|i| {
+            let file = tempfile::tempfile().unwrap();
+            use std::io::Seek;
+            (&file).seek(std::io::SeekFrom::Start(i as u64)).unwrap();
+            let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 202) };
+            assert_eq!(fd, 202 + i as i32);
+            unsafe { OwnedFd::from_raw_fd(fd) }
+        })
+        .collect();
+    let temporary = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temporary.path()).unwrap();
+    let tools = root.join("tools");
+    for path in [
+        tools.clone(),
+        root.join(".git"),
+        root.join(".chrono-harness"),
+    ] {
+        fs::create_dir(path).unwrap();
+    }
+    native_executable::install(
+        env!("CARGO_BIN_EXE_chrono-test-git-input"),
+        tools.join("git-wrapper"),
+    )
+    .unwrap();
+    fs::write(
+        tools.join("git-case.json"),
+        serde_json::json!({
+            "root":root,"mode":"fixed-response","stdout":"","stderr":"","exit_code":0
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(root.join(".chrono-harness/config.json"), serde_json::json!({
+        "schema_version":5,"facts_git":{"tool":"git"},
+        "tools":[{"id":"git","program":"git-wrapper","resolution":"PATH-once","version_argv":["--version"]}],
+        "environment":{"inherit":[],"values":{"PATH":tools},"inputs":[]},
+        "protocol":{"timeout_seconds":30,"stdout_limit_bytes":1048576}
+    }).to_string()).unwrap();
+    let start = std::time::Instant::now();
+    let check = chrono_harness::artifact_disposal::source_safe(&root, "output");
+    println!(
+        "limit=256 inherited={count} source={:?} result={check:?}",
+        start.elapsed()
+    );
+    check.unwrap();
+    let git = format!(
+        "--no-optional-locks --no-replace-objects -C {} --literal-pathspecs",
+        root.display()
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("trace")).unwrap(),
+        format!(
+            "--version\n{git} ls-files -z -- output\n{git} diff --cached --name-only -z --no-renames --ignore-submodules=none --diff-filter=D -- output\n"
+        )
+    );
+    let mut probe = capability_probe(count);
+    probe.args[1] = "check_and_close_carriers".into();
+    probe.env.insert(
+        "CHRONO_FD_SUPERSEDED".into(),
+        std::env::var("CHRONO_PROCESS_FDS").unwrap(),
+    );
+    let child = run_process_observed(
+        &root,
+        &probe,
+        &[],
+        &sha256(&fs::read(&probe.program).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(child.exit_code, 0, "{} {}", child.stdout, child.stderr);
+    let carrier = child
+        .stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("FORWARDED_FDS="))
+        .unwrap();
+    let mut high = 0;
+    for fd in carrier.split(',').map(|s| s.parse::<i32>().unwrap()) {
+        assert!((10..198).contains(&fd) || (202..255).contains(&fd), "{fd}");
+        high += usize::from(fd >= 202);
+    }
+    println!("high={high} low={}", count - high);
+    assert_eq!(high, count.min(53 - count));
+    for (i, fd) in leases.iter().enumerate() {
+        assert_eq!(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) }, 0);
+        assert_eq!(
+            unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_CUR) },
+            i as libc::off_t
+        );
+    }
+    if count == 31 {
+        assert_eq!(
+            unsafe { libc::lseek(leases.last().unwrap().as_raw_fd(), 0, libc::SEEK_SET) },
+            0
+        );
+        nested_capacity(&root, leases.last().unwrap());
+    }
+    drop(leases);
+    let error = chrono_harness::process_fds::inherited_available().unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "inherited ownership descriptor 202: {}",
+            std::io::Error::from_raw_os_error(libc::EBADF)
+        )
+    );
+}
+
+#[test]
+fn check_and_close_carriers() {
+    if std::env::var_os("CHRONO_FD_SUPERSEDED").is_none() {
+        return;
+    }
+    capability_child_helper();
+    for (i, value) in std::env::var("CHRONO_PROCESS_FDS")
+        .unwrap()
+        .split(',')
+        .enumerate()
+    {
+        let fd: i32 = value.parse().unwrap();
+        assert_eq!(
+            unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) },
+            i as libc::off_t
+        );
+        assert_eq!(unsafe { libc::close(fd) }, 0);
+    }
+}
+
+fn private_capacity_boundaries(mut limit: libc::rlimit) {
+    use chrono_harness::process_fds::forward_command;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let file = tempfile::tempfile().unwrap();
+    let flags = |fd| unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    let occupied = || (10..256).filter(|&fd| flags(fd) >= 0).collect::<Vec<_>>();
+    let initial = occupied();
+    let start = std::time::Instant::now();
+    // Independent borrows of the same open file must all survive. Binding
+    // overlapping commands must not multiply the scope's native handles.
+    let scope = Scope::new(&[file.as_fd(); 27]).unwrap();
+    let mut commands = Vec::new();
+    for _ in 0..2 {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        forward_command(&mut command, &[]).unwrap();
+        commands.push(command);
+    }
+    let peak = occupied();
+    println!(
+        "27 borrows, two commands: extra={} bind={:?}",
+        peak.len() - initial.len(),
+        start.elapsed()
+    );
+    assert_eq!(peak.len() - initial.len(), 27);
+    assert!((202..229).all(|fd| flags(fd) == libc::FD_CLOEXEC));
+    drop(scope);
+    drop(commands.pop());
+    assert_eq!(occupied(), peak);
+    drop(commands);
+    assert_eq!(occupied(), initial);
+
+    let fill = |minimum: i32| {
+        let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, minimum) };
+        assert!(fd >= minimum);
+        unsafe { OwnedFd::from_raw_fd(fd) }
+    };
+    let mut held: Vec<_> = (202..255).map(fill).chain((10..197).map(fill)).collect();
+    let scope = Scope::new(&[file.as_fd()]).unwrap();
+    assert_eq!(flags(197), libc::FD_CLOEXEC);
+    let exhausted = || {
+        let before = occupied();
+        let error = Scope::new(&[file.as_fd()]).err().expect("exhausted");
+        assert_eq!(
+            error,
+            format!(
+                "ownership descriptor: {}",
+                std::io::Error::from_raw_os_error(libc::EMFILE)
+            )
+        );
+        assert_eq!(occupied(), before, "failed allocation leaked a handle");
+    };
+    for slot in [198, 199, 200, 201, 255] {
+        assert_eq!(flags(slot), -1);
+        exhausted();
+        held.push(fill(slot));
+    }
+    exhausted();
+    drop(scope);
+    drop(held);
+    assert_eq!(occupied(), initial);
+
+    // A high minimum outside the limit is EINVAL. Free low slots do not
+    // justify converting an unrelated native error into a successful bind.
+    limit.rlim_cur = 202;
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    assert_eq!(
+        Scope::new(&[file.as_fd()]).err().unwrap(),
+        format!(
+            "ownership descriptor: {}",
+            std::io::Error::from_raw_os_error(libc::EINVAL)
+        )
+    );
+}
+
+fn nested_capacity(root: &Path, last: &std::os::fd::OwnedFd) {
+    let mut nested = spec(
+        std::env::current_exe().unwrap().to_str().unwrap(),
+        vec![
+            "--exact".into(),
+            "nested_runner_helper".into(),
+            "--nocapture".into(),
+        ],
+    );
+    nested.env.insert("CHRONO_FD_NESTED".into(), "1".into());
+    let result = run_process_observed(
+        root,
+        &nested,
+        &[],
+        &sha256(&fs::read(&nested.program).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(result.exit_code, 0, "{} {}", result.stdout, result.stderr);
+    assert!(result.stdout.contains("nested-forwarded"));
+    use std::os::unix::fs::FileExt;
+    let mut bytes = [0; 64];
+    let n = fs::File::from(last.try_clone().unwrap())
+        .read_at(&mut bytes, 0)
+        .unwrap();
+    assert_eq!(&bytes[..n], b"nested-env-clearnative-after-engine");
+}
+
 use chrono_harness::{CommandSpec, process_fds::Scope, run_process_observed, sha256};
 use std::{
     collections::BTreeMap,

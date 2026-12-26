@@ -54,7 +54,8 @@
       "title": "Recover interrupted child process observations",
       "behavior": "Bind child and launcher identities before exec. The observer records kernel exit time, original errors and unfinished cleanup and decides completion against one monotonic deadline.",
       "acceptance": [
-        "After interrupted cleanup distinguish observed exit, unknown exit and cleanup failure. Deliver errno, signal, exit status or partial effects to the caller."
+        "After interrupted cleanup distinguish observed exit, unknown exit and cleanup failure. Deliver errno, signal, exit status or partial effects to the caller.",
+        "At a soft limit of 256, forward 25, 27 or 31 independent high-numbered leases when safe slots are available. Hide previous numbers at exec, preserve parent flags and hold each lease through its last owner. Keep 0–9, 198–201 and 255 out of private allocations. Propagate native failures on exhaustion."
       ],
       "details": "Bound descriptor transfer and acknowledgement. Preserve the last send or receive error, truncation and acknowledgement timeout. macOS identifies the process through kernel exit observation. Linux checks registered kernel identity. A PID alone cannot establish identity for reuse.",
       "requires": []

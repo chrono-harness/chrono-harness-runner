@@ -6,7 +6,7 @@ mod control;
 use self::control::*;
 
 #[cfg(not(verus_keep_ghost))]
-use crate::ProcessFailure;
+use crate::{ProcessFailure, process_fds::private_copy};
 #[cfg(not(verus_keep_ghost))]
 use std::{
     collections::BTreeMap,
@@ -25,9 +25,6 @@ const TREE_FD: i32 = 198;
 const CONTEXT_FD: i32 = 199;
 #[cfg(not(verus_keep_ghost))]
 const OBSERVER_FD: i32 = 200;
-// Private copies must not alias the fixed inherited transport descriptors.
-#[cfg(not(verus_keep_ghost))]
-pub(crate) const PRIVATE_FD_MIN: i32 = 202;
 
 #[repr(i32)]
 #[cfg(not(verus_keep_ghost))]
@@ -308,16 +305,16 @@ impl Tree {
             observer: None,
         }))
     }
-    // verus-boundary 491ee0b52ff0c0cf9eb476b338cae4d44c84c7f40aca9ec0a208632088d68e3b Create the backing file and Unix datagram pair and initialize atomics before starting the observer.
+    // verus-boundary d743012b432d6230d1207a225a15c111baec7c551d2404a0c974bd29f333aba5 Create the backing file and Unix datagram pair and initialize atomics before starting the observer.
     fn create() -> Result<Arc<Self>, ProcessFailure> {
-        let file = high_descriptor(tempfile::tempfile().map_err(ProcessFailure::from)?)?;
+        let file = private_file(tempfile::tempfile().map_err(ProcessFailure::from)?)?;
         file.set_len(std::mem::size_of::<Shared>() as u64)
             .map_err(ProcessFailure::from)?;
         let (sender, receiver) =
             std::os::unix::net::UnixDatagram::pair().map_err(ProcessFailure::from)?;
         let mut tree = Self::map(
             file,
-            high_descriptor(File::from(std::os::fd::OwnedFd::from(sender)))?,
+            private_file(File::from(std::os::fd::OwnedFd::from(sender)))?,
         )?;
         unsafe {
             tree.memory.as_ptr().write(Shared {
@@ -374,16 +371,12 @@ fn descendant(slots: &[Slot; CAPACITY], index: usize, ancestor: usize) -> bool {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary fe46594b61777931098d367e596672a9a36c312cb42be3dc1b0770c0b89d4c6a Duplicate the Unix descriptor with F_DUPFD_CLOEXEC.
-fn high_descriptor(file: File) -> Result<File, ProcessFailure> {
-    let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, PRIVATE_FD_MIN) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok(unsafe { File::from_raw_fd(fd) })
+// verus-boundary f4735a008c8cb9d2fe400278e3e2937773e7c51a93d91345647314c2943043d2 Keep the source File live during private_copy and preserve its native error.
+fn private_file(file: File) -> Result<File, ProcessFailure> {
+    Ok(File::from(private_copy(file.as_raw_fd())?))
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 3e0c5b98136adc2551982a05765e3310dc7ab2e16846fe83d3f0f9a7ce52ba40 Cache inherited descriptors in OnceLock and pass pread results to ownership_header and context_slot.
+// verus-boundary 4dedb9a2291c2327d7b4a9fdc9988c4a97e4a9398a92943b5519be5e9dc7462e Cache inherited descriptors in OnceLock and pass pread results to ownership_header and context_slot.
 fn inherited() -> Result<Option<(Arc<Tree>, usize, usize)>, ProcessFailure> {
     static INHERITED: OnceLock<Result<Option<(Arc<Tree>, usize, usize)>, Arc<ProcessFailure>>> =
         OnceLock::new();
@@ -429,23 +422,15 @@ fn inherited() -> Result<Option<(Arc<Tree>, usize, usize)>, ProcessFailure> {
                 }
                 let index =
                     context_slot(n, context[0]).ok_or("process ownership context missing")?;
-                let fd = unsafe { libc::fcntl(TREE_FD, libc::F_DUPFD_CLOEXEC, PRIVATE_FD_MIN) };
-                if fd < 0 {
-                    return Err(std::io::Error::last_os_error().into());
-                }
-                let observer_fd =
-                    unsafe { libc::fcntl(OBSERVER_FD, libc::F_DUPFD_CLOEXEC, PRIVATE_FD_MIN) };
-                if observer_fd < 0 {
-                    let error = std::io::Error::last_os_error();
-                    return Err(ProcessFailure::native(
+                let fd = private_copy(TREE_FD)?;
+                let observer_fd = private_copy(OBSERVER_FD).map_err(|error| {
+                    ProcessFailure::native(
                         "E_PROCESS_OWNERSHIP_OBSERVER",
                         "process ownership exit observer missing",
                         error,
-                    ));
-                }
-                let tree = Tree::map(unsafe { File::from_raw_fd(fd) }, unsafe {
-                    File::from_raw_fd(observer_fd)
+                    )
                 })?;
+                let tree = Tree::map(File::from(fd), File::from(observer_fd))?;
                 Ok(Some((tree, index, context[1] as usize)))
             })()
             .map_err(Arc::new)
@@ -493,7 +478,7 @@ impl Launch {
             "registered launch identity; parent sentinel means root"
         );
     }
-    // verus-boundary 7389fe17979b595686319e86230a2a5c961c38735265a05733ffa0a3f82172d3 Acquire Unix handles, supply atomics to parent_live, reserve and may_launch, and write the context file.
+    // verus-boundary ae3cb963ec7d4576c3c9bda9f504b99660aefdb4a0e47033b87f6ff7d1f27ca1 Acquire Unix handles, supply atomics to parent_live, reserve and may_launch, and write the context file.
     pub(crate) fn prepare() -> Result<Self, ProcessFailure> {
         let (tree, parent, parent_generation) = match inherited()? {
             Some(v) => v,
@@ -509,12 +494,12 @@ impl Launch {
         }
         // Acquire fallible resources before publishing a reservation. A failed
         // descriptor allocation has no launched child and must not strand a slot.
-        let context = high_descriptor(tempfile::tempfile().map_err(ProcessFailure::from)?)?;
+        let context = private_file(tempfile::tempfile().map_err(ProcessFailure::from)?)?;
         let (acknowledgement, acknowledgement_sender) =
             std::os::unix::net::UnixStream::pair().map_err(ProcessFailure::from)?;
         let acknowledgement =
-            high_descriptor(File::from(std::os::fd::OwnedFd::from(acknowledgement)))?;
-        let acknowledgement_sender = high_descriptor(File::from(std::os::fd::OwnedFd::from(
+            private_file(File::from(std::os::fd::OwnedFd::from(acknowledgement)))?;
+        let acknowledgement_sender = private_file(File::from(std::os::fd::OwnedFd::from(
             acknowledgement_sender,
         )))?;
         let index = reserve(|i| {
