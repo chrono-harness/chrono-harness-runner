@@ -515,6 +515,17 @@
         "https://github.com/chrono-harness/chrono-harness-runner/issues/271",
         "https://github.com/chrono-harness/chrono-harness-runner/pull/272"
       ]
+    },
+    {
+      "requirement": "runner/custody-integration",
+      "tag": "v0.3.0",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/568",
+        "https://github.com/chrono-harness/chrono-harness-runner/pull/570",
+        "https://github.com/chrono-harness/chrono-harness-runner/actions/runs/51961212760"
+      ]
     }
   ]
 }
