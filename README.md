@@ -32,6 +32,8 @@ Run these subcommands through `chrono-harness` from the working directory. Each 
 - `inherited-descriptors-v1` verifies and reports inherited ownership descriptors. `exec-with-descriptors-v1 PROGRAM [ARGS...]` passes leases to the actual program and executes under the same PID with caller directory, environment and standard streams.
 - `installed-query-v1` runs an installed JSON query with declared directory, program, operation and environment, retaining original output. Use `inherited` for original launch settings or `search-path` to inherit PATH alone for a registered query.
 
+On Unix, read the current leases from `CHRONO_PROCESS_FDS`. Keep those descriptors open while the command or its descendants need the leases. Managed launches replace inherited numbers and leave the parent's flags unchanged. Private copies start at 202 and skip 255. Only a high-range `EMFILE` allows a free slot from 10 through 197. If no safe slot remains, the launch fails with the native error.
+
 Product and test manifests share the root Cargo.lock. Host logging uses the pinned diagnostics command's `cli-events-v1` with the actual PID, spans, exit and diagnostics in host-selected rolling files. On native output publication failure the caller retains the same Rust IO error and Diagnostics receives the error record through its explicit stderr interface.
 
 ## Invoke judges and inspect evidence

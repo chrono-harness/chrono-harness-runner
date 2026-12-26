@@ -21,6 +21,28 @@ pub fn select_private_copy<D, E, F>(slot: i32, copy: D, retry: F) -> (out: Resul
     if slot == 255 { retry() } else { Ok(copy) }
 }
 
+/// Only a full high range can justify a lower copy. F_DUPFD_CLOEXEC has
+/// no upper bound, so a successful allocation may itself need discarding.
+fn fallback_copy<D, E, F>(error: E, errno: Option<i32>, emfile: i32, lower: F)
+    -> (out: Result<D, E>)
+    where F: FnOnce(i32) -> Result<(i32, D), E>,
+    requires errno == Some(emfile) ==> lower.requires((10i32,)),
+    ensures if errno != Some(emfile) { out == Err::<D, E>(error) } else {
+        exists|r: Result<(i32, D), E>| #[trigger] lower.ensures((10i32,), r) && match r {
+            Ok((slot, copy)) => if 10 <= slot < 198 { out == Ok::<D, E>(copy) }
+                else { out == Err::<D, E>(error) },
+            Err(e) => out == Err::<D, E>(e),
+        }
+    },
+{
+    if errno != Some(emfile) { return Err(error); }
+    match lower(10) {
+        Ok((slot, copy)) if 10 <= slot && slot < 198 => Ok(copy),
+        Ok(_) => Err(error),
+        Err(e) => Err(e),
+    }
+}
+
 /// Validate before inserting. Stdio must never enter the seen set.
 pub fn admit_fd<F>(fd: i32, insert: F) -> (accepted: bool)
     where F: FnOnce(i32) -> bool,
@@ -190,55 +212,64 @@ use std::{
     io,
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
     process::Command,
+    sync::Arc,
 };
 
 #[cfg(not(verus_keep_ghost))]
 pub const ENV: &str = "CHRONO_PROCESS_FDS";
+// Prefer numbers above the launch transport and skip Bash's script slot 255.
 #[cfg(not(verus_keep_ghost))]
-::std::thread_local! { static SCOPES: RefCell<Vec<(u64, Vec<OwnedFd>)>> = const { RefCell::new(Vec::new()) }; }
+const PRIVATE_FD_MIN: RawFd = 202;
+#[cfg(not(verus_keep_ghost))]
+::std::thread_local! { static SCOPES: RefCell<Vec<(u64, Arc<Vec<OwnedFd>>)>> = const { RefCell::new(Vec::new()) }; }
 #[cfg(not(verus_keep_ghost))]
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 44bd5f8d5415514e343cd80535dc84010ee3fd7e6a566c0b309539e135b5976c Map fcntl ownership and errno into OwnedFd and ProcessFailure using ownership_source and select_private_copy.
+// verus-boundary 9cac158726461adf852515623eebc5b10370cd6769746229b04c77b70286bffb Wrap F_DUPFD_CLOEXEC results in OwnedFd before selection. The kernel chooses a free number and Drop closes rejected copies.
+pub(crate) fn private_copy(fd: RawFd) -> io::Result<OwnedFd> {
+    let duplicate = |minimum: RawFd| {
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, minimum) };
+        if copy < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+    };
+    let high = || duplicate(PRIVATE_FD_MIN);
+    high()
+        .and_then(|copy| select_private_copy(copy.as_raw_fd(), copy, high))
+        .or_else(|error| {
+            let errno = error.raw_os_error();
+            fallback_copy(error, errno, libc::EMFILE, |minimum| {
+                duplicate(minimum).map(|copy| (copy.as_raw_fd(), copy))
+            })
+        })
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary f959c27830dfeea6f90579cb8c795a99eae79d0888103d6e27180eaf769bde75 Apply ownership_source and retain the native private_copy error in ProcessFailure.
 fn duplicate(fd: RawFd) -> Result<OwnedFd, ProcessFailure> {
     if !ownership_source(fd) {
         return Err("ownership descriptor must not alias stdio".into());
     }
-    let duplicate = || {
-        let copy = unsafe {
-            libc::fcntl(
-                fd,
-                libc::F_DUPFD_CLOEXEC,
-                crate::process_ownership::PRIVATE_FD_MIN,
-            )
-        };
-        if copy < 0 {
-            let error = io::Error::last_os_error();
-            return Err(ProcessFailure::native(
-                "E_PROCESS_OWNERSHIP_DUPLICATE",
-                format!("ownership descriptor: {error}"),
-                error,
-            ));
-        }
-        Ok(unsafe { OwnedFd::from_raw_fd(copy) })
-    };
-    let copy = duplicate()?;
-    // Bash 3.2 不检查占用就把脚本输入复制到 255；能力载体须避开它。
-    // 第二次复制期间持有该槽位，也保留描述符耗尽时的原生错误。
-    let slot = copy.as_raw_fd();
-    select_private_copy(slot, copy, duplicate)
+    private_copy(fd).map_err(|error| {
+        ProcessFailure::native(
+            "E_PROCESS_OWNERSHIP_DUPLICATE",
+            format!("ownership descriptor: {error}"),
+            error,
+        )
+    })
 }
 #[cfg(not(verus_keep_ghost))]
 /// A thread-local, owned set of opaque capabilities forwarded by every engine call.
-/// Dropping closes copies; it never unlocks a shared inherited open description.
+/// The last scope or bound command to release a copy closes it without unlocking it.
 pub struct Scope {
     id: u64,
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 #[cfg(not(verus_keep_ghost))]
 impl Scope {
-    // verus-boundary 3d0709fedc3fa66faceed181a8220fe00a28de2afc7ddb43911cfb12531cfe44 Duplicate borrowed OS handles and insert the owned copies into thread-local storage.
+    // verus-boundary 7946d281af27128e21aa039bbeeba13b6741bc6a94c6bc3c7bd8f01b2b44865a Duplicate borrowed OS handles and insert the owned copies into thread-local storage.
     pub fn new(fds: &[BorrowedFd<'_>]) -> Result<Self, String> {
         let copies = fds
             .iter()
@@ -246,7 +277,7 @@ impl Scope {
             .collect::<Result<_, _>>()
             .map_err(|error: ProcessFailure| error.message)?;
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        SCOPES.with(|s| s.borrow_mut().push((id, copies)));
+        SCOPES.with(|s| s.borrow_mut().push((id, Arc::new(copies))));
         Ok(Self {
             id,
             _thread: std::marker::PhantomData,
@@ -255,13 +286,13 @@ impl Scope {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Scope {
-    // verus-boundary a1bc1f3c00ca6d98b6d86c69765cc63c8967afa001a99b3449657d390889ddca Retire this scope from thread-local storage with keep_scope, letting OwnedFd close the copies.
+    // verus-boundary a1bc1f3c00ca6d98b6d86c69765cc63c8967afa001a99b3449657d390889ddca Remove the scope with keep_scope. Arc retains its OwnedFd values for bound commands.
     fn drop(&mut self) {
         SCOPES.with(|s| s.borrow_mut().retain(|(id, _)| keep_scope(*id, self.id)));
     }
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 011f64ae8db84bfe6db77ab8adedabdbbc10dfd57841f3e9f6cc25c245bcf425 Borrow the requested window from the live thread-local descriptor collection.
+// verus-boundary e02b0a24b7ebfc900ec38e89f98f1f2a08e51600f9bd3d12e14850660c093502 Borrow the requested window from the live thread-local descriptor collection.
 pub(crate) fn with_scoped_descriptors<T>(
     offset: usize,
     limit: usize,
@@ -272,7 +303,7 @@ pub(crate) fn with_scoped_descriptors<T>(
         let scopes = scopes.borrow();
         let descriptors = scopes
             .iter()
-            .flat_map(|(_, fds)| fds)
+            .flat_map(|(_, fds)| fds.iter())
             .skip(offset)
             .take(limit)
             .map(AsFd::as_fd)
@@ -339,33 +370,30 @@ pub fn inherited_available() -> Result<bool, String> {
 }
 #[cfg(not(verus_keep_ghost))]
 pub(crate) struct Transfer {
-    _copies: std::sync::Arc<Vec<OwnedFd>>,
     pub(crate) value: Option<String>,
 }
 #[cfg(not(verus_keep_ghost))]
 impl Transfer {
-    // verus-boundary 868ff0a7791dcc3b1e5058137b5a8c1e6ca0140ccaaf82d664e18145195c11ee Bind owned file handles and native command hooks to bind_carriers, replace_carriers and the verified flag operations.
+    // verus-boundary 96a58c705163e7bb90a91318a3dfad94540cab3a9423d2c490fb6207279c7fd2 Bind owned file handles and native command hooks to bind_carriers, replace_carriers and the verified flag operations.
     pub(crate) fn prepare(command: &mut Command) -> Result<Self, ProcessFailure> {
         let inherited = inherited()?;
-        let mut copies = inherited
+        let copies = inherited
             .iter()
             .map(|fd| duplicate(*fd))
             .collect::<Result<Vec<_>, _>>()?;
-        SCOPES.with(|s| -> Result<(), ProcessFailure> {
-            s.borrow()
-                .iter()
-                .flat_map(|(_, fds)| fds)
-                .try_for_each(|fd| {
-                    copies.push(duplicate(fd.as_raw_fd())?);
-                    Ok(())
-                })
-        })?;
-        let copies = std::sync::Arc::new(copies);
+        // Each scope already owns a distinct CLOEXEC copy per borrow.
+        // Snapshot whole scopes so binding never duplicates those handles.
+        let scopes: Vec<_> =
+            SCOPES.with(|s| s.borrow().iter().map(|(_, fds)| Arc::clone(fds)).collect());
+        let fds: Vec<_> = copies
+            .iter()
+            .chain(scopes.iter().flat_map(|scope| scope.iter()))
+            .map(AsRawFd::as_raw_fd)
+            .collect();
         let value = bind_carriers(
-            copies.len(),
+            fds.len(),
             command,
             |command| {
-                let fds: Vec<_> = copies.iter().map(AsRawFd::as_raw_fd).collect();
                 let carrier = fds
                     .iter()
                     .map(ToString::to_string)
@@ -373,12 +401,11 @@ impl Transfer {
                     .join(",");
                 command.env(ENV, &carrier);
                 use std::os::unix::process::CommandExt;
-                let held = copies.clone();
                 unsafe {
                     command.pre_exec(move || {
                         // The command keeps private copies live even after a temporary
                         // scope drops. Change flags in this managed child only.
-                        let _ = &held;
+                        let _ = (&copies, &scopes);
                         let update = |fd: RawFd, retire| {
                             let flags = libc::fcntl(fd, libc::F_GETFD);
                             transfer_flag(flags, libc::FD_CLOEXEC, retire, |bits| {
@@ -398,10 +425,7 @@ impl Transfer {
                 command.env_remove(ENV);
             },
         );
-        Ok(Self {
-            _copies: copies,
-            value,
-        })
+        Ok(Self { value })
     }
 }
 

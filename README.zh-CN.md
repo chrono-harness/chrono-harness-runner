@@ -40,6 +40,8 @@
 
 `installed-query-v1` 按调用方声明的工作目录、程序、操作与环境执行已安装的 JSON 查询，保留原输出。调用方用 `inherited` 保留启动坐标，或用 `search-path` 指定登记查询只继承 PATH。
 
+在 Unix 上，从 `CHRONO_PROCESS_FDS` 读取当前租约。命令或后代仍需租约时，应保持这些描述符打开。受管启动替换继承编号，父进程的标志保持不变。私有副本从 202 起分配并跳过 255。只有高位分配返回 `EMFILE` 时才尝试 10 至 197 的空位。没有安全空位时，启动失败并保留系统原错。
+
 runner 的生产和专属测试包各有 Cargo manifest，构建时读取仓库根目录的 Cargo.lock。使用宿主日志时，在 PATH 中安装本仓清单固定的 chrono-diagnostics。它通过 cli-events-v1 写入宿主选择的滚动文件，接收真实进程的 PID、span、退出状态和诊断。原生输出发布失败时，runner 把同一个 Rust I/O 错误留给调用方，并将错误记录送到 diagnostics 的显式 stderr 输出接口。
 
 ## 判官调用与证据
