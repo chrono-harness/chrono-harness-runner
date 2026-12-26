@@ -3651,3 +3651,45 @@ fn selected_git_mock_preserves_directory_restore_and_shallow_fetch_boundaries() 
         &["cat-file", "-e", &format!("{}^{{commit}}", head.trim())],
     );
 }
+
+#[test]
+fn input_failures_follow_guard_order_before_launch_and_during_recheck() {
+    if !git_fixture::isolated("input_failures_follow_guard_order_before_launch_and_during_recheck")
+    {
+        return;
+    }
+    for (first, second) in [
+        ("no-extra-config", "git-config"),
+        ("git-config", "no-extra-config"),
+    ] {
+        let mut h = Host::new(json!({"mode":"repository"}));
+        h.config["environment"]["inputs"][1]["location"] = json!(h.root.join(".git/config"));
+        h.config["facts_git"]["guard"]["inputs"] = json!([first, second]);
+        let reader = h.open().unwrap_or_else(|e| panic!("{}", e.message));
+        let initial = reader.observation();
+        assert_eq!(
+            initial["inputs"]["files"]["git-config"]["presence"],
+            "present"
+        );
+        assert_eq!(
+            initial["inputs"]["files"]["no-extra-config"]["presence"],
+            "absent"
+        );
+        fs::remove_file(h.root.join(".git/config")).unwrap();
+        fs::write(h.root.join(".git/config.worktree"), "appeared").unwrap();
+        let trace = h.root.join("trace");
+        fs::remove_file(&trace).unwrap();
+        let reason = format!("Git input {first} digest/presence mismatch");
+        let err = reader.git(&h.root, &["status"]).unwrap_err();
+        let failure: Value =
+            serde_json::from_str(err.strip_prefix("E_GIT_FACTS: ").unwrap()).unwrap();
+        assert_eq!(failure["message"], reason);
+        assert_eq!(failure["observation"], initial);
+        assert!(!trace.exists());
+        let Err(open) = h.open() else {
+            panic!("accepted two invalid inputs")
+        };
+        assert_eq!(open.message, format!("E_GIT_FACTS: {reason}"));
+        assert!(!trace.exists());
+    }
+}
