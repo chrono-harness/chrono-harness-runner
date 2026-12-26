@@ -1,6 +1,9 @@
 //! 参数原文保全、首错和两种位置的独立预期，同时执行 Verus 与 Rust。
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
+#[path = "support/diagnostics_mock.rs"]
+mod diagnostics_mock;
+#[cfg(verus_keep_ghost)]
 #[path = "../../runner/src/verified_cli.rs"]
 mod policy;
 #[cfg(verus_keep_ghost)]
@@ -586,6 +589,22 @@ fn diagnostic_context_stops_on_lookup_failure_and_preserves_the_payload() {
     assert(submitted == Err::<u8,u8>(37));
 }
 
+#[cfg(verus_keep_ghost)]
+fn diagnostics_mock_uses_only_the_selected_terminal_status() {
+    use diagnostics_mock::scripted_exit;
+    let code = scripted_exit(true, Some(37), 0);
+    assert(code == Some(2u8));
+    let code = scripted_exit(true, Some(256), 0);
+    assert(code == Some(2u8));
+    let code = scripted_exit(false, Some(37), 0);
+    assert(code == Some(37u8));
+    let code = scripted_exit(false, Some(255), 1);
+    assert(code == Some(255u8));
+    let code = scripted_exit(false, Some(256), 1);
+    assert(code.is_none());
+    let code = scripted_exit(false, None, 17);
+    assert(code == Some(17u8));
+}
 #[cfg(verus_keep_ghost)]
 fn cli_requires_ready_and_sends_the_initial_record_first() {
     use policy::diagnostic_session::*;
