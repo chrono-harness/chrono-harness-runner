@@ -84,7 +84,23 @@ scoped CI 在 `judge-evidence-v1` 中使用 `scoped-report-path` 和 `scoped-ref
 
 开发机可在现有 `chrono-harness retention --host-root . --request PATH` 的 `maintain` 请求中选定成功的本地检查报告，例如 `{"operation":"maintain","expire_local_check_slots":[".chrono-harness/state/collection/check.json"]}`。宿主需启用有限的 `max_lifetime_seconds`，维护按当前发布格式校验入口。完整报告须与封存的成功原件逐字节相同，`retained-reference/v2` 的引用须匹配原件路径和摘要。读取入口与原件共用本轮字节预算。保留期限从原件创建时计算。维护在到期后核对当前代际、发布状态、持有者及读者，释放已结束的本地入口，普通回收随后清理无引用的原件。需要长期使用的结果应在窗口内转存；有外部交接义务的结果沿已有交接流程。每个槽位的处置由本轮 `local_check_slots` 报告，后续维护可重试。
 
-`chrono-harness retained-artifacts-v1` 为外部生产者在当前仓库保持一次读取作用域。每行一个 JSON 请求，回复一行 `Ok` 或 `Err`。涉及创建暂存、写原件、依赖登记、读取与消费者保管的操作使用宿主已有 retention 策略。读取能力持续到调用方关闭 stdin；durable consumer 由后续的实际使用方通过原有 retention 命令释放。
+### 交接仍有读者的本地检查
+
+需要独立保存的检查结果（含终态失败）使用支持 `check-handoff` 的 Runner。无须保留的成功报告按普通流程到期。在源宿主目录运行受信的 `chrono-harness retained-artifacts-v1`，发送一行并保持标准输入打开。
+
+```json
+{"operation":"inventory","fact":{"action":"check-handoff","slot":".chrono-harness/state/collection/check.json"}}
+```
+
+1. 确认返回 `Ok`，格式为 `chrono-check-handoff/v1`。会话持有发布槽和本代已有的读取保护，不新增消费者或延长期限。按选定的检查核对 `outcome`、`lifetime` 和 `original`。另一个源端读者可用实际槽位和原件路径替换 `{"operation":"publication","action":{"kind":"read-selected","slot":"S","path":"P"}}` 中的 S 和 P。确认返回数字令牌。用 `release-read` 和该令牌释放，或结束会话。
+2. 接收者负责存储、有效期和访问管理。选择与源宿主互不包含的规范绝对目录，按原相对路径保存 `archived_slot.path` 和全部 `members`。按 `path`、`identity`、`directory`、`bytes` 核实源对象，保留原报告及整个密封目录，包括 `publication.originals` 没列出的同级文件。使用物理独立的文件，持久化后读回，核实长度、摘要和字节。将实际读者切换到新地址，再关闭标准输入并核验会话退出状态。
+3. 到期且源端读者退出后，调用 `chrono-harness retention --host-root SOURCE --request REL`。请求文件路径相对源宿主。`operation` 设为 `release-preserved`，从快照原样取出 `original`、`roles`、`archived_slot`、`sha256` 和 `length` 五项。另填 `survivor_root`（独立目录）、`survivor_path`（取 `original.path` 的值）和具体 `reason`。确认切换后才填 `current_consumers_released: true`。
+
+v1 报告和槽位须逐字节相同，两者合计不得超过 `max_bytes_per_round` 与 64 MiB 中的较小值。v2 引用仍限 65536 字节。保留原退出码，包括检查失败 1 和传输错误 2。发生错误时保留两端和请求。中断后用原请求恢复，v1 缺槽时必须有已记录的同代退槽身份。有限回执只证明槽位和角色释放，后续回收及接收端能否持续读取分别核验。
+
+### 保持会话打开
+
+`chrono-harness retained-artifacts-v1` 为外部生产者在当前仓库保持一次读取作用域。每行一个 JSON 请求，回复一行 `Ok` 或 `Err`。涉及创建暂存、写原件、依赖登记、读取与消费者保管的操作使用宿主已有 retention 策略。读取能力持续到调用方关闭 stdin。持久消费者由后续的实际使用方通过原有 retention 命令释放。
 
 bootstrap 通过 `retained-artifacts-v1` 中的 `publication` 操作创建或接管宿主登记的目录，保留读取租约、诊断和报告引用，并在完成后封存。关闭未完成的发布会释放使用权，原始状态继续交给保管者处理。需要把新取得的租约交给原生子进程时，调用方将匿名 Unix socket 用作会话 stdin，stdout 仍返回逐行 JSON。`scoped-descriptors` 从给定 `offset` 返回最多 32 个描述符。计数大于零时，同一个 socket 传递一个字节 `01` 和相应的 `SCM_RIGHTS`。计数达到 32 时，调用方继续读下一批。
 

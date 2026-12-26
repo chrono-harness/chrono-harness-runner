@@ -550,12 +550,18 @@ fn evidence(root: &Path, e: &Evidence) -> Result<Vec<u8>, String> {
     evidence_identity(bytes, &digest, &e.sha256).map_err(String::from)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 860db590fee2d0849bd51ce91844a662baeca4d4372d54d746523977ff1adce3 Open with native descriptor flags, supply metadata and a capped reader to bounded_input, then decode JSON.
+// verus-boundary def30d0468fc3816d78fb29de7981599399b71be1c7cf4f3fd0abd68cd3ad79d Project the bounded original bytes and the strict JSON decoder result together.
 pub(super) fn bounded_json(
     root: &Path,
     path: &str,
     limit: u64,
 ) -> Result<(Value, Vec<u8>), String> {
+    let raw = bounded_bytes(root, path, limit)?;
+    Ok((decode(&raw)?, raw))
+}
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 7473db4b24109b8c8fda7fc8d8dbda123326c9b5bfe9052ee78830392c634ae4 Open with native descriptor flags and supply metadata and the capped reader to bounded_input.
+pub(super) fn bounded_bytes(root: &Path, path: &str, limit: u64) -> Result<Vec<u8>, String> {
     let path = no_symlink_parents(root, path)?;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -568,7 +574,7 @@ pub(super) fn bounded_json(
         .open(&path)
         .map_err(|e| format!("retention input {}: {e}", path.display()))?;
     let metadata = file.metadata().map_err(|e| e.to_string())?;
-    let raw = bounded_input(
+    bounded_input(
         metadata.is_file(),
         metadata.len(),
         limit,
@@ -581,8 +587,7 @@ pub(super) fn bounded_json(
                 .map_err(|e| e.to_string())?;
             Ok(raw)
         },
-    )?;
-    Ok((decode(&raw)?, raw))
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary f23cee355fb515fc26e96f15c1ad3f50bd4343931a0e607775eebaaf5f423986 Bind the system lock, inventory methods, JSON fields and recovery owner to machine_guard, dispatch, maintenance and release_receipt.

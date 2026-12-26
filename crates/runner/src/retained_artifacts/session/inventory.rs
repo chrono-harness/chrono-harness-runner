@@ -42,6 +42,9 @@ pub(super) enum Fact {
         producer: String,
         role: String,
     },
+    CheckHandoff {
+        slot: String,
+    },
     Enrolled {
         path: String,
     },
@@ -90,6 +93,7 @@ pub(super) enum Fact {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Session<'_> {
+    // verus-boundary e089b7c718b855c6beaf0fa0ac65e953810ab1b394a1c19625c147237182241e Dispatch JSON inventory facts to their native owners and store returned read capabilities in the session through EOF.
     pub(super) fn inventory_fact(&mut self, request: Fact) -> Result<Value, String> {
         if let Fact::Adoption { producers } = request {
             let Some(i) = &self.inventory else {
@@ -125,6 +129,11 @@ impl Session<'_> {
         match request {
             Fact::Adoption { .. } | Fact::FinalOriginal { .. } => unreachable!(),
             Fact::Rooted { producer, role } => Ok(json!(inv.rooted_original(&producer, &role)?)),
+            Fact::CheckHandoff { slot } => {
+                let (handoff, leases) = inv.check_handoff(&slot)?;
+                self.consumers.extend(leases);
+                Ok(handoff)
+            }
             Fact::Enrolled { path } => Ok(json!(inv.enrolled(&path)?)),
             Fact::Status { producer, path } => inv.producer_status(&producer, Some(&path)),
             Fact::Maintain { ids } => inv.maintain_originals(&ids),
