@@ -1631,6 +1631,124 @@ pub fn admit_binding_version_argv(count: usize) -> (out: Result<(), &'static str
     if count == 0 { Err("facts_git requires version_argv") } else { Ok(()) }
 }
 
+/// Missing keys and keys containing non-strings have different diagnostics.
+pub struct BindingLink<'a> {
+    pub fields: usize,
+    pub tool: Option<Option<&'a str>>,
+    pub input: Option<Option<&'a str>>,
+    pub guard: bool,
+}
+
+pub open spec fn reference_result<R: BindingReferenceRows>(
+    rows: Option<&R>, id: Option<&str>, key: &str, out: Result<usize, String>,
+) -> bool {
+    match out {
+        Ok(index) => binding_text_present(id) && rows.is_some()
+            && unique_binding_reference_index(rows.unwrap(), id.unwrap(), index as int),
+        Err(e) => if !binding_text_present(id) { e@ == "missing "@ + key@ }
+            else if rows.is_none() { e@ == "binding collection must be array"@ }
+            else {
+                e@ == "missing/ambiguous facts_git reference "@ + id.unwrap()@
+                && forall|i: int| !#[trigger] unique_binding_reference_index(rows.unwrap(), id.unwrap(), i)
+            },
+    }
+}
+
+fn binding_row<R: BindingReferenceRows>(rows: Option<&R>, id: Option<&str>, key: &str)
+    -> (out: Result<usize, String>)
+    ensures reference_result(rows, id, key, out),
+{
+    let id = match required_binding_text(id, key) {
+        Ok(id) => id,
+        Err(e) => {
+            let mut message = e.prefix.to_owned();
+            message.push_str(e.field);
+            return Err(message);
+        },
+    };
+    match unique_binding_reference(rows, id) {
+        Err(e) => Err(e.to_owned()),
+        Ok(Some(i)) => Ok(i),
+        Ok(None) => {
+            let mut message = "missing/ambiguous facts_git reference ".to_owned();
+            message.push_str(id);
+            Err(message)
+        },
+    }
+}
+
+pub open spec fn binding_link_valid(schema: u64, link: BindingLink) -> bool {
+    schema == 5 && link.tool.is_some()
+        && link.fields == 1 + (if link.input.is_some() { 1int } else { 0 })
+            + (if link.guard { 1int } else { 0 })
+}
+
+/// Resolve the tool before the optional input. Invalid configurations take
+/// precedence over malformed links, which in turn precede reference errors.
+pub fn binding_rows<R: BindingReferenceRows>(
+    current: Result<(), String>, schema: u64, link: Option<BindingLink>,
+    tools: Option<&R>, inputs: Option<&R>,
+) -> (out: Result<(usize, Option<usize>), String>)
+    ensures if let Err(e) = current { out == Err::<(usize, Option<usize>), String>(e) }
+    else if link.is_none() {
+        out.is_err() && (out->Err_0)@ == "missing facts_git object"@
+    } else if !binding_link_valid(schema, link.unwrap()) {
+        out.is_err() && (out->Err_0)@ ==
+            "facts_git requires tool; only input and guard are optional in v5"@
+    } else {
+        let h = link.unwrap();
+        let tool = h.tool.unwrap();
+        match out {
+            Ok((t, i)) => reference_result(tools, tool, "tool", Ok::<usize, String>(t)) &&
+                match h.input {
+                    None => i.is_none(),
+                    Some(id) => i.is_some()
+                        && reference_result(inputs, id, "input", Ok::<usize, String>(i.unwrap())),
+                },
+            Err(e) => reference_result(tools, tool, "tool", Err::<usize, String>(e)) ||
+                (h.input.is_some() && reference_result(inputs, h.input.unwrap(), "input", Err::<usize, String>(e))
+                    && exists|t: usize| #[trigger] reference_result(tools, tool, "tool", Ok::<usize, String>(t))),
+        }
+    },
+{
+    current?;
+    let Some(h) = link else { return Err("missing facts_git object".to_owned()); };
+    let allowed = 1usize + (if h.input.is_some() { 1usize } else { 0usize })
+        + (if h.guard { 1usize } else { 0usize });
+    if !valid_link(schema, h.tool.is_some(), h.input.is_some(), h.fields != allowed) {
+        return Err("facts_git requires tool; only input and guard are optional in v5".to_owned());
+    }
+    let tool = binding_row(tools, h.tool.unwrap(), "tool")?;
+    let input = match h.input {
+        None => None,
+        Some(id) => Some(binding_row(inputs, id, "input")?),
+    };
+    Ok((tool, input))
+}
+
+/// Finish only the selected binding, preserving the first failure before
+/// consulting the guard. The decoder supplies the actual argument count.
+pub fn finish_binding<G, A: FnOnce() -> Result<usize, String>, F: FnOnce() -> Result<G, String>>(
+    admitted: Result<(), &'static str>, args: A, guard: F,
+) -> (out: Result<G, String>)
+    requires admitted.is_ok() ==> args.requires(()),
+        forall|n: usize| admitted.is_ok() && n > 0
+            && #[trigger] args.ensures((), Ok::<usize, String>(n)) ==> guard.requires(()),
+    ensures match admitted {
+        Err(e) => out.is_err() && (out->Err_0)@ == e@,
+        Ok(()) => (out.is_err() && args.ensures((), Err::<usize, String>((out->Err_0))))
+            || (args.ensures((), Ok::<usize, String>(0usize)) && out.is_err()
+                && (out->Err_0)@ == "facts_git requires version_argv"@)
+            || ((exists|n: usize| n > 0 && #[trigger] args.ensures((), Ok::<usize, String>(n)))
+                && guard.ensures((), out)),
+    },
+{
+    if let Err(e) = admitted { return Err(e.to_owned()); }
+    let n = args()?;
+    if let Err(e) = admit_binding_version_argv(n) { return Err(e.to_owned()); }
+    guard()
+}
+
 /// 无预期时保留真实观察；给出预期时必须完整相等。
 pub fn matches_expected(actual: &str, expected: Option<&str>) -> (valid: bool)
     ensures valid <==> match expected {

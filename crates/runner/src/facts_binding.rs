@@ -304,40 +304,30 @@ pub struct BindingDeclaration<'a> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1116b7cd966981ef115ff78ba988a6871d2042bac96f226d1b15aac5f627332d Borrow JSON fields and selected original rows for binding_rows and admit_binding_tool. Supply the serde decoder and guard adapter to finish_binding.
 pub fn declaration(config: &Value) -> Result<BindingDeclaration<'_>, String> {
-    crate::facts_configs::current(config)?;
+    let current = crate::facts_configs::current(config);
+    let schema = config["schema_version"].as_u64().unwrap_or_default();
     let link = config["facts_git"]
         .as_object()
-        .ok_or("missing facts_git object")?;
-    if !verified_git_binding::valid_link(
-        config["schema_version"].as_u64().unwrap(),
-        link.contains_key("tool"),
-        link.contains_key("input"),
-        link.keys()
-            .any(|key| !matches!(key.as_str(), "tool" | "input" | "guard")),
-    ) {
-        return Err("facts_git requires tool; only input and guard are optional in v5".into());
-    }
-    let unique = |collection: &Value, id: &str| -> Result<usize, String> {
-        let rows = collection
-            .as_array()
-            .map(|rows| crate::facts_inputs::JsonBindingReferences(rows));
-        verified_git_binding::unique_binding_reference(rows.as_ref(), id)?
-            .ok_or_else(|| format!("missing/ambiguous facts_git reference {id}"))
-    };
-    let tool = &config["tools"][unique(&config["tools"], text(&config["facts_git"], "tool")?)?];
-    let input = link
-        .get("input")
-        .map(|_| {
-            unique(
-                &config["environment"]["inputs"],
-                text(&config["facts_git"], "input")?,
-            )
-            .map(|index| &config["environment"]["inputs"][index])
-        })
-        .transpose()?;
-    verified_git_binding::admit_binding_tool(
-        config["schema_version"].as_u64().unwrap(),
+        .map(|object| verified_git_binding::BindingLink {
+            fields: object.len(),
+            tool: object.get("tool").map(Value::as_str),
+            input: object.get("input").map(Value::as_str),
+            guard: object.contains_key("guard"),
+        });
+    let tools = config["tools"]
+        .as_array()
+        .map(|v| crate::facts_inputs::JsonBindingReferences(v));
+    let inputs = config["environment"]["inputs"]
+        .as_array()
+        .map(|v| crate::facts_inputs::JsonBindingReferences(v));
+    let (tool, input) =
+        verified_git_binding::binding_rows(current, schema, link, tools.as_ref(), inputs.as_ref())?;
+    let tool = &config["tools"][tool];
+    let input = input.map(|index| &config["environment"]["inputs"][index]);
+    let admitted = verified_git_binding::admit_binding_tool(
+        schema,
         tool["program"].as_str(),
         (
             tool.get("expected_version").is_some(),
@@ -352,12 +342,16 @@ pub fn declaration(config: &Value) -> Result<BindingDeclaration<'_>, String> {
                 input["sha256"].as_str(),
             )
         }),
+    );
+    let guard = verified_git_binding::finish_binding(
+        admitted,
+        || {
+            serde_json::from_value::<Vec<String>>(tool["version_argv"].clone())
+                .map(|args| args.len())
+                .map_err(|e| e.to_string())
+        },
+        || crate::facts_inputs::declaration(config),
     )?;
-    // facts_configs::current validated the version requirements of every tool.
-    let args: Vec<String> =
-        serde_json::from_value(tool["version_argv"].clone()).map_err(|e| e.to_string())?;
-    verified_git_binding::admit_binding_version_argv(args.len())?;
-    let guard = crate::facts_inputs::declaration(config)?;
     Ok(BindingDeclaration { tool, input, guard })
 }
 

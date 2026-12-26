@@ -575,6 +575,62 @@ fn expect_reference_index<R: policy::BindingReferenceRows>(rows: &R, id: &str, e
     }
 }
 
+#[cfg(verus_keep_ghost)]
+fn tool_failure_precedes_invalid_input_and_preserves_the_whole_id() {
+    let tools = ReferenceIds(Vec::new());
+    let id = "git\0λ";
+    proof {
+        reveal_strlit("git\0λ");
+        assert(id@.len() > 0);
+        assert forall|i:int| !#[trigger] policy::unique_binding_reference_index(&tools, id, i) by {}
+    }
+    let h = policy::BindingLink { fields: 2, tool: Some(Some(id)), input: Some(None), guard: false };
+    let result = policy::binding_rows(Ok(()), 5, Some(h), Some(&tools), None);
+    assert(result.is_err());
+    assert((result->Err_0)@ == "missing/ambiguous facts_git reference "@ + id@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn binding_passes_distinct_tool_and_input_indices() {
+    let mut tools = ReferenceIds(Vec::new());
+    tools.0.push(None);
+    tools.0.push(Some("git"));
+    let mut files = ReferenceIds(Vec::new());
+    files.0.push(Some("file"));
+    proof {
+        reveal_strlit("git"); reveal_strlit("file");
+        assert(policy::unique_binding_reference_index(&tools, "git", 1));
+        assert(policy::unique_binding_reference_index(&files, "file", 0));
+    }
+    let link = policy::BindingLink {
+        fields: 3, tool: Some(Some("git")), input: Some(Some("file")), guard: true,
+    };
+    let selected = policy::binding_rows(Ok(()), 5, Some(link), Some(&tools), Some(&files));
+    assert(selected == Ok::<(usize, Option<usize>), String>((1usize, Some(0usize))));
+}
+
+#[cfg(verus_keep_ghost)]
+fn argument_failure_never_consults_the_guard(count: usize, first: String) {
+    let no_args = || -> Result<usize, String> requires false, { panic!() };
+    let no_guard = || -> Result<u8, String> requires false, { panic!() };
+    let refused = policy::finish_binding(Err("tool"), no_args, no_guard);
+    assert(refused.is_err() && (refused->Err_0)@ == "tool"@);
+    let failed = policy::finish_binding(Ok(()),
+        move || -> (r: Result<usize, String>) ensures r == Err::<usize, String>(first), { Err(first) },
+        no_guard);
+    assert(failed == Err::<u8, String>(first));
+    let empty = policy::finish_binding(Ok(()),
+        || -> (r: Result<usize, String>) ensures r == Ok::<usize, String>(0usize), { Ok(0) },
+        no_guard);
+    assert(empty.is_err() && (empty->Err_0)@ == "facts_git requires version_argv"@);
+    let observed = policy::finish_binding(Ok(()),
+        || -> (r: Result<usize, String>) ensures r == Ok::<usize, String>(count), { Ok(count) },
+        || -> (r: Result<u8, String>) requires count > 0,
+            ensures r == Ok::<u8, String>(7u8), { Ok(7) });
+    if count > 0 { assert(observed == Ok::<u8, String>(7u8)); }
+    else { assert(observed.is_err()); }
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn binding_reference_requires_an_array_even_when_the_requested_id_is_empty() {
     expect_identity_error(policy::unique_binding_reference::<ReferenceIds>(None, ""),
@@ -1913,6 +1969,34 @@ fn json_git_references_preserve_full_ids_and_reject_nonadjacent_duplicates() {
     };
     check(|v| v["facts_git"]["tool"] = json!(7), "missing tool");
     check(|v| v["facts_git"]["input"] = json!(""), "missing input");
+    check(
+        |v| {
+            v["facts_git"]["tool"] = json!("unknown");
+            v["facts_git"]["input"] = Value::Null;
+        },
+        "missing/ambiguous facts_git reference unknown",
+    );
+    check(
+        |v| {
+            v["facts_git"]["input"] = Value::Null;
+            v["tools"][3]["program"] = Value::Null;
+        },
+        "missing input",
+    );
+    check(
+        |v| {
+            v["facts_git"]["tool"] = Value::Null;
+            v["facts_git"]["extra"] = json!(0);
+        },
+        "facts_git requires tool; only input and guard are optional in v5",
+    );
+    check(
+        |v| {
+            v["tools"][3]["version_argv"] = json!([false]);
+            v["facts_git"]["guard"] = Value::Null;
+        },
+        "invalid type: boolean `false`, expected a string",
+    );
     check(
         |v| v["tools"][0]["id"] = json!("gλ\0t"),
         "missing/ambiguous facts_git reference gλ\0t",
