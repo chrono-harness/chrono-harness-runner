@@ -1728,6 +1728,88 @@ pub fn binding_rows<R: BindingReferenceRows>(
 
 pub type ConfigFile<'a> = (&'a str, &'a [u8]);
 
+/// Recheck the files in resolution order on the live host. The Git process
+/// checks its own executable digest on launch, cached reads must check it here.
+pub struct LiveBinding<'a,R,X,G> {
+    pub selector: Option<ConfigFile<'a>>,
+    pub config: ConfigFile<'a>,
+    pub read: R,
+    pub executable: X,
+    pub guard: Option<G>,
+}
+
+#[verifier::prophetic]
+pub open spec fn live_match<'a,R: Fn(&'a str) -> Result<Vec<u8>,String>>(
+    read: R, file: ConfigFile<'a>,
+) -> bool {
+    exists|v: Vec<u8>| #[trigger] read.ensures((file.0,), Ok(v)) && v@ == file.1@
+}
+
+#[verifier::prophetic]
+pub open spec fn live_failure<'a,R: Fn(&'a str) -> Result<Vec<u8>,String>>(
+    read: R, file: ConfigFile<'a>, reason: &str, error: String,
+) -> bool {
+    read.ensures((file.0,), Err(error)) || (error@ == reason@ &&
+        exists|v: Vec<u8>| #[trigger] read.ensures((file.0,), Ok(v)) && v@ != file.1@)
+}
+
+pub fn verify_live_binding<'a,R,X,G>(
+    binding: Option<LiveBinding<'a,R,X,G>>, check_bytes: bool,
+) -> (out: Result<(),String>)
+    where R: Fn(&'a str) -> Result<Vec<u8>,String>, X: FnOnce(bool) -> Result<bool,String>,
+        G: FnOnce() -> Result<(),String>,
+    requires binding is Some ==> ({
+        let b = binding.unwrap();
+        let selected = b.selector is None || live_match(b.read,b.selector.unwrap());
+        let configured = selected && live_match(b.read,b.config);
+        &&& b.selector is Some ==> b.read.requires((b.selector.unwrap().0,))
+        &&& selected ==> b.read.requires((b.config.0,))
+        &&& configured ==> b.executable.requires((check_bytes,))
+        &&& configured && b.executable.ensures((check_bytes,),Ok(true))
+            && b.guard is Some ==> b.guard.unwrap().requires(())
+    }),
+    ensures match binding {
+        None => out matches Err(e) && e@ == "missing binding"@,
+        Some(b) => {
+            let selected = b.selector is None || live_match(b.read,b.selector.unwrap());
+            let configured = selected && live_match(b.read,b.config);
+            let ready = configured && b.executable.ensures((check_bytes,),Ok(true));
+            match out {
+                Ok(()) => ready && (b.guard is None || b.guard.unwrap().ensures((),out)),
+                Err(e) =>
+                    (b.selector is Some && live_failure(b.read,b.selector.unwrap(),
+                        "Git config selector changed",e)) ||
+                    (selected && live_failure(b.read,b.config,"Git facts configuration changed",e)) ||
+                    (configured && (b.executable.ensures((check_bytes,),Err(e)) ||
+                        (b.executable.ensures((check_bytes,),Ok(false))
+                            && e@ == "Git facts executable/input changed"@))) ||
+                    (ready && b.guard is Some && b.guard.unwrap().ensures((),out)),
+            }
+        },
+    },
+{
+    let Some(b) = binding else { return Err("missing binding".to_string()); };
+    if let Some(file) = b.selector {
+        let actual = (b.read)(file.0)?;
+        if let Err(message) = admit_selector_bytes(&actual,file.1) {
+            let error = message.to_string();
+            assert(live_failure(b.read,file,"Git config selector changed",error));
+            return Err(error);
+        }
+        assert(live_match(b.read,file));
+    }
+    let bytes = (b.read)(b.config.0)?;
+    if !identifiers::equal_bytes(&bytes,b.config.1) {
+        return Err("Git facts configuration changed".to_string());
+    }
+    assert(live_match(b.read,b.config));
+    if !(b.executable)(check_bytes)? {
+        return Err("Git facts executable/input changed".to_string());
+    }
+    if let Some(check) = b.guard { check()?; }
+    Ok(())
+}
+
 #[verifier::prophetic]
 pub open spec fn fixed_match<'a, F: Fn(&'a str, &'a str) -> Result<Vec<u8>, String>>(
     read: F, oid: &'a str, file: ConfigFile<'a>,

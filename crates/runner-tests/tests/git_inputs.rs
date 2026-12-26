@@ -1757,31 +1757,37 @@ fn platform_selector_and_selected_policy_drift_block_the_next_process() {
     {
         return;
     }
-    for path in [SELECTOR, CONFIG] {
+    for (change_selector, change_config) in [(true, true), (true, false), (false, true)] {
         let h = Host::new(json!({"mode":"repository"}));
         select(&h, &selection());
         let reader = Reader::for_config(&h.root, SELECTOR).unwrap();
         assert!(reader.is_bound());
-        let before = h.root.join(path);
-        let bytes = fs::read(&before).unwrap();
-        let count = expanded_observation(&reader)["processes"]
-            .as_array()
-            .unwrap()
-            .len();
-        fs::write(&before, b"{}").unwrap();
-        assert!(
-            reader
-                .git(&h.root, &["rev-parse", "--show-toplevel"])
-                .is_err()
-        );
-        assert_eq!(
-            expanded_observation(&reader)["processes"]
-                .as_array()
-                .unwrap()
-                .len(),
-            count
-        );
-        fs::write(&before, bytes).unwrap();
+        let before = reader.observation();
+        let trace = fs::read(h.root.join("trace")).unwrap();
+        let config = fs::read(h.root.join(CONFIG)).unwrap();
+        let selector = fs::read(h.root.join(SELECTOR)).unwrap();
+        if change_config {
+            fs::write(h.root.join(CONFIG), b"{}").unwrap();
+        }
+        if change_selector {
+            fs::write(h.root.join(SELECTOR), b"{}").unwrap();
+        }
+        let error = reader
+            .git(&h.root, &["rev-parse", "--show-toplevel"])
+            .unwrap_err();
+        let failure: Value =
+            serde_json::from_str(error.strip_prefix("E_GIT_FACTS: ").unwrap()).unwrap();
+        let message = if change_selector {
+            "Git config selector changed"
+        } else {
+            "Git facts configuration changed"
+        };
+        assert_eq!(failure["message"], message);
+        assert_eq!(failure["observation"], before);
+        assert_eq!(reader.observation(), before);
+        assert_eq!(fs::read(h.root.join("trace")).unwrap(), trace);
+        fs::write(h.root.join(SELECTOR), selector).unwrap();
+        fs::write(h.root.join(CONFIG), config).unwrap();
         reader
             .git(&h.root, &["rev-parse", "--show-toplevel"])
             .unwrap();
@@ -2316,6 +2322,7 @@ fn cached_immutable_bytes_still_reject_every_bound_guard_drift_before_effects() 
     for case in [
         "selector",
         "config",
+        "both",
         "tool",
         "guard-present",
         "guard-absent",
@@ -2333,6 +2340,10 @@ fn cached_immutable_bytes_still_reject_every_bound_guard_drift_before_effects() 
         let count = processes(&reader);
         let original_receipts = expanded_observation(&reader);
         match case {
+            "both" => {
+                fs::write(h.root.join(SELECTOR), b"{}").unwrap();
+                fs::write(h.root.join(CONFIG), b"{}").unwrap();
+            }
             "selector" => fs::write(h.root.join(SELECTOR), b"{}").unwrap(),
             "config" => fs::write(h.root.join(CONFIG), b"{}").unwrap(),
             "tool" => {
@@ -2351,15 +2362,21 @@ fn cached_immutable_bytes_still_reject_every_bound_guard_drift_before_effects() 
             }
             _ => unreachable!(),
         }
-        let error = reader.blob(&h.root, &oid, "payload").unwrap_err();
-        assert!(error.contains("E_GIT_FACTS"), "{case}: {error}");
-        assert!(
-            reader
-                .tree(&h.root, &oid)
-                .unwrap_err()
-                .contains("E_GIT_FACTS"),
-            "{case}"
-        );
+        for error in [
+            reader.blob(&h.root, &oid, "payload").unwrap_err(),
+            reader.tree(&h.root, &oid).unwrap_err(),
+        ] {
+            let failure: Value =
+                serde_json::from_str(error.strip_prefix("E_GIT_FACTS: ").unwrap()).unwrap();
+            assert_eq!(failure["observation"], reader.observation(), "{case}");
+            match case {
+                "selector" | "both" => {
+                    assert_eq!(failure["message"], "Git config selector changed")
+                }
+                "config" => assert_eq!(failure["message"], "Git facts configuration changed"),
+                _ => {}
+            }
+        }
         assert_eq!(processes(&reader), count, "{case}");
         assert_eq!(expanded_observation(&reader), original_receipts, "{case}");
         assert_eq!(fs::read(h.root.join("trace")).unwrap(), trace, "{case}");
