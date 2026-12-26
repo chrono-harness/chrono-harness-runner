@@ -1726,6 +1726,74 @@ pub fn binding_rows<R: BindingReferenceRows>(
     Ok((tool, input))
 }
 
+pub type ConfigFile<'a> = (&'a str, &'a [u8]);
+
+#[verifier::prophetic]
+pub open spec fn fixed_match<'a, F: Fn(&'a str, &'a str) -> Result<Vec<u8>, String>>(
+    read: F, oid: &'a str, file: ConfigFile<'a>,
+) -> bool {
+    exists|bytes: Vec<u8>| #[trigger] read.ensures((oid,file.0), Ok(bytes)) && bytes@ == file.1@
+}
+
+#[verifier::prophetic]
+pub open spec fn fixed_error<'a, F: Fn(&'a str, &'a str) -> Result<Vec<u8>, String>,
+    D: Fn(&'static str) -> String>(
+    read: F, oid: &'a str, file: ConfigFile<'a>, report: D, reason: &'static str, error: String,
+) -> bool {
+    read.ensures((oid,file.0), Err(error)) ||
+        (report.ensures((reason,),error) && exists|bytes: Vec<u8>|
+            #[trigger] read.ensures((oid,file.0),Ok(bytes)) && bytes@ != file.1@)
+}
+
+/// Verify the platform selector before trusting its target. Both observations
+/// must refer to the requested candidate. A legacy reader has no such files.
+pub fn verify_fixed_config<'a,F,D>(
+    candidate: &'a str, binding: Option<(Option<ConfigFile<'a>>, ConfigFile<'a>)>,
+    read: F, report: D,
+) -> (out: Result<(),String>)
+    where F: Fn(&'a str, &'a str) -> Result<Vec<u8>,String>, D: Fn(&'static str) -> String,
+    requires
+        forall|reason: &'static str| report.requires((reason,)),
+        binding is Some && identifiers::oid(candidate.spec_bytes()) ==> ({
+            let (selector, config) = binding.unwrap();
+            &&& selector is Some ==> read.requires((candidate,selector.unwrap().0))
+            &&& (selector is None || fixed_match(read,candidate,selector.unwrap()))
+                ==> read.requires((candidate,config.0))
+        }),
+    ensures match binding {
+        None => out is Ok,
+        Some((selector, config)) => if !identifiers::oid(candidate.spec_bytes()) {
+            out matches Err(e) && e@ == "expected full nonzero lowercase commit OID"@
+        } else {
+            let selected = selector is None || fixed_match(read,candidate,selector.unwrap());
+            match out {
+                Ok(()) => selected && fixed_match(read,candidate,config),
+                Err(error) =>
+                    (selector is Some && fixed_error(read,candidate,selector.unwrap(),report,
+                        "Git config selector differs from fixed candidate",error)) ||
+                    (selected && fixed_error(read,candidate,config,report,
+                        "Git facts config differs from fixed candidate",error)),
+            }
+        },
+    },
+{
+    let Some((selector,config)) = binding else { return Ok(()); };
+    identifiers::full_oid(candidate)?;
+    if let Some(file) = selector {
+        let bytes = read(candidate,file.0)?;
+        if !identifiers::equal_bytes(&bytes,file.1) {
+            return Err(report("Git config selector differs from fixed candidate"));
+        }
+        assert(fixed_match(read,candidate,file));
+    }
+    let bytes = read(candidate,config.0)?;
+    if !identifiers::equal_bytes(&bytes,config.1) {
+        return Err(report("Git facts config differs from fixed candidate"));
+    }
+    assert(fixed_match(read,candidate,config));
+    Ok(())
+}
+
 /// A rejected wire request cannot open the host's Git configuration.
 pub fn validated_request<T,E,F>(valid: Result<(), E>, read: F) -> (out: Result<T,E>)
     where F: FnOnce() -> Result<T,E>,

@@ -924,19 +924,22 @@ impl Reader {
         }
         Ok(())
     }
+    // verus-boundary 23611cdf3ea1f779c53ec9ba0c8cd91d08859e8680ca50b33b96f3bf6d25ed5f Project bound paths and bytes into verify_fixed_config and supply native Git reads and diagnostic observations.
     pub fn verify_config(&self, root: &Path, candidate: &str) -> Result<(), String> {
-        if let Some(b) = &self.bound {
-            facts::full_oid(candidate)?;
-            if let Some(selection) = &b.selection {
-                if self.blob(root, candidate, &selection.path)? != selection.bytes {
-                    return Err(self.error("Git config selector differs from fixed candidate"));
-                }
-            }
-            if self.blob(root, candidate, &b.config_path)? != b.config_bytes {
-                return Err(self.error("Git facts config differs from fixed candidate"));
-            }
-        }
-        Ok(())
+        let binding = self.bound.as_ref().map(|bound| {
+            let selector = bound
+                .selection
+                .as_ref()
+                .map(|file| (file.path.as_str(), file.bytes.as_slice()));
+            let config = (bound.config_path.as_str(), bound.config_bytes.as_slice());
+            (selector, config)
+        });
+        verified_git_binding::verify_fixed_config(
+            candidate,
+            binding,
+            |oid, path| self.blob(root, oid, path),
+            |message| self.error(message),
+        )
     }
     // verus-boundary f25fa880248c3a2a1ca8eaa8a33d289e6af33e87aa028af4aaf030f4f10b8184 Project the native selector and render the target selected by registry_path.
     pub(crate) fn registry_target(
