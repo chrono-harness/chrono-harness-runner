@@ -42,6 +42,7 @@ pub(crate) fn config_schema(config: &Value) -> GitConfigSchema {
 
 /// 标准 JSON 接口只转交对象借用和字段操作；投影分支及参数由 Verus 决定。
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0e12125eced6afc1e07ab094ed1afc78709cf50ee7be39fbca0d5cc0a72b2dda Project JSON object removal and insertion for normalize_registry_selection_object.
 pub(crate) fn registry_selection_observation(mut observation: Value) -> Value {
     let _ = crate::verified_status::normalize_registry_selection_object(
         observation.as_object_mut(),
@@ -382,6 +383,7 @@ pub(crate) fn resolve_target(
 /// used by registration consumers after the fixed snapshot has been built and
 /// verifies that the real selected target value is present under its own path.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ef229d71ef19eb543472a6fe3e52cb035c3ac24c1ce161aa133d3840d72dbc1e Forward captured JSON with no supplied source selection to identity_for_selection.
 pub fn identity(
     values: &std::collections::BTreeMap<String, Value>,
     path: &str,
@@ -390,65 +392,54 @@ pub fn identity(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 04241b2be15bacadc0077feabd43603eeb169c0ccbc2f2bfc9e211d60a63e8d6 Supply map lookups, JSON equality, native platform and resolve_target to captured_route and reconstruct_identity. Only present selectors can invoke either callback.
 pub(crate) fn identity_for_selection(
     values: &std::collections::BTreeMap<String, Value>,
     path: &str,
     source: Option<&Value>,
 ) -> Result<Identity, String> {
-    let entry = values.get(path).ok_or("missing configuration entry")?;
-    let schema = config_schema(entry);
-    if !schema.admit_selector()? {
-        if source.is_some() {
-            return Err("direct registry has no platform selection".into());
-        }
-        return Ok(Identity {
-            entry_path: path.into(),
-            effective_path: path.into(),
-            selection: None,
-        });
-    }
-    // A captured value map contains exactly one effective policy. Reconstruct
-    // its declared identity from that data, without consulting today's Git.
+    use crate::verified_git_binding::unit::{captured_route, reconstruct_identity};
+
+    let entry = values.get(path);
     let local = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    let platform = match source {
-        Some(selection) => selection["platform"]
-            .as_str()
-            .ok_or("source registry platform missing")?,
-        None => &local,
-    };
-    let target = if schema.has_identity() {
-        let host = &entry["platforms"][&platform];
-        let targets = identity_targets(host, schema.has_registry_path())?;
-        Some(RegistryTarget {
-            path: crate::verified_git_binding::select_captured_target(
+    let route = captured_route(
+        path,
+        entry.map(config_schema),
+        source.map(|item| item["platform"].as_str()),
+        &local,
+        |platform, version3| {
+            let host = &entry.unwrap()["platforms"][platform];
+            let targets = identity_targets(host, version3)?;
+            Ok(crate::verified_git_binding::select_captured_target(
                 &targets,
                 &CapturedRegistry(values),
-            )?,
-            platform: Some(platform),
-        })
-    } else {
-        source.map(|_| RegistryTarget {
-            path,
-            platform: Some(platform),
-        })
-    };
-    let bytes = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
-    let (effective_path, _, _, selection) = resolve_target(path, bytes, target, |target| {
-        let value = values
-            .get(target)
-            .ok_or_else(|| format!("missing selected configuration target {target}"))?;
-        serde_json::to_vec(value).map_err(|e| e.to_string())
-    })?;
-    // 原始 selector 字节保留在 snapshot 中；值身份只保留结构化绑定字段，
-    // 不为 JSON 重新排版后的字节虚构摘要。
-    let selection = selection.map(|s| registry_selection_observation(s.observation));
-    if source.is_some() && selection.as_ref() != source {
-        return Err("captured registry differs from supplied source selection".into());
-    }
+            )?)
+        },
+    );
+    let id = reconstruct_identity(
+        path,
+        route,
+        source,
+        |target| {
+            let bytes = serde_json::to_vec(entry.unwrap()).map_err(|e| e.to_string())?;
+            let (effective, _, _, selection) = resolve_target(path, bytes, target, |selected| {
+                let value = values
+                    .get(selected)
+                    .ok_or_else(|| format!("missing selected configuration target {selected}"))?;
+                serde_json::to_vec(value).map_err(|e| e.to_string())
+            })?;
+            // Re-encoding cannot recover the digest of the original JSON bytes.
+            Ok((
+                effective,
+                selection.map(|s| registry_selection_observation(s.observation)),
+            ))
+        },
+        |observed, original| observed == original,
+    )?;
     Ok(Identity {
-        entry_path: path.into(),
-        effective_path,
-        selection,
+        entry_path: id.entry_path,
+        effective_path: id.effective_path,
+        selection: id.selection,
     })
 }
 
@@ -508,44 +499,31 @@ struct CapturedRegistry<'a>(&'a std::collections::BTreeMap<String, Value>);
 
 #[cfg(not(verus_keep_ghost))]
 impl crate::verified_git_binding::RegistryMembership for CapturedRegistry<'_> {
+    // verus-boundary 45bc8390bd071ba27e5edd20667270e5cc856b592e94de6ab52264e48f7f310b Use BTreeMap key membership in the captured JSON documents for select_captured_target.
     fn contains_path(&self, path: &str) -> bool {
         self.0.contains_key(path)
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 20a1106e9d579ba5a9c01b7bb11d48be7cf61265fe2637e9137eb8cec6b860b9 Project one JSON object and its array, platform path classification and two fresh sets into checked_targets. Render native relative path errors.
 fn identity_targets(host: &Value, version3: bool) -> Result<Vec<&str>, String> {
-    use crate::verified_git_binding::{
-        admit_identity_configurations, admit_identity_object, admit_identity_program,
-        collect_identity_paths, validate_identity_registry_paths,
-    };
-
-    admit_identity_object(
+    let program = host["program"].as_str();
+    let rows = host["configurations"]
+        .as_array()
+        .map(|rows| JsonSelectorRows(rows));
+    crate::verified_git_binding::checked_targets(
         host.as_object().map(|object| object.len()),
         host.get("program").is_some(),
         host.get("configurations").is_some(),
-    )?;
-    let program = host["program"].as_str();
-    admit_identity_program(
         program,
-        program.is_some_and(|program| Path::new(program).is_absolute()),
-    )?;
-    let rows = admit_identity_configurations(
-        host["configurations"]
-            .as_array()
-            .map(|rows| (rows, rows.len())),
-    )?;
-    let mut hashes = SeenSelectorText::default();
-    let mut unique_paths = SeenSelectorText::default();
-    let paths = collect_identity_paths(
-        &JsonSelectorRows(rows),
+        program.is_some_and(|path| Path::new(path).is_absolute()),
+        rows.as_ref(),
         version3,
-        &mut hashes,
-        &mut unique_paths,
-    )?;
-    validate_identity_registry_paths(version3, &JsonSelectorRows(rows), &paths)
-        .map_err(render_selector_path_error)?;
-    Ok(paths)
+        &mut SeenSelectorText::default(),
+        &mut SeenSelectorText::default(),
+    )
+    .map_err(render_selector_path_error)
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -555,6 +533,7 @@ fn host_path(path: &str, entry: Option<&str>) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 44add91678fe5002f93a3e051f1afe90f9c948589f289612f988f8a6dd4e7704 Use Rust debug escaping for an invalid relative path only when SelectorPathError::render requests it.
 fn render_selector_path_error(error: crate::verified_git_binding::SelectorPathError<'_>) -> String {
     error.render(|invalid| format!("invalid relative path: {invalid:?}"))
 }
@@ -564,10 +543,12 @@ struct JsonSelectorRows<'a>(&'a [Value]);
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> crate::verified_git_binding::SelectorRows<'a> for JsonSelectorRows<'a> {
+    // verus-boundary 88025b3ff8352f2dd17e9fdd83d25dd2e27240a3533e98e72fb882771e6654c6 Supply the JSON array length for the nonempty check and ordered identity walk.
     fn len(&self) -> usize {
         self.0.len()
     }
 
+    // verus-boundary 3d1777cc99699505f44b1bc625c5dfde1b5973a04d14d5e6e6e1a6c2047f7297 Read the exact JSON row, preserving field count, key presence and optional strings for admit_identity_row.
     fn row(&self, index: usize) -> crate::verified_git_binding::SelectorRow<'a> {
         let row = &self.0[index];
         crate::verified_git_binding::SelectorRow {
@@ -582,10 +563,12 @@ impl<'a> crate::verified_git_binding::SelectorRows<'a> for JsonSelectorRows<'a> 
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> crate::verified_git_binding::SelectorRegistryRows<'a> for JsonSelectorRows<'a> {
+    // verus-boundary 88025b3ff8352f2dd17e9fdd83d25dd2e27240a3533e98e72fb882771e6654c6 Use the same JSON array length for the v3 registry pass.
     fn len(&self) -> usize {
         self.0.len()
     }
 
+    // verus-boundary 15ba433b21e9adb907da1b6a0db16bdb5087f2a75a6d8f7e76ed01923fc2ead0 Read only the registry_path string at the index requested by validate_identity_registry_paths.
     fn registry_path(&self, index: usize) -> Option<&'a str> {
         self.0[index]["registry_path"].as_str()
     }

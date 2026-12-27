@@ -1039,6 +1039,125 @@ fn fixed_selector_data_does_not_require_the_retired_executable() {
 }
 
 #[test]
+fn captured_registry_binds_the_source_and_returns_the_effective_policy() {
+    let identify = |documents: &Value, source: &Value| -> Result<Value, String> {
+        let mut frame = serde_json::to_vec(&json!({
+            "operation":"registry-identity", "entry":SELECTOR,
+            "documents":documents, "source_selection":source
+        }))
+        .unwrap();
+        frame.push(b'\n');
+        let mut reply = Vec::new();
+        chrono_harness::judge_evidence::serve(frame.as_slice(), &mut reply).unwrap();
+        serde_json::from_slice(&reply).unwrap()
+    };
+    let source = json!({"schema":"chrono-registry-selection/v1","path":SELECTOR,
+        "platform":"foreign","config_path":CONFIG});
+    let direct = json!({(SELECTOR):{"schema_version":5}});
+    assert_eq!(
+        identify(&direct, &Value::Null),
+        Ok(json!({"entry_path":SELECTOR,"effective_path":SELECTOR,"selection":null}))
+    );
+    assert_eq!(
+        identify(&direct, &source),
+        Err("direct registry has no platform selection".into())
+    );
+    assert_eq!(
+        identify(&json!({}), &json!({})),
+        Err("missing configuration entry".into())
+    );
+    let unsupported = json!({(SELECTOR):{"schema":"chrono-git-configs/v40"}});
+    assert_eq!(
+        identify(&unsupported, &json!({})),
+        Err("unsupported Git config selector schema".into())
+    );
+    let mut docs = json!({(SELECTOR):{"schema":"chrono-git-configs/v1",
+        "platforms":{"foreign":CONFIG,platform():".chrono-harness/local.json"}},
+        (CONFIG):{"schema_version":5}});
+    let expected = json!({"entry_path":SELECTOR,"effective_path":CONFIG,"selection":source});
+    assert_eq!(identify(&docs, &source), Ok(expected.clone()));
+    assert_eq!(
+        identify(&docs, &json!({"platform":null})),
+        Err("source registry platform missing".into())
+    );
+    let mut wrong = source.clone();
+    wrong["config_path"] = json!(".chrono-harness/local.json");
+    let mismatch = "captured registry differs from supplied source selection";
+    assert_eq!(identify(&docs, &wrong), Err(mismatch.into()));
+    wrong = source.clone();
+    wrong["sha256"] = json!("f".repeat(64));
+    assert_eq!(identify(&docs, &wrong), Err(mismatch.into()));
+    docs.as_object_mut().unwrap().remove(CONFIG);
+    assert_eq!(
+        identify(&docs, &wrong),
+        Err(format!("missing selected configuration target {CONFIG}"))
+    );
+
+    let other = ".chrono-harness/other.json";
+    let digest = "a".repeat(64);
+    let program = "/retired/bin/git";
+    let rows = json!([{"sha256":digest,"path":CONFIG},{"sha256":"b".repeat(64),"path":other}]);
+    docs[SELECTOR] = json!({"schema":"chrono-git-configs/v2","platforms":{
+        "foreign":{"program":program,"configurations":rows}}});
+    let missing = "registry values require exactly one registered effective policy";
+    assert_eq!(identify(&docs, &source), Err(missing.into()));
+    docs[CONFIG] = json!({"schema_version":4,"facts_git":{"tool":"git","input":"bin"},
+        "tools":[{"id":"git","program":program}],
+        "environment":{"inputs":[{"id":"bin","location":program,"sha256":digest}]}});
+    assert_eq!(identify(&docs, &source), Ok(expected.clone()));
+    docs[other] = json!({});
+    assert_eq!(identify(&docs, &source), Err(missing.into()));
+    docs.as_object_mut().unwrap().remove(other);
+    docs[SELECTOR]["schema"] = json!("chrono-git-configs/v3");
+    for i in 0..2 {
+        docs[SELECTOR]["platforms"]["foreign"]["configurations"][i]["registry_path"] =
+            json!(CONFIG);
+    }
+    assert_eq!(identify(&docs, &source), Err(mismatch.into()));
+    let mut v3 = source;
+    v3["registry_path"] = json!(CONFIG);
+    assert_eq!(
+        identify(&docs, &v3),
+        Ok(json!({"entry_path":SELECTOR,"effective_path":CONFIG,"selection":v3}))
+    );
+    // A different failure in the same JSON document must not replace
+    // the first bad field. Reject bad registry links even on unused rows.
+    let mut broken = docs.clone();
+    let host = &mut broken[SELECTOR]["platforms"]["foreign"];
+    host["program"] = json!("relative");
+    host["configurations"] = json!([]);
+    assert_eq!(
+        identify(&broken, &v3),
+        Err("Git selector program must be an absolute literal path".into())
+    );
+    broken[SELECTOR]["platforms"]["foreign"]["fallback"] = json!(CONFIG);
+    assert_eq!(
+        identify(&broken, &v3),
+        Err("Git selector identity requires only program and configurations".into())
+    );
+    for (path, message) in [
+        (
+            json!(".chrono-harness/unknown.json"),
+            "Git selector registry_path must name a registered policy target",
+        ),
+        (json!(null), "Git selector registry_path required"),
+        (json!("../outside"), "invalid relative path: \"../outside\""),
+    ] {
+        let mut invalid = docs.clone();
+        invalid[SELECTOR]["platforms"]["foreign"]["configurations"][1]["registry_path"] = path;
+        assert_eq!(identify(&invalid, &v3), Err(message.into()));
+    }
+    let mut invalid = docs.clone();
+    let configs = &mut invalid[SELECTOR]["platforms"]["foreign"]["configurations"];
+    configs[0]["registry_path"] = json!("../bad-link");
+    configs[1]["sha256"] = json!("broken");
+    assert_eq!(
+        identify(&invalid, &v3),
+        Err("Git selector configuration digest required".into())
+    );
+}
+
+#[test]
 fn unit_registry_uses_the_producing_platform_at_both_endpoints() {
     if !git_fixture::isolated("unit_registry_uses_the_producing_platform_at_both_endpoints") {
         return;
