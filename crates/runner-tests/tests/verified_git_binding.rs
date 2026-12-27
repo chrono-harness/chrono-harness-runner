@@ -2216,6 +2216,89 @@ proof fn valid_walk_digest_literals()
     assert(zero@[0] != one@[0]);
 }
 
+// The same observed rows can have a present but non-string registry_path.
+// The adapter then supplies no text for that index.
+impl<'a> policy::SelectorRegistryRows<'a> for ObservedRows<'a> {
+    open spec fn registry_paths(&self) -> Seq<Option<&'a str>> {
+        Seq::new(self.0@.len(), |i:int| None)
+    }
+
+    fn len(&self) -> usize { self.0.len() }
+
+    fn registry_path(&self, _index: usize) -> Option<&'a str> { None }
+}
+
+#[cfg(verus_keep_ghost)]
+fn target_header_reports_the_first_defect(step:u8) {
+    use policy::{SelectorSeen,SelectorPathError};
+    let mut hashes = SeenRows(Vec::new());
+    let mut paths = SeenRows(Vec::new());
+    let rows = ObservedRows(Vec::new());
+    proof {
+        reveal_strlit("/git");
+        assert(hashes.seen() =~= Set::empty() && paths.seen() =~= Set::empty());
+        assert(vstd::string::is_ascii("/git"));
+        vstd::string::is_ascii_spec_bytes("/git");
+        assert(policy::literal_program("/git",true));
+    }
+    let answer = policy::checked_targets(Some(2),step != 0,true,
+        Some("/git"),step > 1,Some(&rows),true,&mut hashes,&mut paths);
+    match step {
+        0 => assert(answer matches Err(SelectorPathError::Message(m))
+            && m@ == "Git selector identity requires only program and configurations"@),
+        1 => assert(answer matches Err(SelectorPathError::Message(m))
+            && m@ == "Git selector program must be an absolute literal path"@),
+        _ => assert(answer matches Err(SelectorPathError::Message(m))
+            && m@ == "Git selector requires nonempty configurations"@),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn targets_keep_v2_paths_and_reject_non_string_v3_link(v3:bool) {
+    use policy::{SelectorSeen,SelectorPathError,SelectorRegistryRows};
+    let digest = "0000000000000000000000000000000000000000000000000000000000000000";
+    let path = ".chrono-harness/a";
+    let mut rows = ObservedRows(Vec::new());
+    rows.0.push(policy::SelectorRow {
+        fields:Some(if v3 { 3usize } else { 2usize }), digest:Some(digest),
+        path_present:true, path:Some(path), registry_path_present:v3,
+    });
+    let mut hashes = SeenRows(Vec::new());
+    let mut paths = SeenRows(Vec::new());
+    proof {
+        reveal_strlit("/git");
+        assert(vstd::string::is_ascii("/git"));
+        vstd::string::is_ascii_spec_bytes("/git");
+        assert(policy::literal_program("/git",true));
+        valid_walk_digest_literals();
+        assert(hashes.seen() =~= Set::empty() && paths.seen() =~= Set::empty());
+        assert(policy::identity_row_error(&rows.0@[0],v3,
+            policy::identity_prefix_hashes(rows.0@,0),policy::identity_prefix_paths(rows.0@,0)).is_none());
+        assert(rows.registry_paths()[0].is_none());
+    }
+    let answer = policy::checked_targets(Some(2),true,true,Some("/git"),true,
+        Some(&rows),v3,&mut hashes,&mut paths);
+    match answer {
+        Ok(targets) => {
+            assert(targets.len() == 1 && targets[0] == path);
+            assert(policy::identity_registry_path_error(rows.registry_paths()[0],targets@).is_some());
+            assert(!v3);
+        },
+        Err(e) => {
+            proof {
+                assert(!policy::identity_failure_at(rows.0@,v3,0,policy::selector_path_failure(e).1));
+                assert(v3);
+                let (targets,i) = choose|targets:Seq<&str>,i:int|
+                    policy::original_targets(rows.0@,targets)
+                    && #[trigger] policy::selector_registry_failure_at(
+                        rows.registry_paths(),targets,i,policy::selector_path_failure(e));
+                assert(i == 0);
+                assert(e matches SelectorPathError::Message(m) && m@ == "Git selector registry_path required"@);
+            }
+        },
+    }
+}
+
 fn expect_walk_error(
     rows: &ObservedRows, v3: bool, index: usize, expected: &str,
     result: Result<Vec<&str>, &str>,

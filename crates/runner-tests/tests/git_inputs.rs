@@ -1120,6 +1120,41 @@ fn captured_registry_binds_the_source_and_returns_the_effective_policy() {
         identify(&docs, &v3),
         Ok(json!({"entry_path":SELECTOR,"effective_path":CONFIG,"selection":v3}))
     );
+    // A different failure in the same JSON document must not replace
+    // the first bad field. Reject bad registry links even on unused rows.
+    let mut broken = docs.clone();
+    let host = &mut broken[SELECTOR]["platforms"]["foreign"];
+    host["program"] = json!("relative");
+    host["configurations"] = json!([]);
+    assert_eq!(
+        identify(&broken, &v3),
+        Err("Git selector program must be an absolute literal path".into())
+    );
+    broken[SELECTOR]["platforms"]["foreign"]["fallback"] = json!(CONFIG);
+    assert_eq!(
+        identify(&broken, &v3),
+        Err("Git selector identity requires only program and configurations".into())
+    );
+    for (path, message) in [
+        (
+            json!(".chrono-harness/unknown.json"),
+            "Git selector registry_path must name a registered policy target",
+        ),
+        (json!(null), "Git selector registry_path required"),
+        (json!("../outside"), "invalid relative path: \"../outside\""),
+    ] {
+        let mut invalid = docs.clone();
+        invalid[SELECTOR]["platforms"]["foreign"]["configurations"][1]["registry_path"] = path;
+        assert_eq!(identify(&invalid, &v3), Err(message.into()));
+    }
+    let mut invalid = docs.clone();
+    let configs = &mut invalid[SELECTOR]["platforms"]["foreign"]["configurations"];
+    configs[0]["registry_path"] = json!("../bad-link");
+    configs[1]["sha256"] = json!("broken");
+    assert_eq!(
+        identify(&invalid, &v3),
+        Err("Git selector configuration digest required".into())
+    );
 }
 
 #[test]

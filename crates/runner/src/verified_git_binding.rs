@@ -1528,6 +1528,103 @@ pub fn select_captured_target<'a, M: RegistryMembership>(paths: &[&'a str], valu
     }
 }
 
+/// Decide the first invalid selector field before walking any configuration.
+/// Only the native adapter classifies the program's platform-specific path.
+pub open spec fn selector_header_error(
+    fields: Option<usize>, has_program: bool, has_rows: bool,
+    program: Option<&str>, absolute: bool, count: Option<nat>,
+) -> Option<Seq<char>> {
+    if fields.is_none() {
+        Some("Git selector identity object required"@)
+    } else if fields != Some(2usize) || !has_program || !has_rows {
+        Some("Git selector identity requires only program and configurations"@)
+    } else if !(program matches Some(text) && text@.len() > 0) {
+        Some("Git selector program required"@)
+    } else if !literal_program(program.unwrap(),absolute) {
+        Some("Git selector program must be an absolute literal path"@)
+    } else if count.is_none() || count == Some(0nat) {
+        Some("Git selector requires nonempty configurations"@)
+    } else {
+        None
+    }
+}
+
+pub open spec fn original_targets(rows: Seq<SelectorRow>, paths: Seq<&str>) -> bool {
+    paths.len() == rows.len() && forall|i: int| 0 <= i < paths.len() ==>
+        rows[i].path == Some(#[trigger] paths[i])
+}
+
+/// Shape, digest and path validation must finish before a v3 registry link
+/// can refer to any declared target, including one further down the list.
+pub open spec fn targets_result(
+    rows: Seq<SelectorRow>, links: Seq<Option<&str>>, v3: bool,
+    hashes:Set<Seq<char>>, seen:Set<Seq<char>>,
+    out: Result<Vec<&str>,SelectorPathError>,
+) -> bool {
+    match out {
+        Ok(paths) => identity_prefix_valid(rows,v3,rows.len() as int)
+            && original_targets(rows,paths@)
+            && (!v3 || selector_registry_prefix(links,paths@,links.len() as int)),
+        Err(error) => {
+            (match error {
+                SelectorPathError::Message(m) => identity_walk_failure(rows,v3,hashes,seen,m@),
+                SelectorPathError::InvalidRelative(_) => false,
+            })
+            || (v3 && identity_prefix_valid(rows,v3,rows.len() as int)
+                && exists|targets:Seq<&str>,i:int| original_targets(rows,targets)
+                    && #[trigger] selector_registry_failure_at(links,targets,i,selector_path_failure(error)))
+        },
+    }
+}
+
+pub fn checked_targets<'a,R,S>(
+    fields:Option<usize>, has_program:bool, has_rows:bool,
+    program:Option<&str>, absolute:bool, configurations:Option<&R>, v3:bool,
+    hashes:&mut S, paths:&mut S,
+) -> (out:Result<Vec<&'a str>, SelectorPathError<'a>>)
+    where R: SelectorRows<'a> + SelectorRegistryRows<'a>, S:SelectorSeen<'a>,
+    requires old(hashes).seen() == Set::<Seq<char>>::empty(),
+        old(paths).seen() == Set::<Seq<char>>::empty(),
+    ensures ({
+        let count = match configurations {
+            Some(r) => Some(r.rows().len()), None => None,
+        };
+        match selector_header_error(fields,has_program,has_rows,program,absolute,count) {
+            Some(expected) => out matches Err(SelectorPathError::Message(m)) && m@ == expected,
+            None => configurations matches Some(r) && targets_result(r.rows(),r.registry_paths(),v3,final(hashes).seen(),final(paths).seen(),out),
+        }
+    }),
+{
+    if let Err(msg) = admit_identity_object(fields,has_program,has_rows) {
+        return Err(SelectorPathError::Message(msg));
+    }
+    if let Err(msg) = admit_identity_program(program,absolute) {
+        return Err(SelectorPathError::Message(msg));
+    }
+    let supplied = match configurations {
+        Some(r) => Some((r,SelectorRows::len(r))),
+        None => None,
+    };
+    let rows = match admit_identity_configurations(supplied) {
+        Ok(r) => r,
+        Err(msg) => return Err(SelectorPathError::Message(msg)),
+    };
+    let targets = match collect_identity_paths(rows,v3,hashes,paths) {
+        Err(msg) => return Err(SelectorPathError::Message(msg)),
+        Ok(t) => t,
+    };
+    assert(original_targets(rows.rows(),targets@));
+    if let Err(error) = validate_identity_registry_paths(v3,rows,&targets) {
+        proof {
+            let i = choose|i:int| #[trigger] selector_registry_failure_at(
+                rows.registry_paths(),targets@,i,selector_path_failure(error));
+            assert(selector_registry_failure_at(rows.registry_paths(),targets@,i,selector_path_failure(error)));
+        }
+        return Err(error);
+    }
+    Ok(targets)
+}
+
 pub fn admit_identity_object(fields: Option<usize>, program: bool, configurations: bool)
     -> (out: Result<(), &'static str>)
     ensures match out {

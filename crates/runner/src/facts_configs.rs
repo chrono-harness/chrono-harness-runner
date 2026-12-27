@@ -506,38 +506,24 @@ impl crate::verified_git_binding::RegistryMembership for CapturedRegistry<'_> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 20a1106e9d579ba5a9c01b7bb11d48be7cf61265fe2637e9137eb8cec6b860b9 Project one JSON object and its array, platform path classification and two fresh sets into checked_targets. Render native relative path errors.
 fn identity_targets(host: &Value, version3: bool) -> Result<Vec<&str>, String> {
-    use crate::verified_git_binding::{
-        admit_identity_configurations, admit_identity_object, admit_identity_program,
-        collect_identity_paths, validate_identity_registry_paths,
-    };
-
-    admit_identity_object(
+    let program = host["program"].as_str();
+    let rows = host["configurations"]
+        .as_array()
+        .map(|rows| JsonSelectorRows(rows));
+    crate::verified_git_binding::checked_targets(
         host.as_object().map(|object| object.len()),
         host.get("program").is_some(),
         host.get("configurations").is_some(),
-    )?;
-    let program = host["program"].as_str();
-    admit_identity_program(
         program,
-        program.is_some_and(|program| Path::new(program).is_absolute()),
-    )?;
-    let rows = admit_identity_configurations(
-        host["configurations"]
-            .as_array()
-            .map(|rows| (rows, rows.len())),
-    )?;
-    let mut hashes = SeenSelectorText::default();
-    let mut unique_paths = SeenSelectorText::default();
-    let paths = collect_identity_paths(
-        &JsonSelectorRows(rows),
+        program.is_some_and(|path| Path::new(path).is_absolute()),
+        rows.as_ref(),
         version3,
-        &mut hashes,
-        &mut unique_paths,
-    )?;
-    validate_identity_registry_paths(version3, &JsonSelectorRows(rows), &paths)
-        .map_err(render_selector_path_error)?;
-    Ok(paths)
+        &mut SeenSelectorText::default(),
+        &mut SeenSelectorText::default(),
+    )
+    .map_err(render_selector_path_error)
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -547,6 +533,7 @@ fn host_path(path: &str, entry: Option<&str>) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 44add91678fe5002f93a3e051f1afe90f9c948589f289612f988f8a6dd4e7704 Use Rust debug escaping for an invalid relative path only when SelectorPathError::render requests it.
 fn render_selector_path_error(error: crate::verified_git_binding::SelectorPathError<'_>) -> String {
     error.render(|invalid| format!("invalid relative path: {invalid:?}"))
 }
@@ -556,10 +543,12 @@ struct JsonSelectorRows<'a>(&'a [Value]);
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> crate::verified_git_binding::SelectorRows<'a> for JsonSelectorRows<'a> {
+    // verus-boundary 88025b3ff8352f2dd17e9fdd83d25dd2e27240a3533e98e72fb882771e6654c6 Supply the JSON array length for the nonempty check and ordered identity walk.
     fn len(&self) -> usize {
         self.0.len()
     }
 
+    // verus-boundary 3d1777cc99699505f44b1bc625c5dfde1b5973a04d14d5e6e6e1a6c2047f7297 Read the exact JSON row, preserving field count, key presence and optional strings for admit_identity_row.
     fn row(&self, index: usize) -> crate::verified_git_binding::SelectorRow<'a> {
         let row = &self.0[index];
         crate::verified_git_binding::SelectorRow {
@@ -574,10 +563,12 @@ impl<'a> crate::verified_git_binding::SelectorRows<'a> for JsonSelectorRows<'a> 
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> crate::verified_git_binding::SelectorRegistryRows<'a> for JsonSelectorRows<'a> {
+    // verus-boundary 88025b3ff8352f2dd17e9fdd83d25dd2e27240a3533e98e72fb882771e6654c6 Use the same JSON array length for the v3 registry pass.
     fn len(&self) -> usize {
         self.0.len()
     }
 
+    // verus-boundary 15ba433b21e9adb907da1b6a0db16bdb5087f2a75a6d8f7e76ed01923fc2ead0 Read only the registry_path string at the index requested by validate_identity_registry_paths.
     fn registry_path(&self, index: usize) -> Option<&'a str> {
         self.0[index]["registry_path"].as_str()
     }
