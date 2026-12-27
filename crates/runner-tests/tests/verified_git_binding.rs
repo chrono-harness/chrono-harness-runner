@@ -237,6 +237,70 @@ fn registry_git_receipt_requires_the_bound_command_and_complete_success() {
     expect_true(direct.accepts(true, &record));
 }
 
+#[cfg(verus_keep_ghost)]
+fn registry_selection_preserves_all_matches_in_original_order<T: policy::finding_registry::ProcessField>(
+    rows: &[T], tool: &str, digest: &str, root: &str, empty: &str, args: &[&str],
+)
+    requires
+        policy::identifiers::digest_format(digest.spec_bytes()),
+        args.len() == 1, rows.len() == 4,
+        ({
+            let cmd = policy::BoundGitCommand {
+                executable: tool, sha256: digest, cwd: root, stdin_sha256: Some(empty),
+            };
+            &&& policy::finding_registry::eligible(&rows[1],&cmd,args)
+            &&& policy::finding_registry::eligible(&rows[3],&cmd,args)
+            &&& !rows[0].fields().1
+            &&& !rows[2].fields().0.failure_is_null
+        }),
+{
+    let result = policy::finding_registry::registry_processes(
+        Some(tool),Some(digest),Some(root),Some(rows),args,empty,
+    );
+    proof {
+        let cmd = policy::BoundGitCommand {
+            executable: tool, sha256: digest, cwd: root, stdin_sha256: Some(empty),
+        };
+        assert(result is Ok);
+        let ids = result.unwrap()@;
+        assert(policy::finding_registry::selection(rows,&cmd,args,4,ids));
+        assert(ids.contains(1usize) && ids.contains(3usize));
+        let a = choose|i:int| 0 <= i < ids.len() && ids[i] == 1usize;
+        let b = choose|i:int| 0 <= i < ids.len() && ids[i] == 3usize;
+        assert forall|j:int| 0 <= j < ids.len() implies (ids[j] == 1 || ids[j] == 3) by {
+            assert(policy::finding_registry::eligible(&rows[ids[j] as int],&cmd,args));
+        }
+        assert(a < b);
+        assert(ids[0] == 1 && ids[1] == 3);
+        if ids.len() > 2 { assert(3 < ids[2]); }
+        assert(ids =~= seq![1usize,3usize]);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn only_the_exact_batch_command_defers_input_binding<T: policy::finding_registry::ProcessField>(
+    rows: &[T], tool: &str, digest: &str, root: &str, empty: &str, args: &[&str],
+)
+    requires policy::identifiers::digest_format(digest.spec_bytes()),
+        args.len() == 2, args[0]@ == "cat-file"@, args[1]@ == "--batch"@,
+        rows.len() == 1,
+        policy::finding_registry::eligible(&rows[0],&policy::BoundGitCommand {
+            executable: tool, sha256: digest, cwd: root, stdin_sha256: None,
+        },args),
+{
+    let result = policy::finding_registry::registry_processes(
+        Some(tool),Some(digest),Some(root),Some(rows),args,empty,
+    );
+    assert(result is Ok);
+    let ghost ids = result.unwrap()@;
+    assert(ids.contains(0usize));
+    assert(ids.len() > 0);
+    proof {
+        if ids.len() > 1 { assert(ids[0] < ids[1]); }
+    }
+    assert(ids =~= seq![0usize]);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn local_preparation_checks_the_origin_before_reading_registered_files() {
     proof {
