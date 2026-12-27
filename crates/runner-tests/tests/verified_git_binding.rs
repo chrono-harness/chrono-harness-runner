@@ -610,6 +610,73 @@ fn binding_passes_distinct_tool_and_input_indices() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn live_selector_fails_before_config(read_error: bool) {
+    let b = policy::LiveBinding {
+        selector: Some(("selector",b"x")),
+        config: ("config",b"y"),
+        read: |path:&str| -> (out:Result<Vec<u8>,String>)
+            requires path == "selector",
+            ensures if read_error { out matches Err(e) && e@ == "unreadable"@ }
+                else { out matches Ok(bytes) && bytes@.len() == 0 },
+        { if read_error { Err("unreadable".to_string()) } else { Ok(Vec::new()) } },
+        executable: |_:bool| -> Result<bool,String> requires false, { panic!() },
+        guard: Some(|| -> Result<(),String> requires false, { panic!() }),
+    };
+    let out = policy::verify_live_binding(Some(b),true);
+    assert(out matches Err(e) && e@ == (if read_error { "unreadable"@ }
+        else { "Git config selector changed"@ }));
+}
+
+#[cfg(verus_keep_ghost)]
+fn live_config_stops_before_executable() {
+    let b = policy::LiveBinding {
+        selector: None,
+        config: ("config",b"y"),
+        read: |path:&str| -> (out:Result<Vec<u8>,String>)
+            requires path == "config",
+            ensures out matches Ok(bytes) && bytes@.len() == 0,
+        { Ok(Vec::new()) },
+        executable: |_:bool| -> Result<bool,String> requires false, { panic!() },
+        guard: Some(|| -> Result<(),String> requires false, { panic!() }),
+    };
+    let out = policy::verify_live_binding(Some(b),false);
+    assert(out matches Err(e) && e@ == "Git facts configuration changed"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn live_program_and_guard(check_bytes: bool, same: bool, guarded: bool) {
+    let guard = || -> (out:Result<(),String>)
+        requires same,
+        ensures out matches Err(e) && e@ == "input changed"@,
+    { Err("input changed".to_string()) };
+    let b = policy::LiveBinding {
+        selector: Some(("selector",b"")),
+        config: ("config",b""),
+        read: |path:&str| -> (out:Result<Vec<u8>,String>)
+            requires path == "selector" || path == "config",
+            ensures out matches Ok(bytes) && bytes@.len() == 0,
+        { Ok(Vec::new()) },
+        executable: |verify:bool| -> (out:Result<bool,String>)
+            requires verify == check_bytes,
+            ensures out == Ok::<bool,String>(same),
+        { Ok(same) },
+        guard: if guarded { Some(guard) } else { None },
+    };
+    proof {
+        assert forall|v:Vec<u8>| #[trigger] v@.len() == 0 implies v@ == b.config.1@ by {
+            assert(v@ =~= b.config.1@);
+        }
+        assert(b.selector.unwrap().1@ =~= b.config.1@);
+    }
+    let out = policy::verify_live_binding(Some(b),check_bytes);
+    proof {
+        if !same { assert(out matches Err(e) && e@ == "Git facts executable/input changed"@); }
+        else if guarded { assert(out matches Err(e) && e@ == "input changed"@); }
+        else { assert(out.is_ok()); }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
 fn fixed_config_skips_unbound_and_invalid_candidates(candidate: &str)
     requires !policy::identifiers::oid(candidate.spec_bytes()),
 {

@@ -671,45 +671,47 @@ impl Reader {
             value!({"message":message,"observation":self.observation()})
         )
     }
+    // verus-boundary 69123996d4474f1d1a6cac3be8d87f6eb52cfd43c6f2d1ac8cfbb240f3cb7ac8 Bind the native files, executable_unchanged observations and input guard to verify_live_binding.
     fn unchanged(&self, check_executable_bytes: bool) -> Result<(), String> {
-        let b = self.bound.as_ref().ok_or("missing binding")?;
-        if let Some(selection) = &b.selection {
-            selection.unchanged(&b.root)?;
-        }
-        if fs::read(no_symlink_parents(&b.root, &b.config_path)?).map_err(|e| e.to_string())?
-            != b.config_bytes
-        {
-            return Err("Git facts configuration changed".into());
-        }
-        let path = resolve_program(
-            &b.root,
-            text(&b.binding, "program")?,
-            Some(b.spec.env.get("PATH").map(String::as_str).unwrap_or("")),
-        )?;
-        if !receipt_reuse::executable_unchanged(
-            path == Path::new(&b.spec.program),
-            check_executable_bytes,
-            || {
-                let actual = sha256(&fs::read(&path).map_err(|e| e.to_string())?);
-                let expected = b.binding["sha256"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| self.processes.borrow()[0].sha256.clone());
-                Ok::<_, String>(actual == expected)
-            },
-            || {
-                Ok(
-                    fs::canonicalize(text(&b.binding, "location")?).map_err(|e| e.to_string())?
-                        == fs::canonicalize(&path).map_err(|e| e.to_string())?,
-                )
-            },
-        )? {
-            return Err("Git facts executable/input changed".into());
-        }
-        if let Some(guard) = &b.guard {
-            guard.unchanged(&b.root)?;
-        }
-        Ok(())
+        let binding = self
+            .bound
+            .as_ref()
+            .map(|b| verified_git_binding::LiveBinding {
+                selector: b
+                    .selection
+                    .as_ref()
+                    .map(|s| (s.path.as_str(), s.bytes.as_slice())),
+                config: (b.config_path.as_str(), b.config_bytes.as_slice()),
+                read: move |path: &str| {
+                    fs::read(no_symlink_parents(&b.root, path)?).map_err(|e| e.to_string())
+                },
+                executable: move |check_bytes| {
+                    let path = resolve_program(
+                        &b.root,
+                        text(&b.binding, "program")?,
+                        Some(b.spec.env.get("PATH").map(String::as_str).unwrap_or("")),
+                    )?;
+                    receipt_reuse::executable_unchanged(
+                        path == Path::new(&b.spec.program),
+                        check_bytes,
+                        || {
+                            let actual = sha256(&fs::read(&path).map_err(|e| e.to_string())?);
+                            let expected = b.binding["sha256"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| self.processes.borrow()[0].sha256.clone());
+                            Ok::<_, String>(actual == expected)
+                        },
+                        || {
+                            Ok(fs::canonicalize(text(&b.binding, "location")?)
+                                .map_err(|e| e.to_string())?
+                                == fs::canonicalize(&path).map_err(|e| e.to_string())?)
+                        },
+                    )
+                },
+                guard: b.guard.as_ref().map(|g| move || g.unchanged(&b.root)),
+            });
+        verified_git_binding::verify_live_binding(binding, check_executable_bytes)
     }
     /// Resolved registry or snapshot paths in an already verified immutable
     /// commit retain framing, guards and original process receipts.
