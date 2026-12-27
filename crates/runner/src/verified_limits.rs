@@ -464,6 +464,16 @@ impl<'a> CapturedStreams<'a> {
 
 pub const MAX_OUTPUT_BYTES: usize = 67_108_864;
 
+/// Never relabel an explicit scope or authorize a misdirected offer.
+pub fn mark_child_offer(scoped: bool, target: Option<&str>, operation: &str) -> (mark: bool)
+    ensures mark == (!scoped && target is Some && target->Some_0@ == operation@),
+{
+    match target {
+        Some(value) => !scoped && str::eq(value, operation),
+        None => false,
+    }
+}
+
 /// Only an unchanged offer addressed to a different data operation belongs to the parent.
 pub fn inherited_data_offer(scope: &str, digest: &str, target: &str, service: &str) -> (outer: bool)
     ensures outer == (scope@ == digest@ && target@ != service@),

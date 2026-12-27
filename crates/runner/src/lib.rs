@@ -1387,19 +1387,15 @@ fn run_process_inner_with_stdout(
     let mut environment = if !launch.inherits() {
         s.env.clone()
     } else {
-        let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-        env.extend(s.env.clone());
-        env
+        installed_query::child_environment(s)
     };
     let stdin_sha256 = sha256(input);
     let hash = executable_digest(&executable, launch.digest())?;
     let mut command = Command::new(&executable);
-    if !launch.inherits() {
-        command.env_clear();
-    }
     command
         .args(&s.args)
-        .envs(&s.env)
+        .env_clear()
+        .envs(&environment)
         .current_dir(&root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

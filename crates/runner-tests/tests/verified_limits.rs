@@ -1029,6 +1029,11 @@ fn inherited_offer_is_bound_to_the_parent_and_a_different_operation() {
     let changed = policy::inherited_data_offer("a", "b", "a", "b");
     let addressed = policy::inherited_data_offer("a", "a", "b", "b");
     assert(inherited && !changed && !addressed);
+    let new_scope = policy::mark_child_offer(false,Some("a"),"a");
+    let wrong = policy::mark_child_offer(false,Some("a"),"b");
+    let explicit = policy::mark_child_offer(true,Some("a"),"a");
+    let invalid = policy::mark_child_offer(false,None,"a");
+    assert(new_scope && !wrong && !explicit && !invalid);
 }
 
 fn addressed_short_response_checks_the_independent_original_bound() {
@@ -1185,6 +1190,65 @@ mod bulk_transport {
                     serde_json::to_vec(&value).unwrap()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn ordinary_commands_separate_inherited_offers_from_explicit_child_offers() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let (outer, _, _) = start(b"parent", 128, 4096);
+        let mut vars = BTreeMap::new();
+        outer.configure(&mut vars);
+        let old_digest = chrono_harness::sha256(vars[ENV].as_bytes());
+        let next =
+            Exchange::new("inspect-offer", b"ordinary child", 128, 4096, 4096, 4096).unwrap();
+        let mut explicit = BTreeMap::new();
+        next.configure(&mut explicit);
+        let digest = chrono_harness::sha256(explicit[ENV].as_bytes());
+        for (child_env, expected) in [
+            (BTreeMap::new(), serde_json::json!(["original", null, null])),
+            (
+                explicit.clone(),
+                serde_json::json!(["original", explicit[ENV], digest]),
+            ),
+            (
+                vars.clone(),
+                serde_json::json!(["original", vars[ENV], null]),
+            ),
+        ] {
+            let cmd = serde_json::json!({
+                "program": env!("CARGO_BIN_EXE_chrono-test-cli-child"),
+                "args":["inspect-offer"],"env":child_env,
+                "timeout_seconds":10,"output_limit_bytes":4096
+            });
+            let mut process = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+                .arg("run-command-v1")
+                .env_clear()
+                .envs(&vars)
+                .env("CHRONO_BULK_DATA_SHA256", &old_digest)
+                .env("KEPT", "original")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            write!(process.stdin.take().unwrap(), "{cmd}\nordinary child").unwrap();
+            let result = process.wait_with_output().unwrap();
+            assert!(
+                result.status.success() && result.stderr.is_empty(),
+                "{result:?}"
+            );
+            let mut parts = result.stdout.splitn(2, |b| *b == b'\n');
+            let header: serde_json::Value = serde_json::from_slice(parts.next().unwrap()).unwrap();
+            let received = parts.next().unwrap();
+            assert_eq!(header["exit_code"], 0, "{received:?}");
+            assert_eq!(header["stdout_length"], received.len());
+            assert_eq!(header["stderr_length"], 0);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(received).unwrap(),
+                expected
+            );
         }
     }
 

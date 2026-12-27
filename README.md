@@ -49,6 +49,10 @@ nested queries. Runner sets `CHRONO_BULK_DATA_SHA256` to the digest of its
 data offer. If an evaluator forwards the unchanged offer to a different Runner
 service, the service uses its own ordinary streams. A new offer or one addressed
 to that service must pass normal validation before use.
+An ordinary inherited command drops both ambient transport variables. Supply a
+new offer in the command header. Runner marks a matching single-operation offer
+and records the environment actually sent. Digest-bound commands keep exactly
+their declared environment.
 An opted-in `installed-query-v1` opens a separate exchange for
 its inner operation after selecting the environment. The first stage of
 `judge-pipeline` binds `prepare-command-v1`, including an adapter that replaces

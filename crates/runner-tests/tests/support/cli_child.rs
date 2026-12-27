@@ -42,6 +42,20 @@ fn main() {
         _ => {}
     }
     match std::env::args().nth(1).unwrap().as_str() {
+        "inspect-offer" => {
+            let mut bytes = Vec::new();
+            io::stdin().read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, b"ordinary child");
+            let get = |key| std::env::var(key).ok();
+            print!(
+                "{}",
+                json!([
+                    get("KEPT"),
+                    get(chrono_bulk::ENV),
+                    get("CHRONO_BULK_DATA_SHA256")
+                ])
+            );
+        }
         "bulk-query" => {
             assert_eq!(std::env::args().len(), 2);
             let peer = chrono_bulk::Receiver::from_env("bulk-query", 1024, 1024)

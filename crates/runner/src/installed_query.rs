@@ -121,6 +121,31 @@ struct Query {
 #[cfg(not(verus_keep_ghost))]
 const DATA_SCOPE: &str = "CHRONO_BULK_DATA_SHA256";
 
+/// Keep the child's environment and the process record identical. An explicit
+/// command offer replaces the ambient offer even when their operations differ.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 224a535d56ae37a786c4233bb06c7c65252c53eba1d8ea9e1b6880596a068e3c Bind inherited environment, explicit operation and serialized offer to mark_child_offer before recording and starting the command.
+pub(crate) fn child_environment(
+    spec: &crate::CommandSpec,
+) -> std::collections::BTreeMap<String, String> {
+    let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    env.remove(chrono_bulk::ENV);
+    env.remove(DATA_SCOPE);
+    env.extend(spec.env.clone());
+    if let (Some(raw), [operation]) = (spec.env.get(chrono_bulk::ENV), spec.args.as_slice()) {
+        if let Ok(header) = serde_json::from_str::<Value>(raw) {
+            if crate::verified_limits::mark_child_offer(
+                spec.env.contains_key(DATA_SCOPE),
+                header["operation"].as_str(),
+                operation,
+            ) {
+                env.insert(DATA_SCOPE.into(), crate::sha256(raw.as_bytes()));
+            }
+        }
+    }
+    env
+}
+
 /// An evaluator may start a separate Runner service with its inherited environment.
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary dd46df7a3f4aeb895ceef6d65a2778914490b6aa3557632fd6cef72054113dc4 Bind the exact serialized data offer to the evaluator environment, without altering the payload or the observed process streams.
