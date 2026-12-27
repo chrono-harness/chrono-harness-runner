@@ -170,6 +170,7 @@
         "For a fixed baseline snapshot, first verify candidate files against tree OIDs. For missing or different large files, bound Git writes private temporary files. Check measured length and Git blob OID before snapshot insertion. Retain actual command originals and enforce registered single-object output and snapshot capacity limits.",
         "The bound aggregation Git session reads both endpoint registrations using the fixed candidate's source platform selector, Git executable and digest. Reconstruct the same registration identity from captured documents. Reject tampered selection or origin bindings.",
         "The receiver can reconstruct Git calls and exits from the same request. Missing original facts remain insufficient input.",
+        "For one nonempty ordered batch already held by the same bound Reader under a verified commit, check the root and live binding before and after copying the original stdout ranges. Preserve path validation, order and duplicates. Fail on receipt errors or observed drift. Changes confined between these observations are outside this guarantee. Keep individual reads, mixed batches, real Git calls, prefetch and later batches independently guarded.",
         "For two full commit OIDs, the workflow judge can count commits reachable from include but unreachable from exclude. The bound Git reader keeps originals for the count command. Invalid inputs, malformed output and Git failures produce errors.",
         "In v0.1.54, local full checks and scoped checks both negotiate verified registry batches and references to identical Git stdout and environments in the original request. Reconstruct each actual Git process's output, environment and exit. Reject missing, truncated or substituted originals."
       ],
@@ -548,6 +549,17 @@
         "https://github.com/chrono-harness/chrono-harness-runner/issues/575",
         "https://github.com/chrono-harness/chrono-harness-runner/pull/576",
         "https://github.com/chrono-harness/chrono-harness-runner/actions/runs/51991282682"
+      ]
+    },
+    {
+      "requirement": "runner/git-facts-evidence",
+      "tag": "v0.3.2",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/593",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/593#issuecomment-8117798570",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/593#issuecomment-8118036557"
       ]
     }
   ]

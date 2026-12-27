@@ -123,6 +123,32 @@ fn receipt_lookup_and_capture_stop_on_errors() {
     assert(hit == Ok::<u8,u8>(3));
 }
 
+fn batch_copy_requires_verified_complete_hits_and_the_final_guard() {
+    use checkout::receipt_reuse::*;
+    let no_copy = || -> Result<u8,u8> requires false, { panic!(); };
+    let mixed = finish_batch(true,true,2,1,vec![4u8],no_copy);
+    assert(mixed is Ok && mixed->Ok_0 is Acquired && mixed->Ok_0->Acquired_0@[0] == 4);
+    let unverified = finish_batch(true,false,2,0,Vec::<u8>::new(),no_copy);
+    assert(unverified is Ok && unverified->Ok_0 is Acquired);
+    let prefetch = finish_batch(false,true,2,0,Vec::<u8>::new(),no_copy);
+    assert(prefetch is Ok && prefetch->Ok_0 is Acquired);
+    let empty = finish_batch(true,true,0,0,Vec::<u8>::new(),no_copy);
+    assert(empty is Ok && empty->Ok_0 is Acquired);
+    let corrupt = || -> (r:Result<u8,u8>) ensures r == Err::<u8,u8>(3), { Err(3) };
+    let bad = finish_batch(true,true,2,0,Vec::<u8>::new(),corrupt);
+    assert(bad == Err::<Batch<u8,u8>,u8>(3));
+    let ok = || -> (out:Result<(),u8>) ensures out is Ok, { Ok(()) };
+    let copy = || -> (out:Result<Batch<u8,u8>,u8>)
+        ensures out == Ok::<_,u8>(Batch::<u8,u8>::Cached(9)),
+    {
+        let rows = || -> (r:Result<u8,u8>) ensures r == Ok::<u8,u8>(9), { Ok(9) };
+        finish_batch(true,true,2,0,Vec::<u8>::new(),rows)
+    };
+    let changed = || -> (out:Result<(),u8>) ensures out == Err::<(),u8>(7), { Err(7) };
+    let denied = guarded(ok,copy,ok,changed);
+    assert(denied == Err::<Batch<u8,u8>,u8>(7));
+}
+
 fn stale_receipts_never_escape_post_read_guards() {
     use checkout::receipt_reuse::*;
     let ok = || -> (out:Result<(),u8>) ensures out is Ok, { Ok(()) };

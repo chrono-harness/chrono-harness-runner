@@ -401,6 +401,9 @@ fn complete_acquired<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
 mod receipt_reuse;
 
 #[cfg(not(verus_keep_ghost))]
+type BlobBatch = receipt_reuse::Batch<RegistryBlob, Vec<(String, Vec<u8>)>>;
+
+#[cfg(not(verus_keep_ghost))]
 use crate::full::RequestGitSources;
 #[cfg(not(verus_keep_ghost))]
 use crate::{
@@ -1006,25 +1009,41 @@ impl Reader {
     }
     /// Resolved registry or snapshot paths in an already verified immutable
     /// commit retain framing, guards and original process receipts.
-    // verus-boundary b15d767e0ca4e8ae9261b7c02644ba04e4bd6b743b6f3db7195e15a6a1f9376c Supply acquired Git originals and same-commit receipt reads to index_acquired and complete_acquired.
+    // verus-boundary 8fe057f7c776acd5f722a50363811b07268b5129e8f28cd9042dd4639a6b3699 Supply acquired Git originals and same-commit receipt reads to index_acquired and complete_acquired.
     pub(crate) fn immutable_blobs(
         &self,
         root: &Path,
         oid: &str,
         paths: &[String],
     ) -> Result<Vec<(String, Vec<u8>)>, String> {
-        let bytes = index_acquired(self.acquire_missing_blobs(root, oid, paths)?);
-        complete_acquired(paths, bytes, |path| self.blob_with_reuse(root, oid, path))
+        match self.acquire_blob_batch(root, oid, paths, true)? {
+            receipt_reuse::Batch::Cached(rows) => Ok(rows),
+            receipt_reuse::Batch::Acquired(blobs) => {
+                complete_acquired(paths, index_acquired(blobs), |path| {
+                    self.blob_with_reuse(root, oid, path)
+                })
+            }
+        }
     }
-    /// Fill the original-receipt cache, returning only newly acquired bytes.
-    /// Prefetch consumers need no copies of cached bytes or ordered output rows.
-    // verus-boundary 5e933c1c55b45e202f28c7074626f8e401cef2a116837bcd0ac8baba89385958 Supply native root, binding, cache and Git callbacks to guarded, missing_blob_paths and acquire_selected. Retain each original receipt under the requested commit and returned path.
-    pub(crate) fn acquire_missing_blobs(
+    // verus-boundary b81c2aaa3e779c4e17915364bd31aaad7baf7933a67fa4d412702ff5989e716e Prefetch retains the original process entries without copying cached stdout ranges.
+    fn acquire_missing_blobs(
         &self,
         root: &Path,
         oid: &str,
         paths: &[String],
-    ) -> Result<Vec<RegistryBlob>, String> {
+    ) -> Result<BlobBatch, String> {
+        self.acquire_blob_batch(root, oid, paths, false)
+    }
+    /// For ordered, entirely cached requests, check the binding before and
+    /// after the whole in-memory copy. Prefetch never needs output rows.
+    // verus-boundary 40682fefe95914b450d0e5cb47f5df92f121f6b1723b2a1c00a84b32ddc1d9a6 Supply native root, binding, cache and Git callbacks to guarded, missing_blob_paths, acquire_selected and finish_batch. Bind each receipt to the same reader, commit and path.
+    fn acquire_blob_batch(
+        &self,
+        root: &Path,
+        oid: &str,
+        paths: &[String],
+        ordered: bool,
+    ) -> Result<BlobBatch, String> {
         receipt_reuse::guarded(
             || {
                 receipt_reuse::check_binding(self.check_root(root), || {
@@ -1037,9 +1056,10 @@ impl Reader {
                     &CachedBlobs { reader: self, oid },
                     &mut crate::facts_configs::SeenSelectorText::default(),
                 )
-                .map_err(|invalid| format!("invalid relative path: {invalid:?}"));
-                verified_git_binding::acquire_selected(
-                    pending,
+                .map_err(|invalid| format!("invalid relative path: {invalid:?}"))?;
+                let missing = pending.len();
+                let acquired = verified_git_binding::acquire_selected(
+                    Ok(pending),
                     self.bound.as_ref().map(|b| b.spec.output_limit_bytes),
                     |paths, limit| {
                         acquire_registry_blobs(
@@ -1061,6 +1081,22 @@ impl Reader {
                         self.blobs
                             .borrow_mut()
                             .insert((oid.into(), blob.path.clone()), blob.receipt.clone());
+                    },
+                )?;
+                receipt_reuse::finish_batch(
+                    ordered,
+                    self.can_reuse_oid(oid),
+                    paths.len(),
+                    missing,
+                    acquired,
+                    || {
+                        let receipts = self.blobs.borrow();
+                        complete_acquired(paths, BTreeMap::new(), |path| {
+                            let receipt = receipts
+                                .get(&(oid.into(), path.clone()))
+                                .ok_or_else(|| self.error("missing original Git blob receipt"))?;
+                            self.copy_receipt(receipt)
+                        })
                     },
                 )
             },
