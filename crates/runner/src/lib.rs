@@ -3090,10 +3090,10 @@ pub fn cli_main() -> std::process::ExitCode {
             std::env::current_dir()
                 .map_err(|e| e.to_string())
                 .and_then(|cwd| match service {
-                    Service::ObservedTool | Service::CompilerOutput => route_evidence::serve(
+                    Service::ObservedTool | Service::CompilerOutput => installed_query::service(
                         operation,
-                        std::io::stdin().lock(),
-                        std::io::stdout().lock(),
+                        chrono_bulk::MAX_BYTES,
+                        |input, output| route_evidence::serve(operation, input, output),
                     ),
                     Service::ToolVersion => {
                         tool_version::serve(std::io::stdin().lock(), std::io::stdout().lock())
@@ -3111,7 +3111,9 @@ pub fn cli_main() -> std::process::ExitCode {
                             .map_err(|e| e.to_string())
                     })(),
                     Service::JudgeEvidence => {
-                        judge_evidence::serve(std::io::stdin().lock(), std::io::stdout().lock())
+                        installed_query::service(operation, 128 * 1024 * 1024, |input, output| {
+                            judge_evidence::serve(input, output)
+                        })
                     }
                     Service::CheckInvocation => {
                         invocation_query::serve(std::io::stdin().lock(), std::io::stdout().lock())
@@ -3119,10 +3121,10 @@ pub fn cli_main() -> std::process::ExitCode {
                     Service::InstalledQuery => {
                         installed_query::serve(std::io::stdin().lock(), std::io::stdout().lock())
                     }
-                    Service::SourceCoverage => source_coverage::serve(
-                        &cwd,
-                        std::io::stdin().lock(),
-                        std::io::stdout().lock(),
+                    Service::SourceCoverage => installed_query::service(
+                        operation,
+                        chrono_bulk::MAX_BYTES,
+                        |input, output| source_coverage::serve(&cwd, input, output),
                     ),
                 });
         return cli_entry::command_exit(result, |error| eprintln!("{error}")).into();

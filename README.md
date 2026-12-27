@@ -50,6 +50,10 @@ its inner operation after selecting the environment. The first stage of
 `judge-pipeline` binds `prepare-command-v1`, including an adapter that replaces
 itself with another program. Subsequent data calls bind their own operation.
 The outer sealed judge request and recorded evidence keep their original limits.
+One-shot JSON calls to `compiler-output-v1`, `observed-tool-v1`,
+`source-coverage-v1` and `judge-evidence-v1` accept the same offer. Keep the
+final newline and the 128 MiB frame limit for evidence. Leave the offer unset
+for interactive sessions and the Cargo archive and executable selectors.
 
 Run these subcommands through `chrono-harness` from the working directory. Each of the first three accepts a JSON header of at most 1 MiB on the first stdin line and up to 64 MiB of raw child input after it.
 

@@ -263,6 +263,26 @@ fn invoke_selected(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary dcbfbcb35697a3d065d47e377f937ec63cf0d5b922f78afcd17d2baac954c511 Connect one service to its original streams or to a validated request and the corresponding reply destination.
+pub(crate) fn service(
+    operation: &str,
+    request_limit: u64,
+    run: impl FnOnce(&mut dyn std::io::BufRead, &mut dyn Write) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    let Some(peer) =
+        chrono_bulk::Receiver::from_env(operation, request_limit, chrono_bulk::MAX_BYTES)?
+    else {
+        return run(&mut input, &mut output);
+    };
+    let request = peer.read(input)?;
+    let mut response = Vec::new();
+    run(&mut request.as_slice(), &mut response)?;
+    peer.write(output, &response)
+}
+
+#[cfg(not(verus_keep_ghost))]
 // verus-boundary efba2e9d3dd2625e0983aac6a29a31e41cf9e1a0afa0d211f874346ef86793f3 Read an installed-query JSON message and flush the invoked tool's bytes.
 pub(crate) fn serve(input: impl Read, mut output: impl Write) -> Result<(), String> {
     let exchange = chrono_bulk::Receiver::from_env(

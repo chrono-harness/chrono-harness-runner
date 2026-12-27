@@ -1050,6 +1050,56 @@ mod bulk_transport {
     };
 
     #[test]
+    fn one_shot_evidence_preserves_frame_endings_and_compiler_paths() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let path = "r".repeat(192);
+        let bytes = format!("out.d: {path}\n").into_bytes();
+        let compiler = serde_json::json!({"operation":"dependency-header","dependency":bytes});
+        let evidence = serde_json::json!({"operation":"decode-json","text":format!("\"{path}\"")});
+        for (op, input, result) in [
+            (
+                "compiler-output-v1",
+                compiler.to_string(),
+                serde_json::json!([b"out", [path.as_bytes()]]).to_string(),
+            ),
+            (
+                "judge-evidence-v1",
+                format!("{evidence}\n"),
+                format!("{}\n", serde_json::json!({"Ok":path})),
+            ),
+        ] {
+            let call = Exchange::new(op, input.as_bytes(), 128, 128, 4096, 4096).unwrap();
+            let mut env = BTreeMap::new();
+            call.configure(&mut env);
+            let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+                .arg(op)
+                .envs(env)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(call.input(input.as_bytes()))
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{op}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout.len(), 80);
+            assert_eq!(call.finish(output.stdout).unwrap(), result.as_bytes());
+        }
+    }
+
+    #[test]
     fn installed_query_uses_fresh_inner_identity_and_keeps_child_error() {
         use std::{
             io::Write,
