@@ -552,6 +552,147 @@ fn matches_required(observed: Option<&str>, expected: &str) -> (valid: bool)
     }
 }
 
+pub(crate) mod unit {
+    use super::{GitConfigSchema, identifiers, matches_required};
+    #[cfg(verus_keep_ghost)]
+    use super::required_text_matches;
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::*;
+
+    /// A unit describes the original source platform even when the collector
+    /// runs elsewhere. Keep the executable identity separate from the selector.
+    pub struct UnitBinding<'a> {
+        pub platform: &'a str,
+        pub digest: &'a str,
+        pub selected: &'a str,
+        pub program: &'a str,
+    }
+
+    #[cfg_attr(not(verus_keep_ghost), derive(Clone, Copy))]
+    pub struct RegistryTarget<'a> {
+        pub path: &'a str,
+        pub platform: Option<&'a str>,
+    }
+
+    pub(crate) fn unit_binding<'a>(
+        platform: Option<&'a str>, digest: Option<&'a str>, path: Option<&'a str>, program: Option<&'a str>,
+    ) -> (out: Result<UnitBinding<'a>, &'static str>)
+        ensures match (platform, digest, path, program) {
+            (None, _, _, _) => out == Err::<UnitBinding, &str>("unit selector platform missing"),
+            (_, None, _, _) => out == Err::<UnitBinding, &str>("unit Git digest missing"),
+            (_, _, None, _) => out == Err::<UnitBinding, &str>("unit configuration path missing"),
+            (_, _, _, None) => out == Err::<UnitBinding, &str>("unit Git program missing"),
+            (Some(platform), Some(digest), Some(selected), Some(program)) =>
+                out == Ok::<UnitBinding, &str>(UnitBinding { platform, digest, selected, program }),
+        },
+    {
+        let Some(platform) = platform else { return Err("unit selector platform missing"); };
+        let Some(digest) = digest else { return Err("unit Git digest missing"); };
+        let Some(selected) = path else { return Err("unit configuration path missing"); };
+        let Some(program) = program else { return Err("unit Git program missing"); };
+        Ok(UnitBinding { platform, digest, selected, program })
+    }
+
+    pub struct UnitSelector<'a> {
+        pub schema: GitConfigSchema,
+        pub entry: &'a str,
+        pub digest: &'a str,
+        pub observed_schema: Option<&'a str>,
+        pub observed_entry: Option<&'a str>,
+        pub observed_digest: Option<&'a str>,
+        pub platform_path: Option<&'a str>,
+        pub platform_program: Option<&'a str>,
+    }
+
+    pub open spec fn unit_origin_matches(s: &UnitSelector) -> bool {
+        (s.schema is V1 || s.schema is V2 || s.schema is V3)
+            && required_text_matches(s.observed_schema, "chrono-git-config-selection/v1")
+            && required_text_matches(s.observed_entry, s.entry)
+            && required_text_matches(s.observed_digest, s.digest)
+    }
+
+    // A present, non-string registry_path (including JSON null) never equals
+    // the absent field of a two-column selector row.
+    pub open spec fn unit_row_result<'a>(
+        u: &UnitBinding<'a>, registry: Option<Option<&'a str>>,
+        row: Result<Option<(&str, Option<&str>)>, String>, out: Result<RegistryTarget<'a>, String>,
+    ) -> bool {
+        match row {
+            Err(e) => out == Err::<RegistryTarget, String>(e),
+            Ok(None) => out matches Err(e) && e@ == "unit Git digest is not registered"@,
+            Ok(Some((path, declared))) => {
+                if path@ == u.selected@ && (match (registry, declared) {
+                    (None, None) => true,
+                    (Some(Some(a)), Some(b)) => a@ == b@,
+                    _ => false,
+                }) {
+                    out == Ok::<RegistryTarget, String>(RegistryTarget {
+                        platform: Some(u.platform),
+                        path: match registry { Some(Some(p)) => p, _ => u.selected },
+                    })
+                } else {
+                    out matches Err(e) && e@ == "unit Git digest or configuration path differs from its candidate row"@
+                }
+            }
+        }
+    }
+
+    /// Only an identity selector with a matching program may read the validated
+    /// rows. The effective registry can differ from the executable policy.
+    pub(crate) fn resolve_unit_target<'a,'r,F>(
+        u: UnitBinding<'a>, s: UnitSelector, registry: Option<Option<&'a str>>, lookup: F,
+    ) -> (out: Result<RegistryTarget<'a>, String>)
+        where F: FnOnce(&'a str, bool) -> Result<Option<(&'r str, Option<&'r str>)>, String>,
+        requires lookup.requires((u.digest, s.schema is V3)),
+        ensures if !unit_origin_matches(&s) {
+            out matches Err(e) && e@ == "unit Git binding differs from the fixed candidate selector"@
+        } else if s.schema is V1 {
+            if registry.is_none() && required_text_matches(s.platform_path, u.selected) {
+                out == Ok::<RegistryTarget, String>(RegistryTarget { path: u.selected, platform: Some(u.platform) })
+            } else {
+                out matches Err(e) && e@ == "unit configuration path differs from its candidate platform"@
+            }
+        } else if !required_text_matches(s.platform_program, u.program) {
+            out matches Err(e) && e@ == "unit Git binding differs from the fixed candidate selector"@
+        } else {
+            exists|row: Result<Option<(&'r str, Option<&'r str>)>, String>|
+                #[trigger] lookup.ensures((u.digest, s.schema is V3), row)
+                    && unit_row_result(&u, registry, row, out)
+        },
+    {
+        if !s.schema.is_selector()
+            || !matches_required(s.observed_schema, "chrono-git-config-selection/v1")
+            || !matches_required(s.observed_entry, s.entry)
+            || !matches_required(s.observed_digest, s.digest)
+        {
+            return Err("unit Git binding differs from the fixed candidate selector".to_string());
+        }
+        if matches!(s.schema, GitConfigSchema::V1) {
+            if !matches_required(s.platform_path, u.selected) || registry.is_some() {
+                return Err("unit configuration path differs from its candidate platform".to_string());
+            }
+            return Ok(RegistryTarget { path: u.selected, platform: Some(u.platform) });
+        }
+        if !matches_required(s.platform_program, u.program) {
+            return Err("unit Git binding differs from the fixed candidate selector".to_string());
+        }
+        let row = lookup(u.digest, s.schema.has_registry_path());
+        let Some((path, declared)) = row? else {
+            return Err("unit Git digest is not registered".to_string());
+        };
+        let same = match (registry, declared) {
+            (None, None) => true,
+            (Some(Some(a)), Some(b)) => identifiers::equal_text(a, b),
+            _ => false,
+        };
+        if !identifiers::equal_text(path, u.selected) || !same {
+            return Err("unit Git digest or configuration path differs from its candidate row".to_string());
+        }
+        let target = match registry { Some(Some(p)) => p, _ => u.selected };
+        Ok(RegistryTarget { path: target, platform: Some(u.platform) })
+    }
+}
+
 pub open spec fn binding_text_present(observed: Option<&str>) -> bool {
     match observed { Some(text) => text@.len() > 0, None => false }
 }

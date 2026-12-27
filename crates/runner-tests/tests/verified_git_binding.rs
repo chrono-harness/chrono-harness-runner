@@ -482,6 +482,86 @@ fn expect_selector_binding_result(actual: Result<(), &str>, expected: Result<(),
     }
 }
 
+#[cfg(verus_keep_ghost)]
+fn unit_fields_report_the_first_absence(p: Option<&str>, d: Option<&str>, c: Option<&str>, g: Option<&str>) {
+    let fields = policy::unit::unit_binding(p,d,c,g);
+    if p.is_none() {
+        assert(fields matches Err(e) && e@ == "unit selector platform missing"@);
+    } else if d.is_none() {
+        assert(fields matches Err(e) && e@ == "unit Git digest missing"@);
+    } else if c.is_none() {
+        assert(fields matches Err(e) && e@ == "unit configuration path missing"@);
+    } else if g.is_none() {
+        assert(fields matches Err(e) && e@ == "unit Git program missing"@);
+    } else {
+        assert(fields matches Ok(x) && Some(x.platform) == p && Some(x.digest) == d
+            && Some(x.selected) == c && Some(x.program) == g);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn unit_uses_the_original_platform_and_keeps_a_declared_null_distinct(
+    platform: &str, config: &str, declared: Option<&str>, origin: Option<&str>,
+    entry: &str, registry: Option<Option<&str>>,
+) {
+    let s = policy::unit::UnitSelector {
+        schema: policy::GitConfigSchema::V1, entry, digest: "entry-sha",
+        observed_schema: Some("chrono-git-config-selection/v1"),
+        observed_entry: origin, observed_digest: Some("entry-sha"),
+        platform_path: declared, platform_program: None,
+    };
+    let u = policy::unit::UnitBinding { platform, digest: "git-sha", selected: config, program: "git" };
+    let result = policy::unit::resolve_unit_target(u, s, registry,
+        |_: &str, _: bool| -> (out: Result<Option<(&str,Option<&str>)>,String>)
+            ensures out matches Err(e) && e@ == "unexpected"@,
+        { Err("unexpected".to_string()) });
+    proof {
+        if !(origin matches Some(x) && x@ == entry@) {
+            assert(result matches Err(e) && e@ == "unit Git binding differs from the fixed candidate selector"@);
+        } else if registry.is_some() || !(declared matches Some(y) && y@ == config@) {
+            assert(result matches Err(e) && e@ == "unit configuration path differs from its candidate platform"@);
+        } else {
+            assert(result matches Ok(t) && t.path == config && t.platform == Some(platform));
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn unit_uses_the_producer_digest_then_delivers_the_registry_path<'a>(
+    platform: &'a str, config: &'a str, declared: &'a str, observed: Option<Option<&'a str>>,
+    digest: &'a str, program: &'a str, host: Option<&'a str>, failed: bool, found: bool,
+) {
+    let s = policy::unit::UnitSelector {
+        schema: policy::GitConfigSchema::V3, entry: "selector", digest: "entry-sha",
+        observed_schema: Some("chrono-git-config-selection/v1"),
+        observed_entry: Some("selector"), observed_digest: Some("entry-sha"),
+        platform_path: None, platform_program: host,
+    };
+    let u = policy::unit::UnitBinding { platform, digest, selected: config, program };
+    let read = |sha: &'a str, v3: bool| -> (out: Result<Option<(&'a str,Option<&'a str>)>,String>)
+        ensures if !v3 || sha@ != digest@ || failed { out matches Err(e) && e@ == "row error"@ }
+        else if found { out == Ok::<_,String>(Some((config,Some(declared)))) }
+        else { out == Ok::<_,String>(None) },
+    {
+        if !v3 || !text_matches(sha, digest) || failed { Err("row error".to_string()) }
+        else if found { Ok(Some((config,Some(declared)))) } else { Ok(None) }
+    };
+    let result = policy::unit::resolve_unit_target(u, s, observed, read);
+    proof {
+        if !(host matches Some(h) && h@ == program@) {
+            assert(result matches Err(e) && e@ == "unit Git binding differs from the fixed candidate selector"@);
+        } else if failed {
+            assert(result matches Err(e) && e@ == "row error"@);
+        } else if !found {
+            assert(result matches Err(e) && e@ == "unit Git digest is not registered"@);
+        } else if observed matches Some(Some(path)) && path@ == declared@ {
+            assert(result matches Ok(t) && t.path == observed.unwrap().unwrap() && t.platform == Some(platform));
+        } else {
+            assert(result matches Err(e) && e@ == "unit Git digest or configuration path differs from its candidate row"@);
+        }
+    }
+}
+
 pub struct RegistryPathsFixture<'a>(pub Vec<Option<&'a str>>);
 
 proof fn selector_fixture_path_facts()
