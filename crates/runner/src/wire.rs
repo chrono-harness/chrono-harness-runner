@@ -122,14 +122,15 @@ fn protocol_limits(req: &Request) -> Result<Value, String> {
     Ok(config["protocol"].clone())
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary edae6fe7d972558e121c60318111850831d5998a04abf99df024be2abe955c3f Decode environment and limits, run the external command and map streams via command_output.
+// verus-boundary d387c1aa50d751a14452508b153ace29668b46860b3da40d269662759cded5b9 Decode environment and limits, run the external command and map streams via command_output.
 fn run_data(
     req: &Request,
     limits: &Value,
     [program, operation]: [&str; 2],
     input: &[u8],
+    preparation: bool,
 ) -> Result<Vec<u8>, String> {
-    let env: BTreeMap<String, String> =
+    let mut env: BTreeMap<String, String> =
         serde_json::from_value(req.observations["environment"]["effective"].clone())
             .map_err(|e| e.to_string())?;
     let timeout_seconds = limits["timeout_seconds"]
@@ -139,6 +140,17 @@ fn run_data(
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
         .ok_or("invalid protocol output bound")?;
+    // A preparation adapter may exec another program. Bind that stage to the
+    // preparation interface, independent of the adapter's local operation name.
+    let exchange = chrono_bulk::Exchange::new(
+        data_operation(operation, preparation),
+        input,
+        67_108_864,
+        output_limit_bytes as u64,
+        chrono_bulk::MAX_BYTES,
+        chrono_bulk::MAX_BYTES,
+    )?;
+    crate::installed_query::configure_data(&exchange, &mut env);
     let command = CommandSpec {
         program: program.into(),
         args: vec![operation.into()],
@@ -146,8 +158,8 @@ fn run_data(
         timeout_seconds,
         output_limit_bytes,
     };
-    let process = crate::run_process(&req.candidate.root, &command, input)?;
-    command_output(process.exit_code, process.stdout_bytes, || {
+    let process = crate::run_process(&req.candidate.root, &command, exchange.input(input))?;
+    let stdout = command_output(process.exit_code, process.stdout_bytes, || {
         let error = match std::str::from_utf8(&process.stderr_bytes) {
             Ok(error) => error,
             Err(e) => return e.to_string(),
@@ -157,16 +169,17 @@ fn run_data(
         } else {
             error.strip_suffix('\n').unwrap_or(error).into()
         }
-    })
+    })?;
+    exchange.finish(stdout)
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e99f6e38da9504565b0f1c6f0388043817ae71b52ad2802583f5862c26f5b16c Serialize the admitted request and selected limits to external stdin.
+// verus-boundary c03bd0723a1789e6c4c101745a0c14b20afcaea3914e8ac35b05e75ed21884ac Serialize the admitted request and selected limits to external stdin.
 fn sealed_data(req: &Request, command: [&str; 2]) -> Result<Vec<u8>, String> {
     req.validate()?;
     let limits = protocol_limits(req)?;
     let payload = serde_json::json!({"request":req,"protocol":limits});
-    run_data(req, &limits, command, &canonical(&payload)?)
+    run_data(req, &limits, command, &canonical(&payload)?, false)
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -229,18 +242,25 @@ pub(crate) fn single_judge(
 
 #[cfg(not(verus_keep_ghost))]
 /// An installed input producer can use the same admission and bounds outside the native judge entry.
-// verus-boundary 7dc9085cf229fb896b86adb6c59f36ef2f0affa457d8a00328b1e9e9b47cbefb Read bounded_input, decode prepared_input and publish canonical bytes to the writer.
+// verus-boundary d64a57070d07f8ab465e03e1dd890663fcd378ae717f05a0c96cab056a894fd1 Read bounded_input, decode prepared_input and publish canonical bytes to the writer.
 pub(crate) fn prepare_command(
     command: [&str; 2],
     input: impl std::io::Read,
     mut output: impl std::io::Write,
 ) -> Result<(), String> {
     use std::io::Read;
-    let mut bytes = vec![];
-    input
-        .take(64 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    let exchange =
+        chrono_bulk::Receiver::from_env("prepare-command-v1", 67_108_864, chrono_bulk::MAX_BYTES)?;
+    let bytes = if let Some(peer) = &exchange {
+        peer.read(input)?
+    } else {
+        let mut bytes = vec![];
+        input
+            .take(64 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        bytes
+    };
     if !bounded_input(bytes.len()) {
         return Err("E_PROTOCOL: request read/bound".into());
     }
@@ -255,6 +275,9 @@ pub(crate) fn prepare_command(
             &serde_json::json!({"request_id":req.request_id,"outputs":{},"result":{"Err":error}}),
         )?,
     };
+    if let Some(peer) = exchange {
+        return peer.write(output, &bytes);
+    }
     output
         .write_all(&bytes)
         .and_then(|_| output.flush())
@@ -262,7 +285,7 @@ pub(crate) fn prepare_command(
 }
 #[cfg(not(verus_keep_ghost))]
 /// Two installed data commands form a judge. Request admission, both limits and response publication stay in the runner.
-// verus-boundary f892fcea9730da09319e9dea75fda094ebe73c7effd51a0427944cbe923d5129 Connect installed preparation and evaluation programs to prepared_decision and admit_decision.
+// verus-boundary 5b2e23fc7dab7c92ac566aa364db0c0b7eaf77886fecdded312ea9da43e391e8 Connect installed preparation and evaluation programs to prepared_decision and admit_decision.
 pub(crate) fn judge_pipeline(
     req: &Request,
     preparation: [&str; 2],
@@ -272,7 +295,7 @@ pub(crate) fn judge_pipeline(
     let prepare = || {
         req.validate()?;
         let limits = protocol_limits(req)?;
-        let bytes = run_data(req, &limits, preparation, &req.canonical()?)?;
+        let bytes = run_data(req, &limits, preparation, &req.canonical()?, true)?;
         let prepared: Prepared = decode(&bytes)?;
         Ok((
             limits,
@@ -285,7 +308,7 @@ pub(crate) fn judge_pipeline(
         prepare(),
         &req.request_id,
         |limits, input, prepared_outputs| {
-            let bytes = run_data(req, &limits, evaluation, &canonical(&input)?)?;
+            let bytes = run_data(req, &limits, evaluation, &canonical(&input)?, false)?;
             crate::verified_status::admit_decision(decode(&bytes), |decision: &Decision| {
                 decision
                     .outputs
@@ -1139,6 +1162,12 @@ pub(crate) fn evaluate<T,E,V,A,I,S>(route: Delivery, validate: V, admission: A, 
         Delivery::Admission => admission(validate()),
         Delivery::Inherited => { validate()?; inherited() }
     }
+}
+
+pub(crate) fn data_operation(operation: &str, preparation: bool) -> (name: &str)
+    ensures name@ == if preparation { "prepare-command-v1"@ } else { operation@ },
+{
+    if preparation { "prepare-command-v1" } else { operation }
 }
 
 pub(crate) fn bounded_input(bytes: usize) -> (ok: bool)
