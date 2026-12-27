@@ -2781,6 +2781,59 @@ fn registry_batch_retains_original_framed_processes_and_reuses_only_blob_ranges(
         observed,
         "reuse retains the original receipt"
     );
+
+    // Mixed requests retain the caller's order, but Git sees just the first
+    // occurrence of each missing path. An invalid suffix prevents all reads.
+    let reader = h.open().unwrap();
+    reader.verify_oid(&h.root, &oid).unwrap();
+    let [cached, later, first, last] = [1, 2, 3, 4].map(|i| paths[i].clone());
+    assert_eq!(
+        reader.blob(&h.root, &oid, &cached).unwrap(),
+        snapshot.bytes[&cached]
+    );
+    let before = processes(&reader);
+    let bad = [
+        first.clone(),
+        first.clone(),
+        "../bad".into(),
+        "/last".into(),
+    ];
+    assert_eq!(
+        reader.blobs(&h.root, &oid, &bad).unwrap_err(),
+        "invalid relative path: \"../bad\""
+    );
+    assert_eq!(processes(&reader), before);
+    let order = [
+        first.clone(),
+        cached.clone(),
+        first.clone(),
+        later.clone(),
+        cached,
+        last.clone(),
+    ];
+    let expected = order.each_ref().map(|p| snapshot.bytes[p].clone());
+    assert_eq!(reader.blobs(&h.root, &oid, &order).unwrap(), expected);
+    let mixed = expanded_observation(&reader);
+    let calls = mixed["processes"].as_array().unwrap();
+    assert_eq!(calls.len(), before + 2);
+    let meta: chrono_harness::ProcessResult =
+        serde_json::from_value(calls[before].clone()).unwrap();
+    assert_eq!(meta.argv.last().unwrap(), "--batch-check");
+    assert_eq!(
+        meta.stdin_sha256,
+        sha256(format!("{oid}:{first}\n{oid}:{later}\n{oid}:{last}\n").as_bytes())
+    );
+    assert_eq!(meta.stdout.lines().count(), 3);
+    assert_eq!(
+        calls[before + 1]["argv"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        "--batch"
+    );
+    assert_eq!(reader.blobs(&h.root, &oid, &order).unwrap(), expected);
+    assert_eq!(expanded_observation(&reader), mixed);
 }
 
 #[test]
