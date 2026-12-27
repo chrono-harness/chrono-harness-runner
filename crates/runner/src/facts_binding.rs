@@ -478,6 +478,7 @@ pub(crate) fn retained_batch_blob<'a>(
 /// Git transport. Metadata partitions requests under the same output limit.
 /// The callback returns its retained process index and exact stdout bytes.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a91b35a07e2c458f269deccffe57f73cbf5cb664af37ec27f03ac754390280f5 Project Git requests, UTF-8 lines, retained streams and native hash checks into registry_inputs, registry_groups, checked_show and append_group.
 pub fn acquire_registry_blobs(
     oid: &str,
     paths: &[String],
@@ -485,70 +486,78 @@ pub fn acquire_registry_blobs(
     mut git: impl FnMut(&[&str], &[u8]) -> Result<(usize, Vec<u8>), String>,
     error: impl Fn(&str) -> String,
 ) -> Result<Vec<RegistryBlob>, String> {
-    facts::full_oid(oid)?;
-    verified_git_binding::registry_paths(
-        paths,
-        &mut crate::facts_configs::SeenSelectorText::default(),
-    )
-    .map_err(|failure| match failure {
-        verified_git_binding::SelectorPathError::InvalidRelative(path) => {
-            format!("invalid relative path: {path:?}")
-        }
-        verified_git_binding::SelectorPathError::Message(message) => error(message),
-    })?;
-    let mut acquired = vec![];
-    // The longest supported metadata header is 64 hex bytes, a blob
-    // type, a 20-digit length and LF. Tiny declared limits remain usable.
-    if !git_objects::batch_request(paths.len(), limit) {
-        for path in paths {
-            let (process, original) = git(&["show", &format!("{oid}:{path}")], &[])?;
-            acquired.push(shown_blob(path, process, original));
-        }
-    } else {
-        let input = paths
-            .iter()
-            .map(|path| format!("{oid}:{path}\n"))
-            .collect::<String>();
-        let (_, metadata) = git(&["cat-file", "--batch-check"], input.as_bytes())?;
-        let decoded = std::str::from_utf8(&metadata).ok().map(|text| {
-            text.strip_suffix('\n')
-                .map(|rows| rows.split('\n').collect())
-        });
-        let objects =
-            git_objects::registry_metadata(decoded, paths.len(), oid.len(), BlobObject::parse)
-                .map_err(|e| error(&e))?;
-        let mut first = 0;
-        while first < paths.len() {
-            let (end, single) = git_objects::registry_group(&objects, first, limit);
-            if single {
-                let path = &paths[first];
-                let (process, original) = git(&["show", &format!("{oid}:{path}")], &[])?;
-                git_objects::batch_content(objects[first].0.matches(&original), true)
-                    .map_err(&error)?;
-                acquired.push(shown_blob(path, process, original));
-                first = end;
-                continue;
-            }
-            let input = objects[first..end]
-                .iter()
-                .map(|(object, _)| format!("{}\n", object.oid))
-                .collect::<String>();
-            let (process, original) = git(&["cat-file", "--batch"], input.as_bytes())?;
-            acquired = append_group(paths, end, process, &original, acquired, |i, offset| {
-                let object = &objects[i].0;
-                let header = object.header();
-                git_objects::checked_frame(
-                    &original,
-                    offset,
-                    header.as_bytes(),
-                    object.length,
-                    |bytes| object.matches(bytes),
-                )
+    use git_objects::RegistryRead;
+    let objects = git_objects::registry_inputs(
+        oid,
+        paths.len(),
+        limit,
+        || {
+            verified_git_binding::registry_paths(
+                paths,
+                &mut crate::facts_configs::SeenSelectorText::default(),
+            )
+            .map_err(|failure| match failure {
+                verified_git_binding::SelectorPathError::InvalidRelative(path) => {
+                    format!("invalid relative path: {path:?}")
+                }
+                verified_git_binding::SelectorPathError::Message(message) => error(message),
             })
-            .map_err(&error)?;
-            first = end;
-        }
-    }
+        },
+        || {
+            let input = paths
+                .iter()
+                .map(|path| format!("{oid}:{path}\n"))
+                .collect::<String>();
+            let (_, metadata) = git(&["cat-file", "--batch-check"], input.as_bytes())?;
+            let decoded = std::str::from_utf8(&metadata).ok().map(|text| {
+                text.strip_suffix('\n')
+                    .map(|rows| rows.split('\n').collect())
+            });
+            git_objects::registry_metadata(decoded, paths.len(), oid.len(), BlobObject::parse)
+                .map_err(|e| error(&e))
+        },
+    )?;
+    let (_, acquired) = git_objects::registry_groups(
+        objects.as_deref(),
+        limit,
+        paths.len(),
+        (&mut git, Vec::new()),
+        |(git, mut acquired), request| {
+            match request {
+                RegistryRead::Show(first, expected) => {
+                    let path = &paths[first];
+                    let (process, original) = git_objects::checked_show(
+                        expected,
+                        git(&["show", &format!("{oid}:{path}")], &[]),
+                        BlobObject::matches,
+                        &error,
+                    )?;
+                    acquired.push(shown_blob(path, process, original));
+                }
+                RegistryRead::Batch(first, end, objects) => {
+                    let input = objects[first..end]
+                        .iter()
+                        .map(|(object, _)| format!("{}\n", object.oid))
+                        .collect::<String>();
+                    let (process, original) = git(&["cat-file", "--batch"], input.as_bytes())?;
+                    acquired =
+                        append_group(paths, end, process, &original, acquired, |i, offset| {
+                            let object = &objects[i].0;
+                            let header = object.header();
+                            git_objects::checked_frame(
+                                &original,
+                                offset,
+                                header.as_bytes(),
+                                object.length,
+                                |bytes| object.matches(bytes),
+                            )
+                        })
+                        .map_err(&error)?;
+                }
+            }
+            Ok((git, acquired))
+        },
+    )?;
     Ok(acquired)
 }
 

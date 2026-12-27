@@ -15,13 +15,12 @@ mod protocol;
 #[path = "support/protocol_judge.rs"]
 mod protocol_judge;
 #[cfg(verus_keep_ghost)]
-use vstd::{prelude::*, vpanic as panic};
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
 fn registry_envelope_precedes_object_diagnostics() {
     use checkout::git_objects::*;
-    use vstd::string::StringSliceAdditionalSpecFns;
     let refuse = |_:&str,_:usize| -> (out:Result<BlobObject,String>)
         ensures out matches Err(e) && e@ == "object"@,
     { Err("object".to_string()) };
@@ -41,7 +40,6 @@ fn registry_envelope_precedes_object_diagnostics() {
 
 fn registry_metadata_preserves_the_first_parse_error() {
     use checkout::git_objects::*;
-    use vstd::string::StringSliceAdditionalSpecFns;
     let parse = |row:&str,_:usize| -> (out:Result<BlobObject,String>)
         ensures out matches Err(e) && e@ == row@,
     { Err(row.to_string()) };
@@ -75,7 +73,6 @@ fn registry_metadata_preserves_the_first_parse_error() {
 
 fn registry_rows_preserve_width_order_and_byte_lengths() {
     use checkout::git_objects::*;
-    use vstd::string::StringSliceAdditionalSpecFns;
     let parse = |row:&str,w:usize| -> (out:Result<BlobObject,String>)
         ensures out is Ok && out->Ok_0.oid@ == row@ && out->Ok_0.length == w,
     { Ok(BlobObject { oid:row.to_string(),length:w }) };
@@ -246,7 +243,6 @@ fn checkout_prefetch_charges_hits_and_preserves_miss_order() {
 }
 
 fn recorded_hit_still_checks_the_suffix_and_stdin() {
-    use vstd::string::StringSliceAdditionalSpecFns;
     use checkout::git_objects::*;
     let parse = |h: &[u8], w: usize| -> (r: Result<BlobObject,String>)
         ensures r is Ok && r->Ok_0.length == 1
@@ -356,6 +352,98 @@ fn registered_frame_keeps_empty_ranges_and_validates_only_complete_content() {
         assert(short == Err::<(usize,usize),&str>("truncated batch blob"));
         assert(overflow == Err::<(usize,usize),&str>("batch blob length overflow"));
         assert(end == Err::<(usize,usize),&str>("batch blob bytes/terminator mismatch"));
+    }
+}
+
+fn metadata_needs_valid_inputs_and_space(oid:&str)
+    requires identifiers::oid(oid.spec_bytes()),
+{
+    use checkout::git_objects::*;
+    let good = || -> (r:Result<(),String>) ensures r == Ok::<(),String>(()) { Ok(()) };
+    let bad = || -> (r:Result<(),String>) ensures r matches Err(e) && e@ == "path"@ { Err("path".to_string()) };
+    let forbidden = || -> Result<Vec<(BlobObject,usize)>,String> requires false { panic!(); };
+    let failed = || -> (r:Result<Vec<(BlobObject,usize)>,String>)
+        ensures r matches Err(e) && e@ == "transport"@ { Err("transport".to_string()) };
+    let invalid = registry_inputs(oid,3,273,bad,forbidden);
+    let small = registry_inputs(oid,3,272,good,forbidden);
+    let two = registry_inputs(oid,2,usize::MAX,good,forbidden);
+    let exact = registry_inputs(oid,3,273,good,failed);
+    assert(invalid matches Err(e) && e@ == "path"@);
+    assert(small matches Ok(None));
+    assert(two matches Ok(None));
+    assert(exact matches Err(e) && e@ == "transport"@);
+}
+
+fn original_show_requires_the_recorded_object_when_present(ok:bool) {
+    use checkout::git_objects::*;
+    let object = BlobObject { oid:"id".to_string(), length:2 };
+    let valid = |m:&BlobObject,b:&[u8]| -> (v:bool)
+        ensures v == (ok && m.length == 2 && b@ =~= seq![7u8,9u8]),
+    { ok && m.length == 2 && b.len() == 2 && b[0] == 7 && b[1] == 9 };
+    let error = |why:&str| -> (e:String) ensures e@ == why@ { why.to_string() };
+    let result = checked_show(Some(&object),Ok((41,vec![7u8,9])),valid,error);
+    if ok { assert(result matches Ok((p,v)) && p == 41 && v@ == seq![7u8,9u8]); }
+    else { assert(result matches Err(e) && e@ == "blob bytes differ from batch metadata"@); }
+    let direct = checked_show(None,Ok((13,vec![2u8])),valid,error);
+    assert(direct matches Ok((p,v)) && p == 13 && v@ == seq![2u8]);
+    let failed = checked_show(Some(&object),Err("io".to_string()),valid,error);
+    assert(failed matches Err(e) && e@ == "io"@);
+}
+
+fn each_standalone_show_sees_the_previous_result() {
+    use checkout::git_objects::*;
+    let read = |n:usize,r:RegistryRead| -> (out:Result<usize,String>)
+        ensures match r {
+            RegistryRead::Show(i,None) if i == n && n < 2 => out == Ok::<usize,String>((n+1) as usize),
+            _ => out is Err,
+        },
+    {
+        match r {
+            RegistryRead::Show(i,None) if i == n && n < 2 => Ok(n+1),
+            _ => Err("wrong call".to_string()),
+        }
+    };
+    let empty = registry_groups(None,0,0,0usize,read);
+    let result = registry_groups(None,0,2,0usize,read);
+    proof {
+        reveal_with_fuel(remaining_groups,4);
+        assert(empty == Ok::<usize,String>(0));
+        assert(result == Ok::<usize,String>(2));
+    }
+}
+
+fn middle_show_binds_the_index_and_stops_on_the_original_error(fail:bool) {
+    use checkout::git_objects::*;
+    let metadata = [
+        (BlobObject { oid:"a".to_string(), length:1 },48usize),
+        (BlobObject { oid:"b".to_string(), length:0 },48usize),
+        (BlobObject { oid:"c".to_string(), length:430 },50usize),
+        (BlobObject { oid:"d".to_string(), length:1 },48usize),
+        (BlobObject { oid:"e".to_string(), length:2 },48usize),
+    ];
+    let read = |n:u8,r:RegistryRead| -> (out:Result<u8,String>)
+        ensures match r {
+            RegistryRead::Batch(0,2,m) if n == 0 && m.len()==5 => out == Ok::<u8,String>(1),
+            RegistryRead::Show(2,Some(obj)) if n == 1 && obj.length==430 =>
+                if fail { out matches Err(e) && e@ == "middle"@ } else { out == Ok::<u8,String>(2) },
+            RegistryRead::Batch(3,5,m) if n == 2 && m.len()==5 => out == Ok::<u8,String>(3),
+            _ => out is Err,
+        },
+    {
+        match r {
+            RegistryRead::Batch(0,2,m) if n == 0 && m.len()==5 => Ok(1u8),
+            RegistryRead::Show(2,Some(obj)) if n == 1 && obj.length==430 =>
+                if fail { Err("middle".to_string()) } else { Ok(2u8) },
+            RegistryRead::Batch(3,5,m) if n == 2 && m.len()==5 => Ok(3u8),
+            _ => Err("wrong request".to_string()),
+        }
+    };
+    let result = registry_groups(Some(metadata.as_slice()),455,5,0u8,read);
+    proof {
+        reveal_with_fuel(batch_bytes,6);
+        reveal_with_fuel(remaining_groups,5);
+        if fail { assert(result matches Err(e) && e@ == "middle"@); }
+        else { assert(result == Ok::<u8,String>(3)); }
     }
 }
 
@@ -616,6 +704,107 @@ fn registered_objects_bind_exact_frames_and_reject_trailing_data() {
     ] {
         assert_eq!(read(bytes).err().as_deref(), Some(expected));
     }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn a_middle_show_cannot_replace_or_truncate_the_two_batches() {
+    use chrono_harness::facts::acquire_registry_blobs;
+    use sha1::{Digest, Sha1};
+
+    let head = "b".repeat(40);
+    let paths = ["first", "second", "middle", "fourth", "last"].map(str::to_owned);
+    let data = [vec![1], vec![], vec![2; 430], vec![3], vec![4, 5]];
+    let ids = data.each_ref().map(|bytes| {
+        let mut hash = Sha1::new();
+        hash.update(format!("blob {}\0", bytes.len()));
+        hash.update(bytes);
+        hash.finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    });
+    let headers: [String; 5] =
+        std::array::from_fn(|i| format!("{} blob {}\n", ids[i], data[i].len()));
+    // 455 permits a metadata read. The middle payload fits a show but its frame does not.
+    let mut failures = Vec::new();
+    for (case, last, expected) in [
+        ("good", 4, None),
+        (
+            "mismatch",
+            3,
+            Some("reader: blob bytes differ from batch metadata"),
+        ),
+        ("show", 3, Some("show failed")),
+        ("tail", 4, Some("tail failed")),
+    ] {
+        let mut calls = 0;
+        let result = acquire_registry_blobs(
+            &head,
+            &paths,
+            455,
+            |args, input| {
+                calls += 1;
+                match calls {
+                    1 => {
+                        assert_eq!(args, ["cat-file", "--batch-check"]);
+                        assert_eq!(
+                            input,
+                            paths
+                                .iter()
+                                .map(|p| format!("{head}:{p}\n"))
+                                .collect::<String>()
+                                .as_bytes()
+                        );
+                        Ok((12, headers.concat().into_bytes()))
+                    }
+                    2 | 4 => {
+                        assert_eq!(args, ["cat-file", "--batch"]);
+                        let range = if calls == 2 { 0..2 } else { 3..5 };
+                        assert_eq!(
+                            input,
+                            format!("{}\n", ids[range.clone()].join("\n")).as_bytes()
+                        );
+                        if calls == 4 && case == "tail" {
+                            return Err("tail failed".to_string());
+                        }
+                        let mut frames = Vec::new();
+                        for i in range {
+                            frames.extend_from_slice(headers[i].as_bytes());
+                            frames.extend_from_slice(&data[i]);
+                            frames.push(b'\n');
+                        }
+                        Ok((12 + calls, frames))
+                    }
+                    3 => {
+                        assert_eq!(args, ["show", &format!("{head}:middle")]);
+                        assert!(input.is_empty());
+                        if case == "show" {
+                            return Err("show failed".to_string());
+                        }
+                        let mut content = data[2].clone();
+                        if case == "mismatch" {
+                            content[429] ^= 1;
+                        }
+                        Ok((15, content))
+                    }
+                    _ => panic!("unexpected call {calls}"),
+                }
+            },
+            |e| format!("reader: {e}"),
+        );
+        let outcome = result.as_ref().err().map(String::as_str);
+        if calls != last || outcome != expected {
+            failures.push((case, calls, outcome.map(str::to_owned)));
+        } else if let Ok(rows) = result {
+            assert_eq!(rows.len(), paths.len());
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(row.path, paths[i]);
+                assert_eq!(row.bytes, data[i]);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 #[cfg(not(verus_keep_ghost))]
