@@ -4878,6 +4878,48 @@ fn registry_finding_uses_the_selected_fixed_git_blob_and_its_recorded_bytes() {
         accepted.is_empty(),
         "incomplete originals accepted: {accepted:?}"
     );
+    // Each selected process is authoritative. A later original cannot
+    // repair a bad show or batch, and cannot spoil an earlier match.
+    let check_order = |at: usize, extra: serde_json::Value, reason: Option<&str>| {
+        let mut changed = request.clone();
+        changed.observations["environment"] = value!({"effective":{}});
+        changed.observations["git_facts"]["processes"]
+            .as_array_mut()
+            .unwrap()
+            .insert(at, extra);
+        let [audit, collection] = offline_checks(&changed, &binding)(reference);
+        for result in [validate(&changed, reference), audit, collection] {
+            if let Some(reason) = reason {
+                let message = result.unwrap_err();
+                assert!(
+                    message.ends_with(&format!("invalid finding reference {reference}: {reason}")),
+                    "{message}"
+                );
+            } else {
+                result.unwrap();
+            }
+        }
+    };
+    // The path and reference remain valid even when different JSON bytes
+    // are substituted, so only the binding to the fixed object can reject it.
+    let other_config = receipt(
+        vec![
+            "show".into(),
+            format!("{}:policy/added.json", request.candidate.commit),
+        ],
+        b"",
+        br#"{"registries":{"filemap":"maps/added.json"},"extra":1}"#,
+    );
+    check_order(
+        4,
+        other_config.clone(),
+        Some("registry blob differs from fixed Git tree"),
+    );
+    check_order(5, other_config, None);
+    let mut no_input = request.observations["git_facts"]["processes"][5].clone();
+    no_input.as_object_mut().unwrap().remove("stdin_sha256");
+    check_order(5, no_input.clone(), Some("Git batch input unavailable"));
+    check_order(6, no_input, None);
     // An unusable show does not invalidate a complete, independent batch.
     let mut alternative = request.clone();
     alternative.observations["environment"] = value!({"effective":{}});
