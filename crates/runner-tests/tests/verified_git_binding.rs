@@ -924,6 +924,11 @@ fn historical_links_return_original_rows_and_first_error() {
         }
     }
     let ok = historical_rows(Some("git"),Some(&tools),Some("exe"),Some(&inputs));
+    proof {
+        // Name the exact optional-row projections used in historical_result.
+        assert(policy::binding_reference_matches(Some(&tools)->Some_0,1,Some("git")->Some_0));
+        assert(policy::binding_reference_matches(Some(&inputs)->Some_0,0,Some("exe")->Some_0));
+    }
     assert(ok == Ok::<(usize,usize),&str>((1usize,0usize)));
     proof {
         assert forall|i:int| !#[trigger] policy::unique_binding_reference_index(&tools, "other", i) by {
@@ -1108,6 +1113,60 @@ fn fixed_target_matches_every_byte(candidate:&str, bytes:Vec<u8>, expected:&[u8]
         if bytes@ == expected@ { assert(out.is_ok()); }
         else { assert(out matches Err(e) && e@ == "Git facts config differs from fixed candidate"@); }
     }
+}
+
+#[cfg(verus_keep_ghost)]
+fn local_entry_passes_only_resolved_values(entry:&str, data:Vec<u8>, read_error:String, bad:bool) {
+    let never = |_:&str,_:Vec<u8>| -> Result<u8,String> requires false, { panic!() };
+    let unread = policy::resolve_local(entry,Err(read_error.clone()),never);
+    let stopped = policy::checked_value(unread,|_:&u8| -> Result<(),String> requires false, { panic!() });
+    assert(stopped matches Err(e) && e@ == read_error@);
+    let from_entry = policy::resolve_local(entry,Ok(data.clone()),
+        |name:&str, bytes:Vec<u8>| -> (r:Result<u8,String>)
+            requires name == entry && bytes@ == data@,
+            ensures if bad { r matches Err(e) && e@ == "selector"@ } else { r == Ok::<u8,String>(8) },
+        { if bad { Err("selector".to_string()) } else { Ok(8) } });
+    if bad {
+        assert(from_entry matches Err(e) && e@ == entry@ + ": "@ + "selector"@);
+    } else {
+        assert(from_entry == Ok::<u8,String>(8));
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn local_validation_retains_the_selected_path(entry:&str, selected:&str, value:u8, bad:bool) {
+    let check = policy::admit_local_profile(entry,selected,None,"chrono-initial-check/v2",
+        || -> (r:Result<(),String>)
+            ensures if bad { r matches Err(e) && e@ == "version"@ } else { r.is_ok() },
+        { if bad { Err("version".to_string()) } else { Ok(()) } });
+    if bad { assert(check matches Err(e) && e@ == selected@ + ": "@ + "version"@); }
+    else { assert(check.is_ok()); }
+    let result = policy::checked_value(Ok(value), |v:&u8| -> (r:Result<(),String>)
+        requires *v == value, ensures r == check, { check });
+    if bad { assert(result matches Err(e) && e@ == selected@ + ": "@ + "version"@); }
+    else { assert(result == Ok::<u8,String>(value)); }
+}
+
+#[cfg(verus_keep_ghost)]
+fn local_special_profiles_skip_current(entry:&str, selected:&str) {
+    let never = || -> Result<(),String> requires false, { panic!() };
+    let initial = "chrono-initial-check/v2";
+    let old = "chrono-initial-check/v1";
+    let migration = policy::admit_local_profile(entry,selected,Some(old),initial,never);
+    assert(migration matches Err(e) && e@ == entry@ + ".schema: migrate initial profile to chrono-initial-check/v2"@);
+    proof {
+        reveal_strlit("chrono-initial-check/v1");
+        reveal_strlit("chrono-initial-check/v2");
+        reveal_strlit("chrono-ci-check/v1");
+        reveal_strlit("chrono-ci-check/v2");
+        reveal_strlit("chrono-ci-check/v3");
+        assert(old@.last() != initial@.last());
+    }
+    let fresh = policy::admit_local_profile(entry,selected,Some(initial),initial,never);
+    let one = policy::admit_local_profile(entry,selected,Some("chrono-ci-check/v1"),initial,never);
+    let two = policy::admit_local_profile(entry,selected,Some("chrono-ci-check/v2"),initial,never);
+    let three = policy::admit_local_profile(entry,selected,Some("chrono-ci-check/v3"),initial,never);
+    assert(fresh.is_ok() && one.is_ok() && two.is_ok() && three.is_ok());
 }
 
 #[cfg(verus_keep_ghost)]
@@ -2814,5 +2873,83 @@ fn json_git_references_preserve_full_ids_and_reject_nonadjacent_duplicates() {
     check(
         |v| v["environment"]["inputs"][2]["presence"] = json!("present "),
         "Git input cfgλ requires explicit presence without a digest",
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn local_profile_preserves_the_entry_and_selected_policy_errors() {
+    use chrono_harness::load_selected_config;
+    use serde_json::json;
+    use std::{env::consts, fs, os::unix::fs::symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join(".chrono-harness")).unwrap();
+    let entry = ".chrono-harness/入口.json";
+    let selected = ".chrono-harness/policy λ.json";
+    let load = || load_selected_config(&root, entry);
+    let write = |path: &str, doc: &serde_json::Value| {
+        fs::write(root.join(path), serde_json::to_vec(doc).unwrap()).unwrap()
+    };
+    let missing = fs::read(root.join(entry)).unwrap_err().to_string();
+    assert_eq!(load(), Err(missing));
+    for schema in [
+        "chrono-initial-check/v2",
+        "chrono-ci-check/v1",
+        "chrono-ci-check/v2",
+        "chrono-ci-check/v3",
+    ] {
+        let document = json!({"schema":schema,"policy":{"keep":true}});
+        write(entry, &document);
+        assert_eq!(load(), Ok(document));
+    }
+    write(entry, &json!({"schema":"chrono-initial-check/v1"}));
+    assert_eq!(
+        load(),
+        Err(format!(
+            "{entry}.schema: migrate initial profile to chrono-initial-check/v2"
+        ))
+    );
+    for schema in [
+        json!(null),
+        json!(9),
+        json!("chrono-ci-check/v3 "),
+        json!("chrono-initial-check/v20"),
+    ] {
+        write(entry, &json!({"schema":schema}));
+        assert_eq!(
+            load(),
+            Err(format!(
+                "{entry}: schema_version: migrate active config to v5"
+            ))
+        );
+    }
+
+    let platform = format!("{}-{}", consts::OS, consts::ARCH);
+    write(
+        entry,
+        &json!({"schema":"chrono-git-configs/v1","platforms":{platform:selected}}),
+    );
+    let policy = json!({"schema_version":5,"tools":[],"environment":{}});
+    write(selected, &policy);
+    assert_eq!(load(), Ok(policy));
+    write(selected, &json!({"schema_version":4}));
+    assert_eq!(
+        load(),
+        Err(format!(
+            "{selected}: schema_version: migrate active config to v5"
+        ))
+    );
+    write(selected, &json!({"schema_version":5}));
+    assert_eq!(load(), Err(format!("{selected}: tools: expected array")));
+    fs::remove_file(root.join(selected)).unwrap();
+    symlink(entry, root.join(selected)).unwrap();
+    assert_eq!(
+        load(),
+        Err(format!(
+            "{entry}: symlink path is not allowed: {}",
+            root.join(selected).display()
+        ))
     );
 }
