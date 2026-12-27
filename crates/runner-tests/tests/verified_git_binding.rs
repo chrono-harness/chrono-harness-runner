@@ -901,6 +901,71 @@ fn expect_reference_index<R: policy::BindingReferenceRows>(rows: &R, id: &str, e
 }
 
 #[cfg(verus_keep_ghost)]
+fn historical_links_return_original_rows_and_first_error() {
+    use policy::historical_rows;
+    let mut tools = ReferenceIds(Vec::new());
+    tools.0.push(None);
+    tools.0.push(Some("git"));
+    let mut inputs = ReferenceIds(Vec::new());
+    inputs.0.push(Some("exe"));
+    proof { reveal_strlit("git"); reveal_strlit("exe"); reveal_strlit("other"); }
+    proof {
+        assert(policy::unique_binding_reference_index(&tools,"git",1));
+        assert(policy::unique_binding_reference_index(&inputs,"exe",0));
+        assert forall|i:int| 0 <= i < tools.0@.len() implies
+            (#[trigger] policy::binding_reference_matches(&tools,i,"git") == (i == 1)) by {
+            if i != 1 { assert(i == 0); }
+        }
+        assert forall|i:int| 0 <= i < inputs.0@.len() implies
+            (#[trigger] policy::binding_reference_matches(&inputs,i,"exe") == (i == 0)) by {}
+        assert forall|i:int| 0 <= i < tools.0@.len() implies
+            !#[trigger] policy::binding_reference_matches(&tools,i,"other") by {
+            if i != 1 { assert(i == 0); }
+        }
+    }
+    let ok = historical_rows(Some("git"),Some(&tools),Some("exe"),Some(&inputs));
+    assert(ok == Ok::<(usize,usize),&str>((1usize,0usize)));
+    proof {
+        assert forall|i:int| !#[trigger] policy::unique_binding_reference_index(&tools, "other", i) by {
+            if 0 <= i < tools.0@.len() { assert(!policy::binding_reference_matches(&tools,i,"other")); }
+        }
+        assert forall|i:usize| !#[trigger] policy::historical_result(Some("other"),Some(&tools),Ok(i)) by {
+            assert(!policy::unique_binding_reference_index(&tools,"other",i as int));
+        }
+    }
+    let absent = historical_rows(Some("other"),Some(&tools),Some("exe"),None);
+    assert(absent == Err::<(usize,usize),&str>("missing historical reference"));
+    let wrong = historical_rows(Some("git"),Some(&tools),Some("exe"),None);
+    assert(wrong == Err::<(usize,usize),&str>("historical reference array"));
+    let missing = historical_rows(None,None,Some("exe"),Some(&inputs));
+    assert(missing == Err::<(usize,usize),&str>("missing historical reference"));
+    inputs.0.push(None);
+    inputs.0.push(Some("exe"));
+    proof {
+        assert(policy::binding_reference_matches(&inputs,0,"exe"));
+        assert(policy::binding_reference_matches(&inputs,2,"exe"));
+        assert forall|i:int| !#[trigger] policy::unique_binding_reference_index(&inputs, "exe", i) by {
+            if i == 0 { assert(policy::binding_reference_matches(&inputs,2,"exe")); }
+            else { assert(policy::binding_reference_matches(&inputs,0,"exe")); }
+        }
+    }
+    let ambiguous = historical_rows(Some("git"),Some(&tools),Some("exe"),Some(&inputs));
+    assert(ambiguous == Err::<(usize,usize),&str>("ambiguous historical reference"));
+    tools.0.push(None);
+    tools.0.push(Some("git"));
+    proof {
+        assert(policy::binding_reference_matches(&tools,1,"git"));
+        assert(policy::binding_reference_matches(&tools,3,"git"));
+        assert forall|i:usize| !#[trigger] policy::historical_result(Some("git"),Some(&tools),Ok(i)) by {
+            if i == 1 { assert(policy::binding_reference_matches(&tools,3,"git")); }
+            else { assert(policy::binding_reference_matches(&tools,1,"git")); }
+        }
+    }
+    let first = historical_rows(Some("git"),Some(&tools),Some("exe"),None);
+    assert(first == Err::<(usize,usize),&str>("ambiguous historical reference"));
+}
+
+#[cfg(verus_keep_ghost)]
 fn tool_failure_precedes_invalid_input_and_preserves_the_whole_id() {
     let tools = ReferenceIds(Vec::new());
     let id = "git\0λ";

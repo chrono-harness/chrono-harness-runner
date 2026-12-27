@@ -105,6 +105,13 @@ use std::{fs, path::Path};
 mod isolated_capability;
 #[cfg(not(verus_keep_ghost))]
 use isolated_capability::isolated_capability_test;
+
+// The timed special-file probe drops its preflight lock before spawning a
+// child that acquires the system lock. Keep this suite's other maintainers
+// out of that gap and the timed wait. Guard the parent through the join,
+// since each isolated child has its own statics. No fixture data is shared.
+#[cfg(not(verus_keep_ghost))]
+static MAINTENANCE_WINDOW: std::sync::RwLock<()> = std::sync::RwLock::new(());
 #[path = "support/git_fixture.rs"]
 #[cfg(not(verus_keep_ghost))]
 mod git_fixture;
@@ -1805,6 +1812,7 @@ fn bounded_fixture_recovery_has_exactly_eight_rounds() {
 
 #[test]
 fn explicit_maintenance_reaches_expired_tail_after_retained_metadata_prefix() {
+    let _window = MAINTENANCE_WINDOW.read().unwrap_or_else(|e| e.into_inner());
     if !isolated_capability_test(
         "explicit_maintenance_reaches_expired_tail_after_retained_metadata_prefix",
     ) {
@@ -2139,6 +2147,7 @@ fn interrupted_path_retirement_resumes_without_following_a_replacement() {
 
 #[test]
 fn explicit_sweep_preserves_live_rooted_damaged_and_changed_originals() {
+    let _window = MAINTENANCE_WINDOW.read().unwrap_or_else(|e| e.into_inner());
     if !isolated_capability_test(
         "explicit_sweep_preserves_live_rooted_damaged_and_changed_originals",
     ) {
@@ -2303,6 +2312,7 @@ fn sweep_identifies_replaced_directories_and_inconsistent_declarations() {
 
 #[test]
 fn explicit_sweep_reopens_each_partial_component_with_the_original_node_bound() {
+    let _window = MAINTENANCE_WINDOW.read().unwrap_or_else(|e| e.into_inner());
     if !isolated_capability_test(
         "explicit_sweep_reopens_each_partial_component_with_the_original_node_bound",
     ) {
@@ -2632,6 +2642,9 @@ fn path_consumer_updates_preserve_dependencies_beyond_its_membership_capacity() 
 #[test]
 #[cfg(unix)]
 fn declarations_reject_special_files_without_blocking_or_disposing_originals() {
+    let _window = MAINTENANCE_WINDOW
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
     use std::os::unix::fs::{MetadataExt, symlink};
     if !isolated_capability_test(
         "declarations_reject_special_files_without_blocking_or_disposing_originals",
@@ -8966,6 +8979,7 @@ fn consumer_call(root: &Path, request: Value) -> chrono_harness::CliOutput {
 }
 #[test]
 fn explicit_maintenance_waits_for_an_independent_system_owner() {
+    let _window = MAINTENANCE_WINDOW.read().unwrap_or_else(|e| e.into_inner());
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -9609,6 +9623,7 @@ fn observed_maintenance(root: &Path, request: Value) -> (Vec<Value>, Value) {
 
 #[test]
 fn scheduled_maintenance_retires_only_selected_local_reports() {
+    let _window = MAINTENANCE_WINDOW.read().unwrap_or_else(|e| e.into_inner());
     if isolated_capability_test("scheduled_maintenance_retires_only_selected_local_reports") {
         check_slot_release(Some("scheduled"));
     }
@@ -9702,6 +9717,7 @@ fn scheduled_maintenance_recovers_interrupted_collection_without_allocation() {
 
 #[test]
 fn final_local_check_expires_only_after_its_last_consumer_and_reader() {
+    let _window = MAINTENANCE_WINDOW.read().unwrap_or_else(|e| e.into_inner());
     if isolated_capability_test("final_local_check_expires_only_after_its_last_consumer_and_reader")
     {
         for case in [
@@ -10902,6 +10918,7 @@ fn several_retirements_count_their_shared_finalized_original_once() {
 
 #[test]
 fn explicit_maintenance_visits_only_the_named_originals() {
+    let _window = MAINTENANCE_WINDOW.read().unwrap_or_else(|e| e.into_inner());
     if !isolated_capability_test("explicit_maintenance_visits_only_the_named_originals") {
         return;
     }
