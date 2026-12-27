@@ -2710,6 +2710,45 @@ fn registry_host(
 }
 
 #[test]
+fn unverified_blob_batch_preserves_order_repetitions_and_first_error() {
+    if !git_fixture::isolated("unverified_blob_batch_preserves_order_repetitions_and_first_error") {
+        return;
+    }
+    let (h, originals, oid) = registry_host(json!({"mode":"repository"}), 11);
+    // A complete OID alone cannot enable reuse. Every successful prefix read
+    // must have its own process, even if it requests the same path twice.
+    let reader = h.open().unwrap();
+    let a = h.config["registries"]["workflow"].as_str().unwrap();
+    let b = h.config["registries"]["projects"].as_str().unwrap();
+    let paths = [a, a, b].map(str::to_owned);
+    let before = processes(&reader);
+    assert!(reader.blobs(&h.root, &oid, &[]).unwrap().is_empty());
+    assert_eq!(processes(&reader), before);
+    let rows = reader.blobs(&h.root, &oid, &paths).unwrap();
+    assert_eq!(rows, [a, a, b].map(|p| originals[p].clone()));
+
+    let bad = [b, "../invalid", a, "/last"].map(str::to_owned);
+    assert_eq!(
+        reader.blobs(&h.root, &oid, &bad).unwrap_err(),
+        "invalid relative path: \"../invalid\""
+    );
+    let observation = expanded_observation(&reader);
+    let reads = &observation["processes"].as_array().unwrap()[before..];
+    assert_eq!(reads.len(), 4);
+    for (process, path) in reads.iter().zip([a, a, b, b]) {
+        let recorded: chrono_harness::ProcessResult =
+            serde_json::from_value(process.clone()).unwrap();
+        assert!(
+            recorded
+                .argv
+                .ends_with(&["show".into(), format!("{oid}:{path}")])
+        );
+        assert_eq!(recorded.stdout_bytes, originals[path]);
+        chrono_harness::observation::process_success(&recorded).unwrap();
+    }
+}
+
+#[test]
 fn registry_batch_retains_original_framed_processes_and_reuses_only_blob_ranges() {
     if !git_fixture::isolated(
         "registry_batch_retains_original_framed_processes_and_reuses_only_blob_ranges",

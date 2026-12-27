@@ -267,6 +267,71 @@ fn fixed_source_read_selects_only_the_eligible_path_and_preserves_inputs() {
     expect_status_true(fallback.0 == 3 && fallback.1 == 5);
 }
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn admission_errors_and_batch_positions_survive_delivery() {
+    use policy::fixed_source_read::{read_admitted, blob_payloads};
+    let denied = read_admitted("../x", Err("invalid".to_string()),
+        |_: &str| -> Result<Vec<u8>, String> requires false, { panic!(); });
+    match denied {
+        Err(e) => expect_status_text(e.as_str(), "invalid"),
+        Ok(_) => { panic!(); },
+    }
+    let failed = read_admitted("source", Ok(()),
+        |p: &str| -> (r: Result<Vec<u8>, String>)
+            ensures r is Err && r->Err_0@ == p@,
+        { Err(p.to_string()) });
+    match failed {
+        Err(e) => expect_status_text(e.as_str(), "source"),
+        Ok(_) => { panic!(); },
+    }
+    let raw = blob_payloads(vec![
+        ("a".to_string(), vec![0u8, 255]), ("b".to_string(), Vec::new()),
+        ("a".to_string(), vec![0u8, 255]),
+    ]);
+    expect_status_true(raw.len() == 3);
+    expect_status_true(raw[0].len() == 2 && raw[0][0] == 0 && raw[0][1] == 255);
+    expect_status_true(raw[1].is_empty());
+    expect_status_true(raw[2].len() == 2 && raw[2][0] == 0 && raw[2][1] == 255);
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn sequential_reads_stop_at_the_first_unavailable_path() {
+    use policy::fixed_source_read::read_each;
+    let paths = vec!["ok".to_string(), String::new(), "later".to_string()];
+    let read = |path: &String| -> (r: Result<Vec<u8>, String>)
+        ensures if path@ == "ok"@ { r is Ok }
+            else { r is Err && r->Err_0@ == path@ },
+    {
+        if scope_text::equal_text(path.as_str(), "ok") { Ok(vec![19u8]) }
+        else { Err(path.clone()) }
+    };
+    let inputs = paths.as_slice();
+    let out = read_each(inputs, read);
+    proof {
+        reveal_strlit("ok");
+        assert(paths@[1]@.len() == 0);
+        assert(paths@[1]@ != "ok"@);
+        if out is Ok {
+            assert(read.ensures((&paths@[1],), Ok::<Vec<u8>, String>(out->Ok_0@[1])));
+            assert(false);
+        }
+        let e = out->Err_0;
+        let prior = choose|prefix: Seq<Vec<u8>>| #[trigger]
+            policy::fixed_source_read::first_read_error(inputs, read, prefix, e);
+        if prior.len() > 1 {
+            assert(read.ensures((&paths@[1],), Ok::<Vec<u8>, String>(prior[1])));
+            assert(paths@[1]@ == "ok"@);
+            assert(false);
+        }
+        assert(prior.len() == 1);
+        assert(e@ == paths@[1]@);
+    }
+    match out {
+        Err(e) => expect_status_true(e.is_empty()),
+        Ok(_) => { panic!(); },
+    }
+}
+
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn acquired_source_bytes_preserve_order_duplicates_empty_and_missing_paths() {
@@ -1356,6 +1421,53 @@ proof fn export_fixture_regular_step<B, L, A, C, R, D, Y, W, G, O, F>(
     assert(export_fx_regular_effect(state, relative, previous, expected, out));
 }
 
+proof fn export_fixture_rows(
+    rows: Seq<(&policy::TreePath, &policy::TreeEntry)>,
+    tree: Map<policy::TreePath, policy::TreeEntry>, middle_blob: bool,
+    ka: policy::TreePath, km: policy::TreePath, kz: policy::TreePath,
+)
+    requires export_fixture_tree_keys(tree, middle_blob, ka, km, kz),
+        policy::tree_rows_view(rows).to_set() == tree.kv_pairs(),
+        policy::tree_rows_ordered(rows),
+    ensures rows.len() == 3,
+        *rows[0].0 == ka, *rows[0].1 == tree[ka],
+        *rows[1].0 == km, *rows[1].1 == tree[km],
+        *rows[2].0 == kz, *rows[2].1 == tree[kz],
+        rows[0].0.text@ == "a/é"@, rows[1].0.text@ == "m"@, rows[2].0.text@ == "z\0\n"@,
+        rows[0].1.kind@ == "blob"@, rows[1].1.kind@ == if middle_blob { "blob"@ } else { "tree"@ },
+        rows[2].1.kind@ == "blob"@,
+        rows[0].1.mode@ == "100644"@, rows[1].1.mode@ == "100644"@, rows[2].1.mode@ == "100644"@,
+        export::blob_paths(rows, 3) == if middle_blob {
+            seq!["a/é"@, "m"@, "z\0\n"@]
+        } else { seq!["a/é"@, "z\0\n"@] },
+{
+    hide(scope_text::byte_lt);
+    hide(vstd::utf8::encode_utf8);
+    reveal(export_fixture_tree_keys);
+    reveal_strlit("a/é"); reveal_strlit("m"); reveal_strlit("z\0\n");
+    reveal_strlit("blob"); reveal_strlit("tree");
+    assert("blob"@[0] != "tree"@[0]);
+    export_fixture_path_order("a/é", "m");
+    export_fixture_path_order("m", "z\0\n");
+    let ra = (ka, tree[ka]);
+    let rm = (km, tree[km]);
+    let rz = (kz, tree[kz]);
+    assert(tree.kv_pairs() =~= set![ra, rm, rz]);
+    assert(ka.bytes() == "a/é".spec_bytes());
+    assert(km.bytes() == "m".spec_bytes());
+    assert(kz.bytes() == "z\0\n".spec_bytes());
+    export_rows_three(rows, ra, rm, rz);
+    assert(*rows[0].0 == ka && *rows[0].1 == tree[ka]);
+    assert(*rows[1].0 == km && *rows[1].1 == tree[km]);
+    assert(*rows[2].0 == kz && *rows[2].1 == tree[kz]);
+    assert(rows[0].1.kind@ == "blob"@);
+    assert(rows[1].1.kind@ == if middle_blob { "blob"@ } else { "tree"@ });
+    assert(rows[2].1.kind@ == "blob"@);
+    assert(export::blob_paths(rows, 3) =~= if middle_blob {
+        seq!["a/é"@, "m"@, "z\0\n"@]
+    } else { seq!["a/é"@, "z\0\n"@] }) by { reveal_with_fuel(export::blob_paths, 4); }
+}
+
 fn snapshot_multiple_files_case(middle_blob: bool, empty_first: bool, limit: u64,
     failure: u8, error: &str)
     requires if middle_blob { !empty_first && limit == 12 && (failure == 4 || failure == 8) }
@@ -1373,15 +1485,12 @@ fn snapshot_multiple_files_case(middle_blob: bool, empty_first: bool, limit: u64
         reveal(export_fx_kept); reveal(export_fx_fixed); reveal(export_fx_bytes); reveal(export_fx_texts);
         reveal(export_fx_failure); reveal(export_fx_empty);
         reveal(export::rows_result); reveal(export::files_result); reveal(export::prefix);
-        reveal_with_fuel(export::blob_paths, 4);
         policy::tree_path_obeys_cmp();
         reveal_strlit("a/é"); reveal_strlit("m"); reveal_strlit("z\0\n");
         reveal(export_fixture_tree_keys);
         reveal_strlit("100644"); reveal_strlit("120000"); reveal_strlit("blob"); reveal_strlit("tree");
         assert("100644"@[1] != "120000"@[1]);
         assert("blob"@[0] != "tree"@[0]);
-        export_fixture_path_order("a/é", "m");
-        export_fixture_path_order("m", "z\0\n");
     }
     let tree = export_fixture_tree(middle_blob);
     let ghost (ka, km, kz) = choose|ka: policy::TreePath, km: policy::TreePath, kz: policy::TreePath|
@@ -1404,23 +1513,7 @@ fn snapshot_multiple_files_case(middle_blob: bool, empty_first: bool, limit: u64
             policy::tree_rows_view(rows).to_set() == tree@.kv_pairs()
                 && policy::tree_rows_ordered(rows)
                 && export::rows_result(rows, initial, true, limit, true, &io, out);
-        let ra = (ka, tree@[ka]);
-        let rm = (km, tree@[km]);
-        let rz = (kz, tree@[kz]);
-        assert(tree@.kv_pairs() =~= set![ra, rm, rz]);
-        assert(ka.bytes() == "a/é".spec_bytes());
-        assert(km.bytes() == "m".spec_bytes());
-        assert(kz.bytes() == "z\0\n".spec_bytes());
-        export_rows_three(rows, ra, rm, rz);
-        assert(*rows[0].0 == ka && *rows[0].1 == tree@[ka]);
-        assert(*rows[1].0 == km && *rows[1].1 == tree@[km]);
-        assert(*rows[2].0 == kz && *rows[2].1 == tree@[kz]);
-        assert(rows[0].1.kind@ == "blob"@);
-        assert(rows[1].1.kind@ == if middle_blob { "blob"@ } else { "tree"@ });
-        assert(rows[2].1.kind@ == "blob"@);
-        assert(export::blob_paths(rows, 3) =~= if middle_blob {
-            seq!["a/é"@, "m"@, "z\0\n"@]
-        } else { seq!["a/é"@, "z\0\n"@] });
+        export_fixture_rows(rows, tree@, middle_blob, ka, km, kz);
         let (paths, prefetched) = choose|paths: Vec<String>, prefetched: (ExportFixture, Result<(), String>)|
             paths@.map(|i: int, path: String| path@) == export::blob_paths(rows, 3)
                 && io.prefetch.ensures((initial, &paths), prefetched)
@@ -1496,6 +1589,17 @@ fn snapshot_multiple_files_case(middle_blob: bool, empty_first: bool, limit: u64
             }
         }
         assert(export_fx_texts(out.0.prefetched@) =~= export::blob_paths(rows, 3));
+        if failure != 11 {
+            let last = if middle_blob { "m"@ } else { "z\0\n"@ };
+            assert(export_fx_texts(out.0.paths@) =~= seq!["a/é"@, last]);
+            assert(out.0.paths@.len() == 2);
+            assert(out.0.paths@[0]@ == "a/é"@ && out.0.paths@[1]@ == last);
+        }
+        assert(export_fx_texts(out.0.prefetched@)[0] == out.0.prefetched@[0]@);
+        assert(export_fx_texts(out.0.prefetched@)[1] == out.0.prefetched@[1]@);
+        if middle_blob {
+            assert(export_fx_texts(out.0.prefetched@)[2] == out.0.prefetched@[2]@);
+        }
     }
     if middle_blob {
         if failure == 4 {
