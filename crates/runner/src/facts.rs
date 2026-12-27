@@ -3,6 +3,8 @@
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
 /// 只按实际端点资格选择一条读取路径，完整输入和原结果保持对应。
@@ -16,6 +18,97 @@ pub fn select_fixed_source_read<S, R, F, B>(reusable: bool, inputs: S, fallback:
 {
     if reusable { batch(inputs) } else { fallback(inputs) }
 }
+
+/// The native validator supplies the diagnostic. Never read a rejected path.
+pub fn read_admitted<'a, F: FnOnce(&'a str) -> Result<Vec<u8>, String>>(
+    path: &'a str, admitted: Result<(), String>, read: F,
+) -> (out: Result<Vec<u8>, String>)
+    requires admitted is Ok ==> read.requires((path,)),
+    ensures match admitted {
+        Err(e) => out == Err::<Vec<u8>, String>(e),
+        Ok(()) => read.ensures((path,), out),
+    },
+{
+    admitted?;
+    read(path)
+}
+
+#[verifier::prophetic]
+pub open spec fn first_read_error<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
+    paths: &'a [String], read: F, prefix: Seq<Vec<u8>>, e: String,
+) -> bool {
+    let i = prefix.len() as int;
+    0 <= i < paths.len() && read.ensures((&paths@[i],), Err::<Vec<u8>, String>(e))
+        && (forall|j: int| 0 <= j < i ==>
+            read.ensures((&paths@[j],), Ok::<Vec<u8>, String>(prefix[j])))
+}
+
+#[verifier::prophetic]
+pub open spec fn ordered_read_result<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
+    paths: &'a [String], read: F, out: Result<Vec<Vec<u8>>, String>,
+) -> bool {
+    match out {
+        Ok(rows) => rows.len() == paths.len() && (forall|i: int| 0 <= i < paths.len()
+            ==> read.ensures((&paths@[i],), Ok::<Vec<u8>, String>(rows@[i]))),
+        Err(e) => exists|prefix: Seq<Vec<u8>>| #[trigger] first_read_error(paths, read, prefix, e),
+    }
+}
+
+/// Without a verified commit even repeated paths require separate observations.
+pub fn read_each<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
+    paths: &'a [String], read: F,
+) -> (out: Result<Vec<Vec<u8>>, String>)
+    requires forall|i: int| 0 <= i < paths.len() ==> read.requires((&paths@[i],)),
+    ensures ordered_read_result(paths, read, out),
+{
+    let mut rows = Vec::with_capacity(paths.len());
+    let mut i = 0;
+    while i < paths.len()
+        invariant
+            i <= paths.len(), rows.len() == i,
+            forall|j: int| 0 <= j < paths.len() ==> read.requires((&paths@[j],)),
+            forall|j: int| 0 <= j < i ==> read.ensures((&paths@[j],), Ok::<Vec<u8>, String>(rows@[j])),
+        decreases paths.len() - i,
+    {
+        match read(&paths[i]) {
+            Ok(bytes) => rows.push(bytes),
+            Err(e) => {
+                let result = Err(e);
+                assert(first_read_error(paths, read, rows@, result->Err_0));
+                assert(exists|p: Seq<Vec<u8>>| #[trigger] first_read_error(paths, read, p, result->Err_0));
+                assert(ordered_read_result(paths, read, result)) by { reveal(ordered_read_result); }
+                return result;
+            },
+        }
+        i += 1;
+    }
+    Ok(rows)
+}
+
+/// The protocol's byte array is positional, including duplicate requests.
+pub fn blob_payloads(rows: Vec<(String, Vec<u8>)>) -> (out: Vec<Vec<u8>>)
+    ensures out@ == rows@.map_values(|row: (String, Vec<u8>)| row.1),
+{
+    let ghost all = rows@;
+    let mut payloads = Vec::with_capacity(rows.len());
+    let mut source = rows.into_iter();
+    loop
+        invariant
+            all == rows@, payloads.len() <= all.len(),
+            source.remaining() == all.skip(payloads.len() as int),
+            forall|i: int| 0 <= i < payloads.len() ==> payloads@[i] == all[i].1,
+        decreases all.len() - payloads.len(),
+    {
+        match source.next() {
+            Some((_, bytes)) => payloads.push(bytes),
+            None => {
+                assert(payloads@ =~= all.map_values(|row: (String, Vec<u8>)| row.1));
+                return payloads;
+            },
+        }
+    }
+}
+
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -54,28 +147,25 @@ pub use crate::checkout::{changes as checkout_changes, tree as parse_tree};
 
 #[cfg(not(verus_keep_ghost))]
 impl Reader {
+    // verus-boundary b5d0318e24e51228316ac6d92fad955fff7e58994244a401833a5f28961192e4 Supply the native path diagnostic and bound receipt reader for the same root and commit to read_admitted.
     pub fn blob(&self, root: &Path, oid: &str, path: &str) -> Result<Vec<u8>, String> {
-        relative_path(path)?;
-        self.blob_with_reuse(root, oid, path)
+        read_admitted(path, relative_path(path), |p| {
+            self.blob_with_reuse(root, oid, p)
+        })
     }
     /// 只读取显式输入。固定、已绑定端点复用原批量获取及回执；其他端点沿原逐项读取。
+    // verus-boundary fcff22610d8ed4c042561d962eb41fdab1f64ceb67ac71fbfa68cd298fadfec7 Bind the native reader and verified OID observation to select_fixed_source_read, read_each and blob_payloads.
     pub fn blobs(&self, root: &Path, oid: &str, paths: &[String]) -> Result<Vec<Vec<u8>>, String> {
         select_fixed_source_read(
             self.can_reuse_oid(oid),
             (self, root, oid, paths),
+            |(reader, root, oid, paths)| read_each(paths, |p| reader.blob(root, oid, p)),
             |(reader, root, oid, paths)| {
-                paths
-                    .iter()
-                    .map(|path| reader.blob(root, oid, path))
-                    .collect()
-            },
-            |(reader, root, oid, paths)| {
-                reader
-                    .immutable_blobs(root, oid, paths)
-                    .map(|rows| rows.into_iter().map(|(_, bytes)| bytes).collect())
+                reader.immutable_blobs(root, oid, paths).map(blob_payloads)
             },
         )
     }
+
     /// Preserve the exact source bytes while enforcing the output owner's reservation before writes.
     pub fn export_limited(
         &self,

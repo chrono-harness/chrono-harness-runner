@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::{btree::btree_map_inv, iter::IteratorSpec};
 
 verus! {
 pub open spec fn acquired_rows_prefix(
@@ -78,6 +80,181 @@ pub fn ordered_acquired_blobs(paths: &[String], bytes: &BTreeMap<String, Vec<u8>
     }
     Some(rows)
 }
+
+#[derive(Clone)]
+struct BlobReceipt {
+    process: usize,
+    range: std::ops::Range<usize>,
+}
+
+/// One successful registered blob and its original acquisition coordinates.
+/// Callers retain the processes. No synthetic process receipt is produced here.
+pub struct RegistryBlob {
+    pub path: String,
+    pub bytes: Vec<u8>,
+    receipt: BlobReceipt,
+}
+
+spec fn acquired_index(rows: Seq<RegistryBlob>) -> Map<Seq<char>, Seq<u8>>
+    decreases rows.len(),
+{
+    if rows.len() == 0 { Map::empty() }
+    else { acquired_index(rows.drop_last()).insert(rows.last().path@, rows.last().bytes@) }
+}
+
+fn index_acquired(rows: Vec<RegistryBlob>) -> (out: BTreeMap<String, Vec<u8>>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    ensures btree_map_inv(&out), out.deep_view() == acquired_index(rows@),
+{
+    broadcast use vstd::std_specs::btree::lemma_btree_map_insert_ensures_if_obeys_cmp_deep_eq;
+    let ghost all = rows@;
+    let mut bytes = BTreeMap::<String, Vec<u8>>::new();
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+        vstd::std_specs::btree::lemma_btree_map_deepview_dom(bytes);
+        assert(bytes.deep_view() =~= Map::empty());
+    }
+    let mut rows_left = rows.into_iter();
+    let ghost i = 0int;
+    loop
+        invariant
+            vstd::laws_cmp::obeys_cmp::<String>(), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            btree_map_inv(&bytes), all == rows@, 0 <= i <= all.len(),
+            rows_left.remaining() == all.skip(i),
+            bytes.deep_view() == acquired_index(all.take(i)),
+        decreases all.len() - i,
+    {
+        let row = match rows_left.next() {
+            None => {
+                assert(all.take(i) =~= all);
+                return bytes;
+            },
+            Some(row) => row,
+        };
+        let ghost next = all.take(i + 1);
+        assert(next.drop_last() =~= all.take(i));
+        assert(next.last() == row);
+        assert(row.bytes.deep_view() =~= row.bytes@);
+        bytes.insert(row.path, row.bytes);
+        assert(bytes.deep_view() == acquired_index(next));
+        proof { i = i + 1; }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+type BlobBytes = Map<Seq<char>, Seq<u8>>;
+
+#[verifier::prophetic]
+spec fn fill_step<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
+    before: BlobBytes, after: BlobBytes, path: &'a String, read: F,
+) -> bool {
+    if before.contains_key(path@) {
+        after == before
+    } else {
+        exists|v: Vec<u8>| #[trigger] read.ensures((path,), Ok::<Vec<u8>, String>(v))
+            && after == before.insert(path@, v@)
+    }
+}
+
+#[verifier::prophetic]
+spec fn filled<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
+    paths: &'a [String], initial: BlobBytes, states: Seq<BlobBytes>, read: F,
+) -> bool {
+    1 <= states.len() <= paths.len() + 1 && states[0] == initial
+        && forall|j: int| 0 <= j < states.len() - 1 ==>
+            #[trigger] fill_step(states[j], states[j + 1], &paths@[j], read)
+}
+
+#[verifier::prophetic]
+spec fn completed<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
+    paths: &'a [String], initial: BlobBytes, read: F,
+    result: Result<Vec<(String, Vec<u8>)>, String>,
+) -> bool {
+    exists|states: Seq<BlobBytes>| #[trigger] filled(paths, initial, states, read) && {
+        let i = states.len() - 1;
+        match result {
+            Ok(rows) => i == paths.len() && acquired_rows_prefix(paths@, states.last(), rows@, i),
+            Err(e) => i < paths.len() && !states.last().contains_key(paths@[i]@)
+                && read.ensures((&paths@[i],), Err::<Vec<u8>, String>(e)),
+        }
+    }
+}
+
+/// Newly acquired bytes take precedence. Only the first occurrence still
+/// missing from the map needs the reader's original receipt.
+fn complete_acquired<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
+    paths: &'a [String], acquired: BTreeMap<String, Vec<u8>>, read: F,
+) -> (out: Result<Vec<(String, Vec<u8>)>, String>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(&acquired),
+        forall|i: int| 0 <= i < paths.len() ==> read.requires((&paths@[i],)),
+    ensures completed(paths, acquired.deep_view(), read, out),
+{
+    broadcast use {
+        vstd::std_specs::btree::lemma_btree_map_contains_key_ensures_if_obeys_cmp_deep_eq,
+        vstd::std_specs::btree::lemma_btree_map_insert_ensures_if_obeys_cmp_deep_eq,
+    };
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    let ghost initial = acquired.deep_view();
+    let ghost states = seq![initial];
+    let mut bytes = acquired;
+    let mut i = 0;
+    while i < paths.len()
+        invariant
+            vstd::laws_cmp::obeys_cmp::<String>(), vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            i <= paths.len(), btree_map_inv(&bytes), initial == acquired.deep_view(),
+            filled(paths, initial, states, read), states.len() == i + 1,
+            states.last() == bytes.deep_view(),
+            forall|j: int| 0 <= j < i ==> bytes.deep_view().contains_key(#[trigger] paths@[j]@),
+            forall|j: int| 0 <= j < paths.len() ==> read.requires((&paths@[j],)),
+        decreases paths.len() - i,
+    {
+        let path = &paths[i];
+        let ghost before = bytes.deep_view();
+        if !bytes.contains_key::<String>(path) {
+            let value = match read(path) {
+                Ok(value) => value,
+                Err(e) => {
+                    let out = Err(e);
+                    assert(states.len() - 1 == i as int);
+                    assert(read.ensures((&paths@[i as int],), Err::<Vec<u8>, String>(e)));
+                    assert(completed(paths, initial, read, out)) by { reveal(completed); }
+                    return out;
+                },
+            };
+            assert(value.deep_view() =~= value@);
+            bytes.insert(path.clone(), value);
+            assert(bytes.deep_view() == before.insert(path@, value@));
+            assert(read.ensures((path,), Ok::<Vec<u8>, String>(value)));
+        }
+        proof {
+            let after = bytes.deep_view();
+            assert(fill_step(before, after, path, read)) by { reveal(fill_step); }
+            let prior = states;
+            states = states.push(after);
+            assert forall|j: int| 0 <= j < states.len() - 1 implies
+                #[trigger] fill_step(states[j], states[j + 1], &paths@[j], read) by {
+                if j < i {
+                    assert(fill_step(prior[j], prior[j + 1], &paths@[j], read));
+                } else { assert(j == i); }
+            }
+            assert(filled(paths, initial, states, read));
+        }
+        i += 1;
+    }
+    let ordered = ordered_acquired_blobs(paths, &bytes);
+    assert(ordered is Some);
+    let out = Ok(ordered.expect("acquired explicit registry"));
+    assert(completed(paths, initial, read, out)) by { reveal(completed); }
+    out
+}
+
+
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -116,12 +293,6 @@ pub struct Reader {
     trees: RefCell<BTreeMap<String, usize>>,
     verified_oids: RefCell<BTreeSet<String>>,
 }
-#[derive(Clone)]
-#[cfg(not(verus_keep_ghost))]
-struct BlobReceipt {
-    process: usize,
-    range: std::ops::Range<usize>,
-}
 #[cfg(not(verus_keep_ghost))]
 struct CachedBlobs<'a> {
     reader: &'a Reader,
@@ -145,14 +316,6 @@ pub use crate::checkout::git_objects::acquire_immutable_input;
 pub(crate) use crate::checkout::git_objects::matches_blob_oid;
 #[cfg(not(verus_keep_ghost))]
 use crate::checkout::git_objects::{self, BlobObject};
-/// One successful registered blob and its original acquisition coordinates.
-/// Callers retain the processes; no synthetic process receipt is produced here.
-#[cfg(not(verus_keep_ghost))]
-pub struct RegistryBlob {
-    pub path: String,
-    pub bytes: Vec<u8>,
-    receipt: BlobReceipt,
-}
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn retained_batch_blob<'a>(
     mut stream: &'a [u8],
@@ -732,22 +895,15 @@ impl Reader {
     }
     /// Resolved registry or snapshot paths in an already verified immutable
     /// commit retain framing, guards and original process receipts.
+    // verus-boundary b15d767e0ca4e8ae9261b7c02644ba04e4bd6b743b6f3db7195e15a6a1f9376c Supply acquired Git originals and same-commit receipt reads to index_acquired and complete_acquired.
     pub(crate) fn immutable_blobs(
         &self,
         root: &Path,
         oid: &str,
         paths: &[String],
     ) -> Result<Vec<(String, Vec<u8>)>, String> {
-        let mut bytes = BTreeMap::new();
-        for blob in self.acquire_missing_blobs(root, oid, paths)? {
-            bytes.insert(blob.path, blob.bytes);
-        }
-        for path in paths {
-            if !bytes.contains_key(path) {
-                bytes.insert(path.clone(), self.blob_with_reuse(root, oid, path)?);
-            }
-        }
-        Ok(ordered_acquired_blobs(paths, &bytes).expect("acquired explicit registry"))
+        let bytes = index_acquired(self.acquire_missing_blobs(root, oid, paths)?);
+        complete_acquired(paths, bytes, |path| self.blob_with_reuse(root, oid, path))
     }
     /// Fill the original-receipt cache, returning only newly acquired bytes.
     /// Prefetch consumers need no copies of cached bytes or ordered output rows.
