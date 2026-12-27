@@ -477,9 +477,13 @@
       "requirement": "runner/judge-wire-protocol",
       "tag": "v0.4.0",
       "change": "changed",
-      "state": "planned",
+      "state": "ready",
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/591",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/591#issuecomment-8118410525",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/591#issuecomment-8120869938",
+        "https://github.com/chrono-harness/chrono-harness-judge-ci/issues/396#issuecomment-8119923223",
+        "https://github.com/chrono-harness/chrono-harness-judge-ci/issues/396#issuecomment-8119951086",
         "https://github.com/chrono-harness/chrono-harness-runner/issues/590",
         "https://github.com/chrono-harness/chrono-harness-runner/pull/594"
       ]
