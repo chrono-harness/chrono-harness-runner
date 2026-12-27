@@ -172,6 +172,7 @@
         "固定基线快照先按树中 OID 核验候选文件。候选缺失或内容不同的大文件由已绑定的 Git 写入私有临时文件，实测长度和 Git blob OID 相符后才写入快照。请求保留实际命令原件，并执行登记的单对象输出与快照容量上限。",
         "已绑定的汇总 Git 会话按固定候选的来源平台选择表、Git 程序与摘要读取单元两端的登记原件。捕获文档可恢复相同的登记身份；篡改选择或来源绑定时报告错误。",
         "接收方能从同一请求还原 Git 调用与退出；缺失原事实时保留输入不足。",
+        "同一个已绑定的 Reader 按已核实提交读取非空有序批次，且所有路径已有回执时，在复制原始标准输出区间前后核对根目录和实时绑定。保留路径校验、顺序和重复项。回执无效或观察到漂移时拒绝交付。两次观察之间发生又恢复的变化不在保证范围内。单项、混合批次、真实 Git 调用、预取和后续批次仍保留独立检查。",
         "工作流判官可对两个完整提交 OID 取得从 include 可达且从 exclude 不可达的提交数；绑定的 Git 读取器保存计数命令原件，无效输入、异常输出或 Git 失败会报错。",
         "v0.1.54 的本地完整检查与分范围检查都协商经核验的登记批次，并可引用原请求中完全一致的 Git 标准输出与环境。还原每个实际 Git 进程的输出、环境与退出，拒绝缺失、截断或替换的原件。"
       ],
@@ -535,6 +536,17 @@
         "https://github.com/chrono-harness/chrono-harness-runner/issues/575",
         "https://github.com/chrono-harness/chrono-harness-runner/pull/576",
         "https://github.com/chrono-harness/chrono-harness-runner/actions/runs/51991282682"
+      ]
+    },
+    {
+      "requirement": "runner/git-facts-evidence",
+      "tag": "v0.3.2",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/593",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/593#issuecomment-8117798570",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/593#issuecomment-8118036557"
       ]
     }
   ]

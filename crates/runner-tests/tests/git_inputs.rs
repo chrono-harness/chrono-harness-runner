@@ -3146,7 +3146,10 @@ fn registry_batch_ranges_preserve_selector_root_and_all_bound_guards() {
             "root" => {}
             _ => unreachable!(),
         }
-        assert!(reader.blob(root, &oid, path).is_err(), "{case}");
+        let single_error = reader.blob(root, &oid, path).unwrap_err();
+        let paths = originals.keys().cloned().collect::<Vec<_>>();
+        let batch_error = reader.blobs(root, &oid, &paths).unwrap_err();
+        assert_eq!(batch_error, single_error, "{case}");
         assert_eq!(
             expanded_observation(&reader),
             original,

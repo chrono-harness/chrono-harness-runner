@@ -7,6 +7,30 @@ use vstd::prelude::*;
 verus! {
 pub(crate) enum Source<R> { Direct, Capture, Cached(R) }
 
+/// Only ordered reads that found every receipt before acquisition can copy
+/// inside the existing batch guard. Prefetch and mixed batches stay separate.
+pub(crate) enum Batch<T, R> { Acquired(Vec<T>), Cached(R) }
+
+pub(crate) fn finish_batch<T,R,E,F>(
+    ordered: bool, verified: bool, requested: usize, pending: usize, acquired: Vec<T>, copy: F,
+) -> (out: Result<Batch<T,R>,E>)
+    where F: FnOnce() -> Result<R,E>,
+    requires ordered && verified && requested > 0 && pending == 0 ==> copy.requires(()),
+    ensures if ordered && verified && requested > 0 && pending == 0 {
+        match out {
+            Ok(Batch::Cached(rows)) => copy.ensures((),Ok::<R,E>(rows)),
+            Err(e) => copy.ensures((),Err::<R,E>(e)),
+            _ => false,
+        }
+    } else { out == Ok::<_,E>(Batch::<T,R>::Acquired(acquired)) },
+{
+    if ordered && verified && requested > 0 && pending == 0 {
+        Ok(Batch::Cached(copy()?))
+    } else {
+        Ok(Batch::Acquired(acquired))
+    }
+}
+
 pub(crate) fn source<R,E,G,L>(eligible: bool, root: G, lookup: L)
     -> (out: Result<Source<R>,E>)
     where G: FnOnce() -> Result<(),E>, L: FnOnce() -> Option<R>,
@@ -171,7 +195,20 @@ impl Reader {
         root_matches(actual == bound.root).map_err(|e| self.error(e))
     }
 
-    // verus-boundary 7f481b5c1e40951b5af56639945fc22bc8dec6c2ec814705416c78dd95f96fb9 Bind blob map and Git transport to source, obtain and guarded, using original and receipt_bytes for the recorded range.
+    // verus-boundary fcf58b29ac8e494a50136df7779f919842be2c1f773f88c98bbc63142bc38707 Read retained process stdout through original and receipt_bytes inside a guarded single or batch read.
+    pub(super) fn copy_receipt(&self, receipt: &BlobReceipt) -> Result<Vec<u8>, String> {
+        let processes = self.processes.borrow();
+        let process = original(&processes, receipt.process).map_err(|e| self.error(e))?;
+        receipt_bytes(
+            &process.stdout_bytes,
+            receipt.range.start,
+            receipt.range.end,
+        )
+        .map(<[u8]>::to_vec)
+        .map_err(|e| self.error(e))
+    }
+
+    // verus-boundary 628b8c60e90a5ff8abf98579248b87eed9fb0037d54655f8b212affedbeaf8ea Bind blob map and Git transport to source, obtain and guarded, using copy_receipt for the recorded range.
     pub(crate) fn blob_with_reuse(
         &self,
         root: &Path,
@@ -189,18 +226,7 @@ impl Reader {
             |receipt| {
                 guarded(
                     || self.unchanged(true).map_err(|e| self.error(&e)),
-                    || {
-                        let processes = self.processes.borrow();
-                        let process =
-                            original(&processes, receipt.process).map_err(|e| self.error(e))?;
-                        receipt_bytes(
-                            &process.stdout_bytes,
-                            receipt.range.start,
-                            receipt.range.end,
-                        )
-                        .map(<[u8]>::to_vec)
-                        .map_err(|e| self.error(e))
-                    },
+                    || self.copy_receipt(&receipt),
                     || self.check_root(root),
                     || self.unchanged(true).map_err(|e| self.error(&e)),
                 )
