@@ -1049,6 +1049,68 @@ mod bulk_transport {
         path::PathBuf,
     };
 
+    #[test]
+    fn installed_query_uses_fresh_inner_identity_and_keeps_child_error() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        for (environment, fail) in [
+            ("inherited", false),
+            ("search-path", false),
+            ("search-path", true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let value = serde_json::json!({"key":"x".repeat(160),"fail":fail});
+            let query = serde_json::json!({
+                "root":root.path(),"environment":environment,
+                "program":env!("CARGO_BIN_EXE_chrono-test-cli-child"),
+                "operation":"bulk-query","input":value
+            });
+            let input = serde_json::to_vec(&query).unwrap();
+            let call = Exchange::new("installed-query-v1", &input, 128, 128, 4096, 4096).unwrap();
+            let mut env = BTreeMap::new();
+            call.configure(&mut env);
+            let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+                .current_dir(root.path())
+                .arg("installed-query-v1")
+                .envs(env)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(call.input(&input))
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            if fail {
+                assert_eq!(out.status.code(), Some(2));
+                assert!(out.stdout.is_empty());
+                assert!(
+                    String::from_utf8(out.stderr)
+                        .unwrap()
+                        .contains("query rejected after write")
+                );
+            } else {
+                assert_eq!(
+                    out.status.code(),
+                    Some(0),
+                    "{:?}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert_eq!(out.stdout.len(), 80);
+                assert_eq!(
+                    call.finish(out.stdout).unwrap(),
+                    serde_json::to_vec(&value).unwrap()
+                );
+            }
+        }
+    }
+
     fn start(input: &[u8], pipe: u64, max: u64) -> (Exchange, Receiver, PathBuf) {
         let call = Exchange::new("query", input, pipe, pipe, max, max).unwrap();
         let mut env = BTreeMap::from([(ENV.to_string(), "old".to_string())]);
