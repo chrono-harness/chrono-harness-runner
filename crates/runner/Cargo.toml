@@ -1,6 +1,6 @@
 [package]
 name = "chrono-harness"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
 publish = false
 description = "External judge transport and canonical harness check entry"
@@ -23,6 +23,7 @@ test = false
 bench = false
 
 [dependencies]
+chrono-bulk.workspace = true
 chrono-identifiers.workspace = true
 chrono-verifier.workspace = true
 serde_yaml_ng = "=0.10.0"

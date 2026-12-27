@@ -24,6 +24,47 @@ Apply original access policy. If evidence is restricted, expired or missing, omi
 
 ## Execute and observe commands
 
+### Local bulk queries
+
+Use [chrono-bulk](crates/bulk/src/lib.rs) at **both** ends of a one-shot JSON query.
+The caller creates an `Exchange` with the final request, each pipe budget and each
+logical size limit. Pass `configure` to the immediate child's environment and send
+`input` through the usual command. The receiver calls `Receiver::from_env` with
+the operation and its own limits, reads once, runs the original decoder and sends
+the encoded result with `write`. Without an offer the original protocol applies.
+Check the process outcome before `finish`. Drop the exchange on any failure.
+Never retry the command to switch channels.
+
+Each direction uses a file at 64 MiB or above, or above the smaller pipe budget.
+The caller owns a private temporary directory even for inline traffic. File mode
+requires room for an 80-byte `chrono-bulk-v1 ` SHA-256 receipt on that stream.
+That prefix is reserved. Fixed names, private permissions, one link, observed
+device and inode, operation, original request identity and byte length bind the
+receipt. Each peer can impose a smaller logical limit than 256 MiB. Existing
+command, Git and business limits still apply. Use matched endpoints before
+enabling large values. The command record contains the actual transport bytes.
+
+The `CHRONO_BULK_V1` offer belongs to one operation. Replace or remove it for
+nested queries. Runner sets `CHRONO_BULK_DATA_SHA256` to the digest of its
+data offer. If an evaluator forwards the unchanged offer to a different Runner
+service, the service uses its own ordinary streams. A new offer or one addressed
+to that service must pass normal validation before use.
+An opted-in `installed-query-v1` opens a separate exchange for
+its inner operation after selecting the environment. The first stage of
+`judge-pipeline` binds `prepare-command-v1`, including an adapter that replaces
+itself with another program. Subsequent data calls bind their own operation.
+The outer sealed judge request and recorded evidence keep their original limits.
+Prepared short checks advertise `ci_response_original` in their observations.
+If the final response exceeds the pipe budget or reaches 64 MiB, a supporting
+judge may return a short response with the content address, length and digest
+of the complete response. The single original is limited to 64 MiB, including
+the newline. Runner verifies both responses, archives the original and its
+dependencies, and keeps stdout exactly as received for replay.
+One-shot JSON calls to `compiler-output-v1`, `observed-tool-v1`,
+`source-coverage-v1` and `judge-evidence-v1` accept the same offer. Keep the
+final newline and the 128 MiB frame limit for evidence. Leave the offer unset
+for interactive sessions and the Cargo archive and executable selectors.
+
 Run these subcommands through `chrono-harness` from the working directory. Each of the first three accepts a JSON header of at most 1 MiB on the first stdin line and up to 64 MiB of raw child input after it.
 
 - `run-command-v1` accepts a CommandSpec with command, environment, timeout and output limits. Optionally pin the program with `expected_sha256`. On successful execution read one JSON line with `exit_code`, `stdout_length` and `stderr_length`, then raw stdout and stderr in order. Executor failures exit 2 with the original error on stderr.

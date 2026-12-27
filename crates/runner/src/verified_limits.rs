@@ -7,6 +7,10 @@ use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 
 #[cfg(verus_keep_ghost)]
+#[path = "../../bulk/src/lib.rs"]
+pub mod bulk;
+
+#[cfg(verus_keep_ghost)]
 #[path = "command_stream.rs"]
 mod command_stream;
 #[cfg(not(verus_keep_ghost))]
@@ -459,6 +463,30 @@ impl<'a> CapturedStreams<'a> {
 }
 
 pub const MAX_OUTPUT_BYTES: usize = 67_108_864;
+
+/// Only an unchanged offer addressed to a different data operation belongs to the parent.
+pub fn inherited_data_offer(scope: &str, digest: &str, target: &str, service: &str) -> (outer: bool)
+    ensures outer == (scope@ == digest@ && target@ != service@),
+{
+    str::eq(scope, digest) && !str::eq(target, service)
+}
+
+/// A complete short-check response may outgrow the pipe but must fit one original.
+pub fn addressed_response(offered: bool, unique: bool, bound: bool, bytes: u64, pipe: u64)
+    -> (valid: bool)
+    ensures valid == (offered && unique && bound && 0 < pipe <= 67108864
+        && bytes <= 67108864 && (bytes > pipe || bytes == 67108864)),
+{
+    offered && unique && bound && pipe > 0 && pipe <= 67_108_864
+        && bytes <= 67_108_864 && (bytes > pipe || bytes == 67_108_864)
+}
+
+pub fn original_response_matches(length: usize, expected: u64, newline: bool,
+    status_matches: bool, nested: bool) -> (valid: bool)
+    ensures valid == (length as int == expected as int && newline && status_matches && !nested),
+{
+    length as u64 == expected && newline && status_matches && !nested
+}
 
 pub fn valid_field(bytes: &[u8], key: bool) -> (ok: bool)
     ensures ok == ((!key || bytes.len() > 0) && forall|i:int| 0 <= i < bytes.len() ==>

@@ -30,6 +30,19 @@
 
 ## 执行命令和记录进程
 
+### 本地批量查询
+
+一次性 JSON 查询的两端都使用 [chrono-bulk](crates/bulk/src/lib.rs)。调用方用最终请求、各方向的管道预算和业务上限创建 `Exchange`，用 `configure` 设置直接子进程的环境，用原命令发送 `input`。接收方把操作名和自身上限交给 `Receiver::from_env`，读取一次后沿用原解码器，最后用 `write` 写出编码结果。未协商仍走原协议。调用方先核实进程终态，再用 `finish` 取回原始响应。失败时释放本次交换，禁止为切换通道重放命令。
+
+请求和响应各自达到 64 MiB 或超过较小管道预算时走文件。即使走管道也要为本次协商创建私有临时目录。文件方式要求对应流能装下 80 字节的 SHA-256 回执，保留前缀 `chrono-bulk-v1 `。校验固定文件名、私有访问权限、单一硬链接、设备号、inode、操作、原请求身份和字节长度。两端都能设定小于 256 MiB 的业务上限。命令、Git 和业务约束继续有效。发送大载荷前应先部署支持该协议的接收方。进程记录保留实际传输字节。
+
+`CHRONO_BULK_V1` 仅供当前操作使用。嵌套查询应替换或移除它。Runner 用 `CHRONO_BULK_DATA_SHA256` 记录发给数据操作的协商全文摘要。判官若把这份协商原样转交另一项 Runner 服务，该服务使用自己的普通输入输出。新协商或直接发给本服务的协商仍须通过完整验证。
+
+协商后的 `installed-query-v1` 在选择目标环境后为内部操作另建交换。`judge-pipeline` 的准备阶段统一绑定 `prepare-command-v1`，允许适配器原地替换为另一程序。后续数据命令绑定各自的操作名。外层判官密封请求和证据保留原有上限。
+
+已准备的短检查通过 `ci_response_original` 声明接收能力。最终响应超过管道预算或达到 64 MiB 时，判官可返回含完整响应路径、长度与摘要的短响应。单件原件连同末尾换行仍受 64 MiB 限制。Runner 分别核验两份响应，归档完整原件及其依赖，保留进程实际写入的标准输出供回放。
+一次性 JSON 查询 `compiler-output-v1`、`observed-tool-v1`、`source-coverage-v1` 与 `judge-evidence-v1` 支持同一协商。证据帧仍包含末尾换行且不超过 128 MiB。持续交互的会话、Cargo 归档与可执行文件选择不设置该变量。
+
 `chrono-harness run-command-v1` 在当前目录按宿主提供的命令、环境、时限和输出限额运行外部程序。stdin 第一行是 JSON CommandSpec，另可提供 `expected_sha256` 固定程序身份。其余字节原样送入子进程。命令头最多 1 MiB，输入最多 64 MiB。执行成功后，首行 JSON 含 `exit_code`、`stdout_length` 和 `stderr_length`，随后依次为原始 stdout 和 stderr。执行器失败返回 2，在 stderr 输出原错误。
 
 `chrono-harness observed-command-v1` 用于发布流程的实时转发和进程回执。请求首行含 `command`、`expected_sha256`、`timeout: {"secs": ..., "nanos": ...}`，其余字节是原 stdin。大小限制同上。回复每帧为一个类型字节、八字节大端长度和载荷。O 和 E 分别是当场读取的有界 stdout、stderr。唯一末帧 T 是 JSON，含两流的长度、SHA-256、完整性标记、实际 PID、执行身份、退出码、信号和执行错误。启动前失败或传输错误在 stderr 报告，程序退出 2。
