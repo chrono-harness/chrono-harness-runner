@@ -1079,24 +1079,43 @@ fn unit_registry_uses_the_producing_platform_at_both_endpoints() {
     bad_binding["source_binding"]["sha256"] = json!(null);
     let mut bad_selector = operation.clone();
     bad_selector["source_selection"]["sha256"] = json!("b".repeat(64));
-    let mut frames = Vec::new();
-    for request in [
+    let mut bad_entry = operation.clone();
+    bad_entry["source_selection"]["path"] = json!(CONFIG);
+    let mut first = bad_binding.clone();
+    first["source_selection"] = Value::Null;
+    let mut no_selected = operation.clone();
+    no_selected["source_selection"]["config_path"] = Value::Null;
+    no_selected["source_binding"]["program"] = Value::Null;
+    let mut no_program = bad_selector.clone();
+    no_program["source_binding"]["program"] = Value::Null;
+    let snapshots = |requests: &[Value]| {
+        let mut frames = Vec::new();
+        for request in requests {
+            serde_json::to_writer(&mut frames, request).unwrap();
+            frames.push(b'\n');
+        }
+        let mut output = Vec::new();
+        chrono_harness::git_facts_session::serve(&h.root, frames.as_slice(), &mut output).unwrap();
+        let replies: Vec<Result<Value, String>> = std::str::from_utf8(&output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), requests.len());
+        assert_eq!(replies[0], Ok(json!({"bound":true})));
+        replies
+    };
+    let replies = snapshots(&[
         json!({"mode":"config","config":SELECTOR,"base":base,"candidate":candidate}),
         operation,
         base_read,
         bad_binding,
         bad_selector,
-    ] {
-        serde_json::to_writer(&mut frames, &request).unwrap();
-        frames.push(b'\n');
-    }
-    let mut output = Vec::new();
-    chrono_harness::git_facts_session::serve(&h.root, frames.as_slice(), &mut output).unwrap();
-    let replies: Vec<Result<Value, String>> = std::str::from_utf8(&output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+        bad_entry,
+        first,
+        no_selected,
+        no_program,
+    ]);
     let native = replies[1].as_ref().unwrap();
     assert_eq!(native["effective_path"], source_path);
     assert_eq!(native["values"][source_path], foreign);
@@ -1105,6 +1124,21 @@ fn unit_registry_uses_the_producing_platform_at_both_endpoints() {
     assert_eq!(direct["effective_path"], SELECTOR);
     assert_eq!(direct["selection"], Value::Null);
     assert!(replies[3].is_err() && replies[4].is_err());
+    let changed = "unit Git binding differs from the fixed candidate selector";
+    assert_eq!(
+        replies[3..]
+            .iter()
+            .map(|r| r.as_ref().unwrap_err().as_str())
+            .collect::<Vec<_>>(),
+        [
+            "unit Git digest missing",
+            changed,
+            changed,
+            "unit selector platform missing",
+            "unit configuration path missing",
+            "unit Git program missing",
+        ]
+    );
     for (snap, valid) in [(native, true), (direct, true), (native, false)] {
         let mut source = snap["selection"].clone();
         if !valid {
@@ -1136,7 +1170,19 @@ fn unit_registry_uses_the_producing_platform_at_both_endpoints() {
     )
     .unwrap();
     select(&h, &historical_selector);
+    let fixed_selector = sha256(&fs::read(h.root.join(SELECTOR)).unwrap());
     let candidate = commit(&h);
+    let extra = ".chrono-harness/foreign-tool.json";
+    let tool_digest = "e".repeat(64);
+    let separate = json!({"schema":"chrono-git-configs/v3","platforms":{
+        "foreign-native":{"program":program,"configurations":[
+            {"sha256":digest,"path":source_path,"registry_path":source_path},
+            {"sha256":tool_digest,"path":extra,"registry_path":source_path}
+        ]}
+    }});
+    select(&h, &separate);
+    let separate_digest = sha256(&fs::read(h.root.join(SELECTOR)).unwrap());
+    let separated = commit(&h);
     foreign["schema_version"] = json!(5);
     foreign["environment"]["inputs"][0]
         .as_object_mut()
@@ -1164,25 +1210,14 @@ fn unit_registry_uses_the_producing_platform_at_both_endpoints() {
     extra_path["source_selection"]["registry_path"] = json!(CONFIG);
     let mut forged = request.clone();
     forged["source_selection"]["sha256"] = json!("b".repeat(64));
-    let mut frames = Vec::new();
-    for frame in [
+    let replies = snapshots(&[
         json!({"mode":"config","config":SELECTOR,"base":candidate,"candidate":migrated}),
         request,
         historical,
         wrong_path,
         extra_path,
         forged,
-    ] {
-        serde_json::to_writer(&mut frames, &frame).unwrap();
-        frames.push(b'\n');
-    }
-    let mut output = Vec::new();
-    chrono_harness::git_facts_session::serve(&h.root, frames.as_slice(), &mut output).unwrap();
-    let replies: Vec<Result<Value, String>> = std::str::from_utf8(&output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    ]);
     assert_eq!(replies.len(), 6);
     for reply in &replies[1..3] {
         let snapshot = reply.as_ref().unwrap();
@@ -1190,6 +1225,70 @@ fn unit_registry_uses_the_producing_platform_at_both_endpoints() {
         assert_eq!(snapshot["selection"]["platform"], "foreign-native");
     }
     assert!(replies[3..].iter().all(Result::is_err));
+    let wrong = "unit configuration path differs from its candidate platform";
+    assert_eq!(replies[3].as_ref().unwrap_err(), wrong);
+    assert_eq!(replies[4].as_ref().unwrap_err(), wrong);
+    assert_eq!(replies[5].as_ref().unwrap_err(), changed);
+
+    // Use the current reader against the original v2 candidate, not today's
+    // v1 selection. No process may execute the foreign platform's program.
+    let original = json!({"op":"unit-registry-snapshot","endpoint":"candidate",
+        "source_selection":{"schema":"chrono-git-config-selection/v1","path":SELECTOR,
+            "platform":"foreign-native","config_path":source_path,"sha256":fixed_selector},
+        "source_binding":{"program":program,"sha256":digest}});
+    let mut unknown = original.clone();
+    unknown["source_binding"]["sha256"] = json!("d".repeat(64));
+    let mut null = original.clone();
+    null["source_selection"]["registry_path"] = Value::Null;
+    let mut wrong_program = unknown.clone();
+    wrong_program["source_binding"]["program"] = json!("other");
+    let replies = snapshots(&[
+        json!({"mode":"config","config":SELECTOR,"base":base,"candidate":candidate}),
+        original,
+        unknown,
+        null,
+        wrong_program,
+    ]);
+    assert_eq!(replies.len(), 5);
+    let original = replies[1].as_ref().unwrap();
+    assert_eq!(original["effective_path"], source_path);
+    assert_eq!(original["values"][source_path]["schema_version"], 4);
+    assert_eq!(
+        replies[2].as_ref().unwrap_err(),
+        "unit Git digest is not registered"
+    );
+    assert_eq!(
+        replies[3].as_ref().unwrap_err(),
+        "unit Git digest or configuration path differs from its candidate row"
+    );
+    assert_eq!(replies[4].as_ref().unwrap_err(), changed);
+
+    // The second executable selects the first row's registry at both endpoints.
+    let separate = json!({"op":"unit-registry-snapshot","endpoint":"candidate",
+        "source_selection":{"schema":"chrono-git-config-selection/v1","path":SELECTOR,
+            "platform":"foreign-native","config_path":extra,"registry_path":source_path,
+            "sha256":separate_digest},
+        "source_binding":{"program":program,"sha256":tool_digest}});
+    let mut previous = separate.clone();
+    previous["endpoint"] = json!("base");
+    let mut mismatch = separate.clone();
+    mismatch["source_selection"]["registry_path"] = json!(extra);
+    let replies = snapshots(&[
+        json!({"mode":"config","config":SELECTOR,"base":candidate,"candidate":separated}),
+        separate,
+        previous,
+        mismatch,
+    ]);
+    for reply in &replies[1..3] {
+        let snapshot = reply.as_ref().unwrap();
+        assert_eq!(snapshot["effective_path"], source_path);
+        assert_eq!(snapshot["selection"]["platform"], "foreign-native");
+        assert_eq!(snapshot["values"][source_path]["schema_version"], 4);
+    }
+    assert_eq!(
+        replies[3].as_ref().unwrap_err(),
+        "unit Git digest or configuration path differs from its candidate row"
+    );
 }
 
 #[cfg(test)]

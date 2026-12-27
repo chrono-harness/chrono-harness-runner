@@ -35,6 +35,7 @@ use serde_json::{Value, json as value};
 use std::{fs, path::Path};
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary bc5998f802c07026d9a293ddb528c834e4b91f2c565f9ad982596a13b2cb1514 Project the optional schema text from serde_json into classify_git_config_schema.
 pub(crate) fn config_schema(config: &Value) -> GitConfigSchema {
     classify_git_config_schema(config["schema"].as_str())
 }
@@ -64,12 +65,8 @@ pub(crate) struct Selection {
     pub registry_path: String,
 }
 
-#[derive(Clone, Copy)]
 #[cfg(not(verus_keep_ghost))]
-pub(crate) struct RegistryTarget<'a> {
-    pub path: &'a str,
-    pub platform: Option<&'a str>,
-}
+pub(crate) use crate::verified_git_binding::unit::RegistryTarget;
 
 /// The identity of the configuration used by a fixed endpoint.  `entry_path`
 /// is always the path supplied by the caller; `effective_path` is the direct
@@ -458,63 +455,52 @@ pub(crate) fn identity_for_selection(
 /// Bind the source job's selection to the original candidate before using its
 /// declared registry path to select historical data.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 74706f20f7cbd8ae63f6743d6fa6dc883345642b243266f976a4dafde49f0283 Supply parsed JSON, the selector byte digest and validated unique rows to unit_binding, resolve_unit_target and select_git_target.
 pub(crate) fn unit_target<'a>(
     entry: &str,
     selector_bytes: &[u8],
     selection: &'a Value,
     binding: &'a Value,
 ) -> Result<RegistryTarget<'a>, String> {
+    use crate::verified_git_binding::{
+        select_git_target,
+        unit::{UnitSelector, resolve_unit_target, unit_binding},
+    };
+
     let config = json(selector_bytes)?;
-    let schema = config_schema(&config);
-    let platform = selection["platform"]
-        .as_str()
-        .ok_or("unit selector platform missing")?;
-    let digest = binding["sha256"]
-        .as_str()
-        .ok_or("unit Git digest missing")?;
-    let selected = selection["config_path"]
-        .as_str()
-        .ok_or("unit configuration path missing")?;
-    let host = &config["platforms"][platform];
-    let program = binding["program"]
-        .as_str()
-        .ok_or("unit Git program missing")?;
-    if !schema.is_selector()
-        || selection["schema"] != "chrono-git-config-selection/v1"
-        || selection["path"] != entry
-        || selection["sha256"] != sha256(selector_bytes)
-    {
-        return Err("unit Git binding differs from the fixed candidate selector".into());
-    }
-    if matches!(schema, GitConfigSchema::V1) {
-        if host.as_str() != Some(selected) || selection.get("registry_path").is_some() {
-            return Err("unit configuration path differs from its candidate platform".into());
-        }
-        return Ok(RegistryTarget {
-            path: selected,
-            platform: Some(platform),
-        });
-    }
-    if host["program"] != program {
-        return Err("unit Git binding differs from the fixed candidate selector".into());
-    }
-    identity_targets(host, schema.has_registry_path())?;
-    let mut rows = host["configurations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["sha256"] == digest);
-    let row = rows.next().ok_or("unit Git digest is not registered")?;
-    if rows.next().is_some()
-        || row["path"] != selected
-        || row.get("registry_path") != selection.get("registry_path")
-    {
-        return Err("unit Git digest or configuration path differs from its candidate row".into());
-    }
-    Ok(RegistryTarget {
-        path: selection["registry_path"].as_str().unwrap_or(selected),
-        platform: Some(platform),
-    })
+    let unit = unit_binding(
+        selection["platform"].as_str(),
+        binding["sha256"].as_str(),
+        selection["config_path"].as_str(),
+        binding["program"].as_str(),
+    )?;
+    let host = &config["platforms"][unit.platform];
+    let selector = UnitSelector {
+        schema: config_schema(&config),
+        entry,
+        digest: &sha256(selector_bytes),
+        observed_schema: selection["schema"].as_str(),
+        observed_entry: selection["path"].as_str(),
+        observed_digest: selection["sha256"].as_str(),
+        platform_path: host.as_str(),
+        platform_program: host["program"].as_str(),
+    };
+    resolve_unit_target(
+        unit,
+        selector,
+        selection.get("registry_path").map(Value::as_str),
+        |digest, version3| {
+            // identity_targets already rejects duplicate digests and malformed rows.
+            identity_targets(host, version3)?;
+            let rows = host["configurations"].as_array().unwrap();
+            Ok(
+                select_git_target(&JsonTargetRows(rows), Some(digest), None).map(|index| {
+                    let row = &rows[index];
+                    (row["path"].as_str().unwrap(), row["registry_path"].as_str())
+                }),
+            )
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
