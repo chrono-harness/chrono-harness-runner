@@ -1076,6 +1076,19 @@ fn captured_registry_binds_the_source_and_returns_the_effective_policy() {
         (CONFIG):{"schema_version":5}});
     let expected = json!({"entry_path":SELECTOR,"effective_path":CONFIG,"selection":source});
     assert_eq!(identify(&docs, &source), Ok(expected.clone()));
+    // All platforms are checked, even when the selected one is valid.
+    for (unused, error) in [
+        (SELECTOR, "Git config selector cannot select itself"),
+        ("../bad", "invalid relative path: \"../bad\""),
+        (
+            "outside",
+            "Git config selector paths must reside in .chrono-harness/",
+        ),
+    ] {
+        let mut invalid = docs.clone();
+        invalid[SELECTOR]["platforms"]["unused"] = json!(unused);
+        assert_eq!(identify(&invalid, &source), Err(error.into()));
+    }
     assert_eq!(
         identify(&docs, &json!({"platform":null})),
         Err("source registry platform missing".into())
@@ -1120,6 +1133,74 @@ fn captured_registry_binds_the_source_and_returns_the_effective_policy() {
         identify(&docs, &v3),
         Ok(json!({"entry_path":SELECTOR,"effective_path":CONFIG,"selection":v3}))
     );
+    let mut swapped = docs.clone();
+    swapped[SELECTOR]["platforms"]["foreign"]["configurations"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    assert_eq!(identify(&swapped, &v3), identify(&docs, &v3));
+
+    // Historical bindings must select by id and reject an ambiguous tool
+    // before the malformed input table can affect the diagnostic.
+    let mut historical = docs.clone();
+    let tools = json!([{"id":"other","program":"/wrong"},
+                       {"id":"git","program":program}, {}]);
+    let files = json!([null, {"id":"bin","location":program,"sha256":digest}]);
+    historical[CONFIG]["tools"] = tools.clone();
+    historical[CONFIG]["environment"]["inputs"] = files.clone();
+    assert_eq!(
+        identify(&historical, &v3),
+        Ok(json!({"entry_path":SELECTOR,"effective_path":CONFIG,"selection":v3}))
+    );
+    for (key, rows, inputs, expected) in [
+        (
+            json!("git"),
+            json!([tools[1], tools[0], tools[1]]),
+            Value::Null,
+            "ambiguous historical reference",
+        ),
+        (
+            json!("git"),
+            json!([tools[0]]),
+            Value::Null,
+            "missing historical reference",
+        ),
+        (
+            Value::Null,
+            Value::Null,
+            files.clone(),
+            "missing historical reference",
+        ),
+        (
+            json!("git"),
+            Value::Null,
+            files.clone(),
+            "historical reference array",
+        ),
+        (
+            json!("git"),
+            tools.clone(),
+            json!([files[1], null, files[1]]),
+            "ambiguous historical reference",
+        ),
+        (
+            json!("git"),
+            tools.clone(),
+            json!([{"id":false}]),
+            "missing historical reference",
+        ),
+        (
+            json!("git"),
+            tools.clone(),
+            json!({}),
+            "historical reference array",
+        ),
+    ] {
+        historical[CONFIG]["facts_git"]["tool"] = key;
+        historical[CONFIG]["tools"] = rows;
+        historical[CONFIG]["environment"]["inputs"] = inputs;
+        assert_eq!(identify(&historical, &v3), Err(expected.into()));
+    }
     // A different failure in the same JSON document must not replace
     // the first bad field. Reject bad registry links even on unused rows.
     let mut broken = docs.clone();

@@ -1294,10 +1294,16 @@ spec fn unique_match_index<R: UniqueMatchRows>(rows: &R, index: int) -> bool {
         && forall|j: int| 0 <= j < rows.count() && j != index ==> !#[trigger] rows.matches(j)
 }
 
-fn unique_matching_index<R: UniqueMatchRows>(rows: &R) -> (out: Option<usize>)
+/// Historical policy errors distinguish an absent id from two matching rows.
+/// Active bindings and captured path selection reject both in the same way.
+enum Matches { Missing, One(usize), Ambiguous }
+
+fn scan_matches<R: UniqueMatchRows>(rows: &R) -> (out: Matches)
     ensures match out {
-        Some(index) => unique_match_index(rows, index as int),
-        None => forall|i: int| !#[trigger] unique_match_index(rows, i),
+        Matches::One(index) => unique_match_index(rows,index as int),
+        Matches::Missing => forall|i:int| 0 <= i < rows.count() ==> !#[trigger] rows.matches(i),
+        Matches::Ambiguous => exists|i:int,j:int| 0 <= i < j < rows.count()
+            && #[trigger] rows.matches(i) && #[trigger] rows.matches(j),
     },
 {
     let count = rows.len();
@@ -1313,25 +1319,43 @@ fn unique_matching_index<R: UniqueMatchRows>(rows: &R) -> (out: Option<usize>)
         if rows.matched(i) {
             if let Some(_first) = selected {
                 assert(rows.matches(_first as int));
-                assert forall|j: int| !#[trigger] unique_match_index(rows, j) by {
-                    if j == i { assert(_first < j && rows.matches(_first as int)); }
-                    else { assert(rows.matches(i as int)); }
-                }
-                return None;
+                return Matches::Ambiguous;
             }
             selected = Some(i);
         }
         i += 1;
     }
     match selected {
-        Some(_index) => { assert(unique_match_index(rows, _index as int)); },
-        None => {
-            assert forall|j: int| !#[trigger] unique_match_index(rows, j) by {
-                if 0 <= j < rows.count() { assert(!rows.matches(j)); }
+        Some(index) => Matches::One(index),
+        None => Matches::Missing,
+    }
+}
+
+fn unique_matching_index<R: UniqueMatchRows>(rows: &R) -> (out: Option<usize>)
+    ensures match out {
+        Some(index) => unique_match_index(rows, index as int),
+        None => forall|i: int| !#[trigger] unique_match_index(rows, i),
+    },
+{
+    match scan_matches(rows) {
+        Matches::One(index) => Some(index),
+        Matches::Missing => {
+            assert forall|i:int| !#[trigger] unique_match_index(rows,i) by {
+                if 0 <= i < rows.count() { assert(!rows.matches(i)); }
             }
+            None
+        },
+        Matches::Ambiguous => {
+            proof {
+                let (i,j) = choose|i:int,j:int| 0 <= i < j < rows.count()
+                    && #[trigger] rows.matches(i) && #[trigger] rows.matches(j);
+                assert forall|k:int| !#[trigger] unique_match_index(rows,k) by {
+                    if k == i { assert(rows.matches(j)); } else { assert(rows.matches(i)); }
+                }
+            }
+            None
         },
     }
-    selected
 }
 
 /// 外部 JSON 观察仅提供原数组长度及指定行的完整 id 文本。
@@ -1379,6 +1403,73 @@ impl<R: BindingReferenceRows> UniqueMatchRows for BindingMatches<'_, R> {
             None => false,
         }
     }
+}
+
+pub open spec fn historical_result<R: BindingReferenceRows>(
+    id: Option<&str>, rows: Option<&R>, out: Result<usize, &str>,
+) -> bool {
+    match (id, rows) {
+        (None, _) => out == Err::<usize,&str>("missing historical reference"),
+        (_, None) => out == Err::<usize,&str>("historical reference array"),
+        (Some(key), Some(r)) => match out {
+            Ok(i) => unique_binding_reference_index(r,key,i as int),
+            Err(e) => (e == "missing historical reference"
+                    && forall|i:int| 0 <= i < r.count() ==> !#[trigger] binding_reference_matches(r,i,key))
+                || (e == "ambiguous historical reference"
+                    && exists|i:int,j:int| 0 <= i < j < r.count()
+                        && #[trigger] binding_reference_matches(r,i,key)
+                        && #[trigger] binding_reference_matches(r,j,key)),
+        },
+    }
+}
+
+fn historical_reference<R: BindingReferenceRows>(id: Option<&str>, rows: Option<&R>)
+    -> (out: Result<usize, &'static str>)
+    ensures historical_result(id,rows,out),
+{
+    let Some(key) = id else { return Err("missing historical reference"); };
+    let Some(r) = rows else { return Err("historical reference array"); };
+    let observed = BindingMatches { rows: r, id: key };
+    assert forall|i:int| #[trigger] observed.matches(i) == binding_reference_matches(r,i,key) by {}
+    match scan_matches(&observed) {
+        Matches::One(index) => {
+            proof {
+                reveal(unique_match_index);
+                assert forall|i:int| 0 <= i < r.count() && i != index implies
+                    !#[trigger] binding_reference_matches(r,i,key) by { assert(!observed.matches(i)); }
+            }
+            Ok(index)
+        },
+        Matches::Missing => {
+            assert forall|i:int| 0 <= i < r.count() implies
+                !#[trigger] binding_reference_matches(r,i,key) by { assert(!observed.matches(i)); }
+            Err("missing historical reference")
+        },
+        Matches::Ambiguous => {
+            proof {
+                let (i,j) = choose|i:int,j:int| 0 <= i < j < observed.count()
+                    && #[trigger] observed.matches(i) && #[trigger] observed.matches(j);
+                assert(binding_reference_matches(r,i,key) && binding_reference_matches(r,j,key));
+            }
+            Err("ambiguous historical reference")
+        },
+    }
+}
+
+/// Resolve the tool first. An input error cannot replace a tool error.
+pub fn historical_rows<R: BindingReferenceRows>(
+    tool: Option<&str>, tools: Option<&R>, input: Option<&str>, inputs: Option<&R>,
+) -> (out: Result<(usize,usize), &'static str>)
+    ensures match out {
+        Ok((i,j)) => historical_result(tool,tools,Ok(i)) && historical_result(input,inputs,Ok(j)),
+        Err(e) => historical_result(tool,tools,Err(e))
+            || ((exists|i:usize| #[trigger] historical_result(tool,tools,Ok(i)))
+                && historical_result(input,inputs,Err(e))),
+    },
+{
+    let i = match historical_reference(tool,tools) { Ok(i) => i, Err(e) => return Err(e) };
+    let j = match historical_reference(input,inputs) { Ok(j) => j, Err(e) => return Err(e) };
+    Ok((i,j))
 }
 
 /// 缺数组先报原错误；成功索引唯一且保留原位置，零项／多项均返回无唯一引用。

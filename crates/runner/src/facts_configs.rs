@@ -336,23 +336,17 @@ pub(crate) fn resolve_target(
     if let Some((program, hash)) = identity {
         // Historical selectors are data only. Check their original links
         // without granting the historical policy execution authority.
-        let lookup = |rows: &Value, name: &str| -> Result<Value, String> {
-            let key = selected_config["facts_git"][name]
-                .as_str()
-                .ok_or("missing historical reference")?;
-            let mut matches = rows
-                .as_array()
-                .ok_or("historical reference array")?
-                .iter()
-                .filter(|row| row["id"] == key);
-            let first = matches.next().ok_or("missing historical reference")?;
-            if matches.next().is_some() {
-                return Err("ambiguous historical reference".into());
-            }
-            Ok(first.clone())
-        };
-        let tool = lookup(&selected_config["tools"], "tool")?;
-        let input = lookup(&selected_config["environment"]["inputs"], "input")?;
+        use crate::facts_inputs::JsonBindingReferences;
+        let tools = &selected_config["tools"];
+        let inputs = &selected_config["environment"]["inputs"];
+        let (tool, input) = crate::verified_git_binding::historical_rows(
+            selected_config["facts_git"]["tool"].as_str(),
+            tools.as_array().map(|v| JsonBindingReferences(v)).as_ref(),
+            selected_config["facts_git"]["input"].as_str(),
+            inputs.as_array().map(|v| JsonBindingReferences(v)).as_ref(),
+        )?;
+        let tool = &tools[tool];
+        let input = &inputs[input];
         admit_selector_binding(
             program,
             hash,
@@ -527,6 +521,7 @@ fn identity_targets(host: &Value, version3: bool) -> Result<Vec<&str>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9fbab6f1578ceee32d6e4d6403036a40c48ae1d69be1e270612d7343650fbc2b Forward the path and optional entry to admit_complete_selector_host_path and use the native error renderer.
 fn host_path(path: &str, entry: Option<&str>) -> Result<(), String> {
     crate::verified_git_binding::admit_complete_selector_host_path(path, entry)
         .map_err(render_selector_path_error)
@@ -579,10 +574,12 @@ struct JsonTargetRows<'a>(&'a [Value]);
 
 #[cfg(not(verus_keep_ghost))]
 impl crate::verified_git_binding::GitTargetRows for JsonTargetRows<'_> {
+    // verus-boundary 88025b3ff8352f2dd17e9fdd83d25dd2e27240a3533e98e72fb882771e6654c6 Borrow the length of the validated JSON configuration array for select_git_target.
     fn len(&self) -> usize {
         self.0.len()
     }
 
+    // verus-boundary 297cc4611a7dda8071fbb5c6eb6535885209eff128f23b4134cce3a2b3cb4045 Read the requested digest or path string at the original index supplied by find_target.
     fn text(
         &self,
         index: usize,
