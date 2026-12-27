@@ -486,13 +486,16 @@ pub fn acquire_registry_blobs(
     error: impl Fn(&str) -> String,
 ) -> Result<Vec<RegistryBlob>, String> {
     facts::full_oid(oid)?;
-    let mut unique = BTreeSet::new();
-    for path in paths {
-        crate::relative_path(path)?;
-        if !unique.insert(path) {
-            return Err(error("duplicate registered blob path"));
+    verified_git_binding::registry_paths(
+        paths,
+        &mut crate::facts_configs::SeenSelectorText::default(),
+    )
+    .map_err(|failure| match failure {
+        verified_git_binding::SelectorPathError::InvalidRelative(path) => {
+            format!("invalid relative path: {path:?}")
         }
-    }
+        verified_git_binding::SelectorPathError::Message(message) => error(message),
+    })?;
     let mut acquired = vec![];
     // The longest supported metadata header is 64 hex bytes, a blob
     // type, a 20-digit length and LF. Tiny declared limits remain usable.
@@ -507,21 +510,13 @@ pub fn acquire_registry_blobs(
             .map(|path| format!("{oid}:{path}\n"))
             .collect::<String>();
         let (_, metadata) = git(&["cat-file", "--batch-check"], input.as_bytes())?;
-        let parse = || -> Result<Vec<(BlobObject, usize)>, String> {
-            let text = std::str::from_utf8(&metadata).map_err(|_| "non UTF-8 batch metadata")?;
-            let rows = text
-                .strip_suffix('\n')
-                .ok_or("missing batch metadata terminator")?
-                .split('\n')
-                .collect::<Vec<_>>();
-            if rows.len() != paths.len() {
-                return Err("batch metadata count mismatch".into());
-            }
-            rows.iter()
-                .map(|row| BlobObject::parse(row, oid.len()).map(|object| (object, row.len() + 1)))
-                .collect()
-        };
-        let objects = parse().map_err(|e| error(&e))?;
+        let decoded = std::str::from_utf8(&metadata).ok().map(|text| {
+            text.strip_suffix('\n')
+                .map(|rows| rows.split('\n').collect())
+        });
+        let objects =
+            git_objects::registry_metadata(decoded, paths.len(), oid.len(), BlobObject::parse)
+                .map_err(|e| error(&e))?;
         let mut first = 0;
         while first < paths.len() {
             let (end, single) = git_objects::registry_group(&objects, first, limit);

@@ -224,6 +224,80 @@ pub(crate) fn batch_payload<'a>(stream: &'a [u8], offset: usize, header: &[u8], 
     Ok((start,stop,bytes))
 }
 
+/// The decoder supplies UTF-8 lines without their final LF. Each line
+/// therefore has room for the terminator in the original response.
+#[verifier::prophetic]
+pub(crate) open spec fn parsed_rows<'a, F: Fn(&'a str,usize)->Result<BlobObject,String>>(
+    rows:Seq<&'a str>, width:usize, parse:F, objects:Seq<(BlobObject,usize)>,
+) -> bool {
+    objects.len() <= rows.len() && forall|i:int| 0 <= i < objects.len() ==>
+        #[trigger] parse.ensures((rows[i],width),Ok::<BlobObject,String>(objects[i].0))
+        && objects[i].1 == rows[i].spec_bytes().len() + 1
+}
+
+/// Validate the entire envelope before interpreting the first object.
+/// The caller uses each original header length for the output budget.
+pub(crate) fn registry_metadata<'a,F>(
+    decoded:Option<Option<Vec<&'a str>>>, count:usize, width:usize, parse:F,
+) -> (out:Result<Vec<(BlobObject,usize)>,String>)
+    where F: Fn(&'a str,usize)->Result<BlobObject,String>,
+    requires forall|i:int| decoded is Some && decoded.unwrap() is Some &&
+        0 <= i < decoded.unwrap().unwrap().len() ==>
+            parse.requires((#[trigger] decoded.unwrap().unwrap()@[i],width)) &&
+            decoded.unwrap().unwrap()@[i].spec_bytes().len() < usize::MAX,
+    ensures match decoded {
+        None => out matches Err(e) && e@ == "non UTF-8 batch metadata"@,
+        Some(None) => out matches Err(e) && e@ == "missing batch metadata terminator"@,
+        Some(Some(rows)) => if rows.len() != count {
+            out matches Err(e) && e@ == "batch metadata count mismatch"@
+        } else {
+            match out {
+                Ok(objects) => objects.len() == count && parsed_rows(rows@,width,parse,objects@),
+                Err(e) => exists|prior:Seq<(BlobObject,usize)>| prior.len() < count &&
+                    #[trigger] parsed_rows(rows@,width,parse,prior) &&
+                    parse.ensures((rows@[prior.len() as int],width),Err::<BlobObject,String>(e)),
+            }
+        },
+    },
+{
+    let rows = match decoded {
+        None => return Err("non UTF-8 batch metadata".to_string()),
+        Some(None) => return Err("missing batch metadata terminator".to_string()),
+        Some(Some(lines)) => lines,
+    };
+    if rows.len() != count {
+        return Err("batch metadata count mismatch".to_string());
+    }
+    let mut objects = Vec::with_capacity(count);
+    while objects.len() < count
+        invariant decoded == Some(Some(rows)), rows.len() == count, parsed_rows(rows@,width,parse,objects@),
+            forall|j:int| 0 <= j < count ==> parse.requires((#[trigger] rows@[j],width)) &&
+                rows@[j].spec_bytes().len() < usize::MAX,
+        decreases count - objects.len(),
+    {
+        let ghost prior = objects@;
+        let line = rows[objects.len()];
+        let parsed = parse(line,width);
+        assert(parse.ensures((line,width),parsed));
+        let object = match parsed {
+            Err(e) => {
+                assert(parsed_rows(rows@,width,parse,prior));
+                return Err(e);
+            }
+            Ok(object) => object,
+        };
+        objects.push((object,line.as_bytes().len() + 1));
+        assert forall|j:int| 0 <= j < objects.len() implies
+            #[trigger] parse.ensures((rows@[j],width),Ok::<BlobObject,String>(objects@[j].0))
+            && objects@[j].1 == rows@[j].spec_bytes().len() + 1 by {
+            if j < prior.len() {
+                assert(parse.ensures((rows@[j],width),Ok::<BlobObject,String>(prior[j].0)));
+            }
+        }
+    }
+    Ok(objects)
+}
+
 pub(crate) fn batch_request(count: usize, limit: usize) -> (batch: bool)
     ensures batch == (3 <= count && (count * 91 <= limit || limit == usize::MAX)),
 {
