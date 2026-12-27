@@ -282,6 +282,158 @@ pub(crate) fn retained_result<'a>(input: &str, expected: &str, found: Option<&'a
     if identifiers::equal_text(input,expected) { Ok(found) }
     else { Err("registry batch differs from recorded Git input") }
 }
+pub(crate) open spec fn parsed_header(value: Result<BlobObject, String>)
+    -> Result<(Seq<char>, usize), Seq<char>>
+{
+    match value { Ok(o) => Ok((o.oid@, o.length)), Err(e) => Err(e@) }
+}
+
+pub(crate) open spec fn retained_bytes(value: Option<&[u8]>) -> Option<Seq<u8>> {
+    match value { Some(data) => Some(data@), None => None }
+}
+
+pub(crate) open spec fn retained_view(value: Result<Option<&[u8]>, String>)
+    -> Result<Option<Seq<u8>>, Seq<char>>
+{
+    match value { Ok(hit) => Ok(retained_bytes(hit)), Err(e) => Err(e@) }
+}
+
+/// A matching object is provisional until the remaining frames have been
+/// checked and all object names, including duplicates, bind the original stdin.
+pub(crate) open spec fn batch_record(
+    raw: Seq<u8>, wanted: Seq<char>, width: usize, expected: Seq<char>,
+    input: Seq<char>, hit: Option<Seq<u8>>,
+    parse: spec_fn(Seq<u8>, usize) -> Result<(Seq<char>, usize), Seq<char>>,
+    valid: spec_fn(Seq<char>, usize, Seq<u8>) -> bool,
+    digest: spec_fn(Seq<char>) -> Seq<char>,
+) -> Result<Option<Seq<u8>>, Seq<char>>
+    decreases raw.len(),
+{
+    let end = identifiers::header_line_end(raw);
+    if raw.len() == 0 {
+        if digest(input) == expected { Ok(hit) }
+        else { Err("registry batch differs from recorded Git input"@) }
+    } else if end < 0 || end >= raw.len() {
+        Err("incomplete batch header"@)
+    } else {
+        match parse(raw.take(end), width) {
+            Err(error) => Err(error),
+            Ok((id, size)) => {
+                let payload = raw.skip(end + 1);
+                if size > payload.len() {
+                    Err("incomplete batch blob"@)
+                } else if size == payload.len() || payload[size as int] != 10 {
+                    Err("invalid batch delimiter"@)
+                } else {
+                    let bytes = payload.take(size as int);
+                    if id == wanted && !valid(id, size, bytes) {
+                        Err("registry blob differs from fixed Git tree"@)
+                    } else {
+                        batch_record(payload.skip(size + 1), wanted, width, expected,
+                            input + id + seq!['\n'], if id == wanted { Some(bytes) } else { hit },
+                            parse, valid, digest)
+                    }
+                }
+            },
+        }
+    }
+}
+
+fn header_end(raw: &[u8]) -> (end: usize)
+    ensures end <= raw.len(), end == identifiers::header_line_end(raw@),
+{
+    let mut end = 0;
+    while end < raw.len() && raw[end] != 10
+        invariant end <= raw.len(), forall|i: int| 0 <= i < end ==> raw@[i] != 10,
+        decreases raw.len() - end,
+    { end += 1; }
+    proof { identifiers::header_line_end_is(raw@, end as int); }
+    end
+}
+
+pub(crate) fn read_recorded_batch<'a,P,V,D>(
+    raw: &'a [u8], wanted: &str, expected: &str, parse: P, valid: V, digest: D,
+    #[cfg(verus_keep_ghost)] Ghost(decode): Ghost<spec_fn(Seq<u8>, usize) -> Result<(Seq<char>, usize), Seq<char>>>,
+    #[cfg(verus_keep_ghost)] Ghost(check): Ghost<spec_fn(Seq<char>, usize, Seq<u8>) -> bool>,
+    #[cfg(verus_keep_ghost)] Ghost(hash): Ghost<spec_fn(Seq<char>) -> Seq<char>>,
+) -> (out: Result<Option<&'a [u8]>, String>)
+    where P: Fn(&[u8], usize) -> Result<BlobObject, String>,
+          V: Fn(&BlobObject, &[u8]) -> bool,
+          D: Fn(&str) -> String,
+    requires
+        forall|h: &[u8], w: usize| #[trigger] parse.requires((h,w)),
+        forall|h: &[u8], w: usize, r: Result<BlobObject, String>| #[trigger] parse.ensures((h,w),r)
+            ==> parsed_header(r) == decode(h@,w),
+        forall|o: &BlobObject, data: &[u8]| #[trigger] valid.requires((o,data)),
+        forall|o: &BlobObject, data: &[u8], b: bool| #[trigger] valid.ensures((o,data),b)
+            ==> b == check(o.oid@,o.length,data@),
+        forall|s: &str| #[trigger] digest.requires((s,)),
+        forall|s: &str, d: String| #[trigger] digest.ensures((s,),d) ==> d@ == hash(s@),
+    ensures retained_view(out) == batch_record(raw@, wanted@, wanted.spec_bytes().len() as usize,
+        expected@, Seq::empty(), None, decode, check, hash),
+{
+    let width = wanted.as_bytes().len();
+    let mut input = String::new();
+    let mut found = None;
+    let mut stream = raw;
+    let ghost answer = batch_record(raw@, wanted@, width, expected@, Seq::empty(), None,
+        decode, check, hash);
+    loop
+        invariant
+            width == wanted.spec_bytes().len(),
+            answer == batch_record(raw@, wanted@, width, expected@, Seq::empty(), None, decode, check, hash),
+            answer == batch_record(stream@, wanted@, width, expected@, input@,
+                retained_bytes(found), decode, check, hash),
+            forall|h: &[u8], w: usize| #[trigger] parse.requires((h,w)),
+            forall|h: &[u8], w: usize, r: Result<BlobObject, String>| #[trigger] parse.ensures((h,w),r)
+                ==> parsed_header(r) == decode(h@,w),
+            forall|o: &BlobObject, data: &[u8]| #[trigger] valid.requires((o,data)),
+            forall|o: &BlobObject, data: &[u8], b: bool| #[trigger] valid.ensures((o,data),b)
+                ==> b == check(o.oid@,o.length,data@),
+            forall|s: &str| #[trigger] digest.requires((s,)),
+            forall|s: &str, d: String| #[trigger] digest.ensures((s,),d) ==> d@ == hash(s@),
+        decreases stream.len(),
+    {
+        proof { reveal_with_fuel(batch_record, 1); }
+        if stream.is_empty() {
+            let actual = digest(input.as_str());
+            assert(actual@ == hash(input@));
+            return match retained_result(actual.as_str(), expected, found) {
+                Ok(value) => Ok(value),
+                Err(e) => Err(e.to_string()),
+            };
+        }
+        let end = header_end(stream);
+        if end == stream.len() { return Err("incomplete batch header".to_string()); }
+        let (header, _) = stream.split_at(end);
+        let parsed = parse(header, width);
+        assert(parsed_header(parsed) == decode(header@,width));
+        let object = match parsed { Ok(o) => o, Err(e) => return Err(e) };
+        let (_, payload) = stream.split_at(end + 1);
+        let (data, rest) = match retained_frame(payload, object.length) {
+            Ok(pair) => pair,
+            Err(e) => return Err(e.to_string()),
+        };
+        let ghost old_input = input@;
+        let ghost old_hit = found;
+        input.push_str(object.oid.as_str());
+        input.push_str("\n");
+        proof { reveal_strlit("\n"); }
+        let matches = |bytes: &'a [u8]| -> (b: bool)
+            ensures b == check(object.oid@,object.length,bytes@),
+        { valid(&object, bytes) };
+        found = match retain_object(wanted, object.oid.as_str(), found, data, matches) {
+            Ok(hit) => hit,
+            Err(e) => return Err(e.to_string()),
+        };
+        assert(input@ =~= old_input + object.oid@ + seq!['\n']);
+        assert(retained_bytes(found) == if object.oid@ == wanted@ { Some(data@) } else { retained_bytes(old_hit) });
+        assert(object.oid@ == wanted@ ==> check(object.oid@, object.length, data@));
+        assert(answer == batch_record(rest@, wanted@, width, expected@, input@, retained_bytes(found), decode, check, hash));
+        stream = rest;
+    }
+}
+
 pub(crate) fn batch_object<'a,F>(width: usize, oid: Option<&str>, kind: Option<&str>,
     size: Option<&'a str>, extra: bool, parse: F) -> (out: Result<BlobObject,String>)
     where F: FnOnce(&'a str) -> Option<(usize,String)>,

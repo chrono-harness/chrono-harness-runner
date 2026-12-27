@@ -4683,17 +4683,22 @@ fn request_pointers_resolve_in_the_actual_protocol_request() {
     }
 }
 
-#[test]
 #[cfg(not(verus_keep_ghost))]
-fn offline_consumers_resolve_findings_against_the_recorded_request() {
+fn pointer_fixture() -> (tempfile::TempDir, wire::Request, wire::Binding) {
     let case = value!({"fields":{"status":"warn","findings":[{
         "code":"W_INPUT","level":"warning","message":"input observation",
         "delta_refs":["/request/context"],"causes":[]
     }]}});
-    let (_root, mut ordinary, binding) = fixture(case);
-    ordinary.observations = value!({"environment":{"effective":{}}});
-    let template = chrono_harness::full::judge_request(&ordinary, &binding, &[]).unwrap();
-    let bindings = std::slice::from_ref(&binding);
+    fixture(case)
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn offline_checks<'a>(
+    ordinary: &wire::Request,
+    binding: &'a wire::Binding,
+) -> impl Fn(&str) -> [Result<(), String>; 2] + 'a {
+    let template = chrono_harness::full::judge_request(ordinary, binding, &[]).unwrap();
+    let bindings = std::slice::from_ref(binding);
     let (status, records) = chrono_harness::full::execute(
         &template,
         bindings,
@@ -4702,14 +4707,7 @@ fn offline_consumers_resolve_findings_against_the_recorded_request() {
         8192,
     )
     .unwrap();
-    for (reference, expected) in [
-        ("/request/context", true),
-        ("/request/absent", false),
-        ("/records/missing", false),
-        ("/impact/workflow/requirements/999", false),
-        ("/~2", false),
-        ("not-in-delta", false),
-    ] {
+    move |reference| {
         let mut rows = records.clone();
         let row = &mut rows[0];
         row["response"]["findings"][0]["delta_refs"][0] = value!(reference);
@@ -4722,7 +4720,25 @@ fn offline_consumers_resolve_findings_against_the_recorded_request() {
         let audit = chrono_harness::full::validate_execution(&template, bindings, &status, &rows);
         let collection =
             chrono_harness::full::retained_judges(&template, bindings, &rows).map(|_| ());
-        for result in [audit, collection] {
+        [audit, collection]
+    }
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn offline_consumers_resolve_findings_against_the_recorded_request() {
+    let (_root, mut ordinary, binding) = pointer_fixture();
+    ordinary.observations = value!({"environment":{"effective":{}}});
+    let check = offline_checks(&ordinary, &binding);
+    for (reference, expected) in [
+        ("/request/context", true),
+        ("/request/absent", false),
+        ("/records/missing", false),
+        ("/impact/workflow/requirements/999", false),
+        ("/~2", false),
+        ("not-in-delta", false),
+    ] {
+        for result in check(reference) {
             assert_eq!(result.is_ok(), expected, "{reference}: {result:?}");
         }
     }
@@ -4732,8 +4748,7 @@ fn offline_consumers_resolve_findings_against_the_recorded_request() {
 #[cfg(not(verus_keep_ghost))]
 fn registry_finding_uses_the_selected_fixed_git_blob_and_its_recorded_bytes() {
     use sha1::{Digest, Sha1};
-    let root = tempfile::tempdir().unwrap();
-    let mut request = fixture_request(root.path());
+    let (_root, mut request, binding) = pointer_fixture();
     let root = request.candidate.root.clone();
     let git = "/mock/git";
     let tool_hash = "4".repeat(64);
@@ -4811,6 +4826,74 @@ fn registry_finding_uses_the_selected_fixed_git_blob_and_its_recorded_bytes() {
     ] {
         assert_eq!(validate(&request, name).is_ok(), expected, "{name}");
     }
+    // A hit in the first frame is provisional. Even an unrequested tail
+    // contributes to the recorded stdin, and a repeated hit must match too.
+    let reference = "/filemap/files/0/added";
+    let map = value!({"files":[{"added":true,"escaped/~":null}]}).to_string();
+    let id = blob(map.as_bytes());
+    let head = format!("{id} blob {}\n{map}\n", map.len());
+    let other = blob(b"x");
+    let tail = format!("{other} blob 1\nx\n");
+    let ids = format!("{id}\n{other}\n");
+    let repeated = format!("{id}\n{id}\n");
+    let batch = |input: &str, suffix: &str| {
+        let mut changed = request.clone();
+        changed.observations["git_facts"]["processes"][5] = receipt(
+            vec!["cat-file".into(), "--batch".into()],
+            input.as_bytes(),
+            format!("{head}{suffix}").as_bytes(),
+        );
+        changed
+    };
+    for (input, suffix) in [(&ids, &tail), (&repeated, &head)] {
+        validate(&batch(input, suffix), reference).unwrap();
+    }
+    for (suffix, malformed) in [(tail.as_str(), false), ("partial", true)] {
+        let mut template = batch(&ids, suffix);
+        template.observations["environment"] = value!({"effective":{}});
+        for result in offline_checks(&template, &binding)(reference) {
+            if malformed {
+                assert!(result.unwrap_err().ends_with(
+                    "invalid finding reference /filemap/files/0/added: incomplete batch header"
+                ));
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+    let corrupted = format!("{id} blob 1\nx\n");
+    for (input, suffix, reason) in [
+        (ids.as_str(), "partial", "incomplete batch header"),
+        ("wrong", "bad\n", "expected exact blob metadata"),
+        (
+            "wrong",
+            &format!("{other} blob 2\nx"),
+            "incomplete batch blob",
+        ),
+        (
+            "wrong",
+            &format!("{other} blob 1\nx!"),
+            "invalid batch delimiter",
+        ),
+        (
+            "wrong",
+            &corrupted,
+            "registry blob differs from fixed Git tree",
+        ),
+        (
+            &format!("{other}\n{id}\n"),
+            &tail,
+            "registry batch differs from recorded Git input",
+        ),
+    ] {
+        assert_eq!(
+            validate(&batch(input, suffix), reference),
+            Err(format!(
+                "E_PROTOCOL: invalid finding reference {reference}: {reason}"
+            )),
+        );
+    }
+
     for (index, field, wrong) in [
         (5, "stdin_sha256", value!(sha256(b"wrong Git input"))),
         (5, "stdout_sha256", value!(sha256(b"truncated Git output"))),

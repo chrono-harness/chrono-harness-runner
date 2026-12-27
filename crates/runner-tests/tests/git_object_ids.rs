@@ -156,6 +156,72 @@ fn checkout_prefetch_charges_hits_and_preserves_miss_order() {
     assert(result.2@[0]@ == "miss"@ && result.2@[1]@ == "large"@);
 }
 
+fn recorded_hit_still_checks_the_suffix_and_stdin() {
+    use vstd::string::StringSliceAdditionalSpecFns;
+    use checkout::git_objects::*;
+    let parse = |h: &[u8], w: usize| -> (r: Result<BlobObject,String>)
+        ensures r is Ok && r->Ok_0.length == 1
+            && r->Ok_0.oid@ == if h@ == seq![65u8] && w == 1 { "a"@ } else { "b"@ },
+    {
+        assert((h@ =~= seq![65u8]) == (h.len() == 1 && h@[0] == 65));
+        let key = if h.len() == 1 && h[0] == 65 && w == 1 { "a" } else { "b" };
+        Ok(BlobObject { oid: key.to_string(), length: 1 })
+    };
+    let valid = |o: &BlobObject, data: &[u8]| -> (yes: bool)
+        ensures yes == (data.len() == 1 && data@[0] == 42),
+    { data.len() == 1 && data[0] == 42 };
+    let digest = |s: &str| -> (d: String) ensures d@ == s@, { s.to_string() };
+    let ghost decode = |h: Seq<u8>, w: usize|
+        Ok::<(Seq<char>,usize),Seq<char>>((
+            if h == seq![65u8] && w == 1 { "a"@ } else { "b"@ }, 1usize));
+    let ghost check = |id: Seq<char>, n: usize, data: Seq<u8>| data.len() == 1 && data[0] == 42;
+    let ghost hash = |s: Seq<char>| s;
+    let bytes = [65u8,10,42,10,66,10,43,10];
+    let partial = [65u8,10,42,10,66];
+    let repeat = [65u8,10,42,10,65,10,43,10];
+    let complete = read_recorded_batch(bytes.as_slice(), "a", "a\nb\n", parse, valid, digest,
+        Ghost(decode), Ghost(check), Ghost(hash));
+    let reversed = read_recorded_batch(bytes.as_slice(), "a", "b\na\n", parse, valid, digest,
+        Ghost(decode), Ghost(check), Ghost(hash));
+    let truncated = read_recorded_batch(partial.as_slice(), "a", "a\n", parse, valid, digest,
+        Ghost(decode), Ghost(check), Ghost(hash));
+    let duplicate = read_recorded_batch(repeat.as_slice(), "a", "a\na\n", parse, valid, digest,
+        Ghost(decode), Ghost(check), Ghost(hash));
+    proof {
+        reveal_strlit("a"); reveal_strlit("b");
+        reveal_strlit("a\nb\n"); reveal_strlit("b\na\n");
+        identifiers::header_line_end_is(bytes@, 1);
+        identifiers::header_line_end_is(bytes@.skip(4), 1);
+        identifiers::header_line_end_is(partial@, 1);
+        identifiers::header_line_end_is(partial@.skip(4), 1);
+        identifiers::header_line_end_is(repeat@, 1);
+        identifiers::header_line_end_is(repeat@.skip(4), 1);
+        assert(bytes@.skip(2).skip(2) =~= bytes@.skip(4));
+        assert(partial@.skip(2).skip(2) =~= partial@.skip(4));
+        assert(repeat@.skip(2).skip(2) =~= repeat@.skip(4));
+        assert(bytes@.take(1) =~= seq![65u8]);
+        assert(partial@.take(1) =~= seq![65u8]);
+        assert(repeat@.take(1) =~= seq![65u8]);
+        assert(repeat@.skip(4).take(1) =~= seq![65u8]);
+        assert(bytes@.skip(4).take(1)[0] == 66);
+        assert(bytes@.skip(4).take(1) != seq![65u8]);
+        assert("a"@ + seq!['\n'] + "b"@ + seq!['\n'] =~= "a\nb\n"@);
+        assert("a\nb\n"@[0] != "b\na\n"@[0]);
+        reveal_with_fuel(batch_record, 3);
+        vstd::string::is_ascii_spec_bytes("a");
+        assert("a".spec_bytes().len() == 1);
+        assert("a"@[0] != "b"@[0]);
+        assert(bytes@.skip(2).take(1) =~= seq![42u8]);
+        assert(Seq::<char>::empty() + "a"@ =~= "a"@);
+        assert(complete is Ok);
+        assert(complete->Ok_0 is Some);
+        assert(complete is Ok && complete->Ok_0 is Some && complete->Ok_0->Some_0@ =~= seq![42u8]);
+        assert(reversed is Err && reversed->Err_0@ == "registry batch differs from recorded Git input"@);
+        assert(truncated is Err && truncated->Err_0@ == "incomplete batch header"@);
+        assert(duplicate is Err && duplicate->Err_0@ == "registry blob differs from fixed Git tree"@);
+    }
+}
+
 fn object_reads_stop_before_forbidden_calls() {
     use checkout::git_objects::*;
     let oversized = |n: usize| -> (s: String) requires n == 7, ensures s@ == "large"@,
