@@ -552,6 +552,101 @@ fn matches_required(observed: Option<&str>, expected: &str) -> (valid: bool)
     }
 }
 
+/// The read error is already a native diagnostic. Only the resolver's
+/// failure belongs to the entry document, even when it read a second file.
+pub fn resolve_local<T,F>(entry:&str, bytes:Result<Vec<u8>,String>, resolve:F)
+    -> (out:Result<T,String>)
+    where F:FnOnce(&str,Vec<u8>)->Result<T,String>,
+    requires bytes is Ok ==> resolve.requires((entry,bytes->Ok_0)),
+    ensures match bytes {
+        Err(e) => out == Err::<T,String>(e),
+        Ok(data) => match out {
+            Ok(value) => resolve.ensures((entry,data),Ok::<T,String>(value)),
+            Err(message) => exists|cause:String|
+                #[trigger] resolve.ensures((entry,data),Err::<T,String>(cause))
+                    && message@ == entry@ + ": "@ + cause@,
+        },
+    },
+{
+    let data = bytes?;
+    match resolve(entry,data) {
+        Ok(value) => Ok(value),
+        Err(cause) => Err(local_diagnostic(entry,cause.as_str())),
+    }
+}
+
+fn local_diagnostic(path:&str, cause:&str) -> (message:String)
+    ensures message@ == path@ + ": "@ + cause@,
+{
+    let mut message = path.to_owned();
+    message.push_str(": ");
+    message.push_str(cause);
+    message
+}
+
+pub open spec fn delegated_profile(schema:Option<&str>, initial:&str) -> bool {
+    required_text_matches(schema,initial)
+        || required_text_matches(schema,"chrono-ci-check/v1")
+        || required_text_matches(schema,"chrono-ci-check/v2")
+        || required_text_matches(schema,"chrono-ci-check/v3")
+}
+
+/// These profiles have their own validators. Other documents must pass
+/// current policy validation with the selected path in any diagnostic.
+pub fn admit_local_profile<F>(entry:&str, selected:&str, schema:Option<&str>, initial:&str, current:F)
+    -> (out:Result<(),String>)
+    where F:FnOnce()->Result<(),String>,
+    requires !required_text_matches(schema,"chrono-initial-check/v1") && !delegated_profile(schema,initial)
+        ==> current.requires(()),
+    ensures if required_text_matches(schema,"chrono-initial-check/v1") {
+        out matches Err(e) && e@ == entry@ + ".schema: migrate initial profile to chrono-initial-check/v2"@
+    } else if delegated_profile(schema,initial) {
+        out == Ok::<(),String>(())
+    } else {
+        match out {
+            Ok(()) => current.ensures((),Ok::<(),String>(())),
+            Err(e) => exists|cause:String| #[trigger] current.ensures((),Err::<(),String>(cause))
+                && e@ == selected@ + ": "@ + cause@,
+        }
+    },
+{
+    if matches_required(schema,"chrono-initial-check/v1") {
+        let mut message = entry.to_owned();
+        message.push_str(".schema: migrate initial profile to chrono-initial-check/v2");
+        return Err(message);
+    }
+    if matches_required(schema,initial) || matches_required(schema,"chrono-ci-check/v1")
+        || matches_required(schema,"chrono-ci-check/v2") || matches_required(schema,"chrono-ci-check/v3") {
+        return Ok(());
+    }
+    match current() {
+        Ok(value) => Ok(value),
+        Err(cause) => {
+            let message = local_diagnostic(selected,cause.as_str());
+            assert(current.ensures((),Err::<(),String>(cause)));
+            assert(exists|reason:String| #[trigger] current.ensures((),Err::<(),String>(reason))
+                && message@ == selected@ + ": "@ + reason@);
+            Err(message)
+        },
+    }
+}
+
+pub fn checked_value<T,E,V>(opened:Result<T,E>, verify:V) -> (out:Result<T,E>)
+    where V:FnOnce(&T)->Result<(),E>,
+    requires opened is Ok ==> verify.requires((&(opened->Ok_0),)),
+    ensures match opened {
+        Err(e) => out == Err::<T,E>(e),
+        Ok(value) => match out {
+            Ok(v) => v == value && verify.ensures((&value,),Ok::<(),E>(())),
+            Err(e) => verify.ensures((&value,),Err::<(),E>(e)),
+        },
+    },
+{
+    let value = opened?;
+    verify(&value)?;
+    Ok(value)
+}
+
 pub(crate) mod unit {
     use super::{GitConfigSchema, identifiers, matches_required};
     #[cfg(verus_keep_ghost)]
@@ -2566,8 +2661,7 @@ pub fn checked_reader<T,E,S,V>(opened: Result<T,E>, plan: Option<(bool,bool)>,
         Some((b,e)) => install(initial,b,e),
         None => initial,
     };
-    verify(&reader)?;
-    Ok(reader)
+    checked_value(Ok(reader), verify)
 }
 
 /// Finish only the selected binding, preserving the first failure before

@@ -199,46 +199,39 @@ pub(crate) fn current(config: &Value) -> Result<(), String> {
 /// A direct policy keeps its original semantics. A selector has one level only;
 /// all paths are host declarations, and unsupported platforms have no fallback.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2f84cc8fd9c797d1a19b84e8e5ac89cd75b00094adcc69ac6b203cbc468c1840 Pass the native read result to checked_value and borrow the selected path and JSON for validate_local.
 pub(crate) fn load(
     root: &Path,
     path: &str,
 ) -> Result<(String, Vec<u8>, Value, Option<Selection>), String> {
-    let resolved = read_local(root, path)?;
-    validate_local(path, &resolved.0, &resolved.2)?;
-    Ok(resolved)
+    crate::verified_git_binding::checked_value(read_local(root, path), |resolved| {
+        validate_local(path, &resolved.0, &resolved.2)
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 32feea1b2e146b2c08c2fd5d510a10bba7fa36014f222273a69f9ad39b174aec Supply filesystem reads with symlink checks, OS diagnostics and the native selector resolver to resolve_local.
 pub(crate) fn read_local(
     root: &Path,
     path: &str,
 ) -> Result<(String, Vec<u8>, Value, Option<Selection>), String> {
-    let bytes = fs::read(no_symlink_parents(root, path)?).map_err(|e| e.to_string())?;
-    resolve(path, bytes, |target| {
-        fs::read(no_symlink_parents(root, target)?).map_err(|e| e.to_string())
+    let read =
+        |target: &str| fs::read(no_symlink_parents(root, target)?).map_err(|e| e.to_string());
+    crate::verified_git_binding::resolve_local(path, read(path), |entry, bytes| {
+        resolve(entry, bytes, read)
     })
-    .map_err(|e| format!("{path}: {e}"))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ca79fe51cc870f74527dc873d3eced5185449c7c45d68b602d2807744c2b894c Project the JSON schema and initial profile name and supply current as the native policy validator to admit_local_profile.
 pub(crate) fn validate_local(path: &str, selected: &str, cfg: &Value) -> Result<(), String> {
-    if cfg["schema"] == "chrono-initial-check/v1" {
-        return Err(format!(
-            "{path}.schema: migrate initial profile to chrono-initial-check/v2"
-        ));
-    }
-    if !matches!(
+    crate::verified_git_binding::admit_local_profile(
+        path,
+        selected,
         cfg["schema"].as_str(),
-        Some(
-            "chrono-ci-check/v1"
-                | "chrono-ci-check/v2"
-                | "chrono-ci-check/v3"
-                | crate::initial::PROFILE
-        )
-    ) {
-        current(cfg).map_err(|e| format!("{selected}: {e}"))?;
-    }
-    Ok(())
+        crate::initial::PROFILE,
+        || current(cfg),
+    )
 }
 
 /// Resolve a selector from bytes belonging to a fixed endpoint.  The reader
