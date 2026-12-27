@@ -45,7 +45,11 @@ command, Git and business limits still apply. Use matched endpoints before
 enabling large values. The command record contains the actual transport bytes.
 
 The `CHRONO_BULK_V1` offer belongs to one operation. Replace or remove it for
-nested queries. An opted-in `installed-query-v1` opens a separate exchange for
+nested queries. Runner sets `CHRONO_BULK_DATA_SHA256` to the digest of its
+data offer. If an evaluator forwards the unchanged offer to a different Runner
+service, the service uses its own ordinary streams. A new offer or one addressed
+to that service must pass normal validation before use.
+An opted-in `installed-query-v1` opens a separate exchange for
 its inner operation after selecting the environment. The first stage of
 `judge-pipeline` binds `prepare-command-v1`, including an adapter that replaces
 itself with another program. Subsequent data calls bind their own operation.

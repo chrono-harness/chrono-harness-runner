@@ -1019,6 +1019,18 @@ fn a_complete_bad_operation_gets_a_reply_but_an_incomplete_frame_ends_the_sessio
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn inherited_offer_is_bound_to_the_parent_and_a_different_operation() {
+    proof {
+        reveal_strlit("a");
+        reveal_strlit("b");
+        assert("a"@[0] != "b"@[0]);
+    }
+    let inherited = policy::inherited_data_offer("a", "a", "a", "b");
+    let changed = policy::inherited_data_offer("a", "b", "a", "b");
+    let addressed = policy::inherited_data_offer("a", "a", "b", "b");
+    assert(inherited && !changed && !addressed);
+}
+
 fn addressed_short_response_checks_the_independent_original_bound() {
     let small = policy::addressed_response(true,true,true,512,512);
     let fit = policy::addressed_response(true,true,true,513,512);
@@ -1174,6 +1186,48 @@ mod bulk_transport {
                 );
             }
         }
+    }
+
+    #[test]
+    fn service_distinguishes_parent_data_from_a_fresh_wrong_or_matching_offer() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let input = br#"{"operation":"decode-json","text":"true"}
+"#;
+        let (parent, _, _) = start(b"outer query", 128, 4096);
+        let mut env = BTreeMap::new();
+        parent.configure(&mut env);
+        let digest = chrono_harness::sha256(env[ENV].as_bytes());
+        let invoke = |env: &BTreeMap<String, String>| {
+            let mut process = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+                .arg("judge-evidence-v1")
+                .env_clear()
+                .envs(env)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            process.stdin.take().unwrap().write_all(input).unwrap();
+            process.wait_with_output().unwrap()
+        };
+        let wrong = invoke(&env);
+        assert_eq!(wrong.status.code(), Some(2));
+        assert!(wrong.stdout.is_empty());
+        env.insert("CHRONO_BULK_DATA_SHA256".into(), digest);
+        let inherited = invoke(&env);
+        assert!(inherited.status.success(), "{inherited:?}");
+        assert_eq!(inherited.stdout, b"{\"Ok\":true}\n");
+        let (other, _, _) = start(b"outer query", 128, 4096);
+        other.configure(&mut env);
+        let mismatched = invoke(&env);
+        assert_eq!(mismatched.status.code(), Some(2));
+        assert!(mismatched.stdout.is_empty());
+        let fresh = Exchange::new("judge-evidence-v1", input, 128, 128, 128, 128).unwrap();
+        fresh.configure(&mut env);
+        let result = invoke(&env);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fresh.finish(result.stdout).unwrap(), inherited.stdout);
     }
 
     fn start(input: &[u8], pipe: u64, max: u64) -> (Exchange, Receiver, PathBuf) {

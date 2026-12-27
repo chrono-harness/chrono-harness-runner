@@ -122,7 +122,7 @@ fn protocol_limits(req: &Request) -> Result<Value, String> {
     Ok(config["protocol"].clone())
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary fc9eb082953d8d5f1211ae58e9333a44c8c25392f689c54630cc96c32b188f7e Decode environment and limits, run the external command and map streams via command_output.
+// verus-boundary d387c1aa50d751a14452508b153ace29668b46860b3da40d269662759cded5b9 Decode environment and limits, run the external command and map streams via command_output.
 fn run_data(
     req: &Request,
     limits: &Value,
@@ -150,7 +150,7 @@ fn run_data(
         chrono_bulk::MAX_BYTES,
         chrono_bulk::MAX_BYTES,
     )?;
-    exchange.configure(&mut env);
+    crate::installed_query::configure_data(&exchange, &mut env);
     let command = CommandSpec {
         program: program.into(),
         args: vec![operation.into()],

@@ -119,6 +119,48 @@ struct Query {
 }
 
 #[cfg(not(verus_keep_ghost))]
+const DATA_SCOPE: &str = "CHRONO_BULK_DATA_SHA256";
+
+/// An evaluator may start a separate Runner service with its inherited environment.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary dd46df7a3f4aeb895ceef6d65a2778914490b6aa3557632fd6cef72054113dc4 Bind the exact serialized data offer to the evaluator environment, without altering the payload or the observed process streams.
+pub(crate) fn configure_data(
+    call: &chrono_bulk::Exchange,
+    env: &mut std::collections::BTreeMap<String, String>,
+) {
+    call.configure(env);
+    env.insert(
+        DATA_SCOPE.into(),
+        crate::sha256(env[chrono_bulk::ENV].as_bytes()),
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 361ce6004d3505c932239034c1b3edddb6fbaba7724a309272634863bbf9efc5 Read the service environment, decode the target and compute the digest used by inherited_data_offer before opening any service files.
+fn service_peer(operation: &str, limit: u64) -> Result<Option<chrono_bulk::Receiver>, String> {
+    let Some(raw) = std::env::var_os(chrono_bulk::ENV) else {
+        return Ok(None);
+    };
+    let offer = raw.to_str().ok_or("non-UTF8 bulk offer")?;
+    if let Ok(scope) = std::env::var(DATA_SCOPE) {
+        let header: Value =
+            serde_json::from_str(offer).map_err(|e| format!("invalid bulk offer: {e}"))?;
+        let target = header["operation"]
+            .as_str()
+            .ok_or("missing bulk operation")?;
+        if crate::verified_limits::inherited_data_offer(
+            &scope,
+            &crate::sha256(offer.as_bytes()),
+            target,
+            operation,
+        ) {
+            return Ok(None);
+        }
+    }
+    chrono_bulk::Receiver::parse(operation, offer, limit, chrono_bulk::MAX_BYTES).map(Some)
+}
+
+#[cfg(not(verus_keep_ghost))]
 // verus-boundary 3bfb9e7c768c4c680efda81d0b955839c846f74e0bbd6837bd3c2db3bf183347 Forward the caller's serialized input and inherited process environment.
 pub(crate) fn inherited(
     root: &Path,
@@ -187,7 +229,7 @@ pub(crate) fn host_tool(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 66054166bf3a258246e017091be1fabdc7dbae0ba1bfdc67fd5ca5142f272631 Resolve and launch the installed process, join its writer and bind OS results to finish_query.
+// verus-boundary d72a2f33274ac0215669a332b7cd6a28d99f3e364fd52deaa32406aa34712b22 Resolve and launch the installed process, join its writer and bind OS results to finish_query.
 fn invoke_selected(
     root: &Path,
     program: &str,
@@ -204,7 +246,7 @@ fn invoke_selected(
     }
     // An outer offer binds the wrapper. Never pass it through to a nested
     // operation, including when the selected command inherits its environment.
-    command.env_remove(chrono_bulk::ENV);
+    command.env_remove(chrono_bulk::ENV).env_remove(DATA_SCOPE);
     let transfer = if negotiated {
         let bytes = serde_json::to_vec(input).map_err(|e| e.to_string())?;
         let call = chrono_bulk::Exchange::new(
@@ -216,7 +258,7 @@ fn invoke_selected(
             chrono_bulk::MAX_BYTES,
         )?;
         let mut env = std::collections::BTreeMap::new();
-        call.configure(&mut env);
+        configure_data(&call, &mut env);
         command.envs(env);
         Some((call, bytes))
     } else {
@@ -263,7 +305,7 @@ fn invoke_selected(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary dcbfbcb35697a3d065d47e377f937ec63cf0d5b922f78afcd17d2baac954c511 Connect one service to its original streams or to a validated request and the corresponding reply destination.
+// verus-boundary 10bf8c2f776980017429fe594ca4dc92dead72d1af76aff45ea7e4a5758f230f Connect one service to its original streams or to a validated request and the corresponding reply destination.
 pub(crate) fn service(
     operation: &str,
     request_limit: u64,
@@ -271,9 +313,7 @@ pub(crate) fn service(
 ) -> Result<(), String> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
-    let Some(peer) =
-        chrono_bulk::Receiver::from_env(operation, request_limit, chrono_bulk::MAX_BYTES)?
-    else {
+    let Some(peer) = service_peer(operation, request_limit)? else {
         return run(&mut input, &mut output);
     };
     let request = peer.read(input)?;
@@ -283,13 +323,9 @@ pub(crate) fn service(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary efba2e9d3dd2625e0983aac6a29a31e41cf9e1a0afa0d211f874346ef86793f3 Read an installed-query JSON message and flush the invoked tool's bytes.
+// verus-boundary c8cd0708e7eac0378ee9d89e78134c3ea833a8048a04823a9d0d7466818bedb9 Read an installed-query JSON message and flush the invoked tool's bytes.
 pub(crate) fn serve(input: impl Read, mut output: impl Write) -> Result<(), String> {
-    let exchange = chrono_bulk::Receiver::from_env(
-        "installed-query-v1",
-        chrono_bulk::MAX_BYTES,
-        chrono_bulk::MAX_BYTES,
-    )?;
+    let exchange = service_peer("installed-query-v1", chrono_bulk::MAX_BYTES)?;
     let q: Query = match &exchange {
         Some(peer) => serde_json::from_slice(&peer.read(input)?),
         None => serde_json::from_reader(input),

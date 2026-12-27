@@ -464,6 +464,13 @@ impl<'a> CapturedStreams<'a> {
 
 pub const MAX_OUTPUT_BYTES: usize = 67_108_864;
 
+/// Only an unchanged offer addressed to a different data operation belongs to the parent.
+pub fn inherited_data_offer(scope: &str, digest: &str, target: &str, service: &str) -> (outer: bool)
+    ensures outer == (scope@ == digest@ && target@ != service@),
+{
+    str::eq(scope, digest) && !str::eq(target, service)
+}
+
 /// A complete short-check response may outgrow the pipe but must fit one original.
 pub fn addressed_response(offered: bool, unique: bool, bound: bool, bytes: u64, pipe: u64)
     -> (valid: bool)
