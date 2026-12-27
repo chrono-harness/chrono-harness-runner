@@ -2873,6 +2873,27 @@ fn registry_batch_retains_original_framed_processes_and_reuses_only_blob_ranges(
     );
     assert_eq!(reader.blobs(&h.root, &oid, &order).unwrap(), expected);
     assert_eq!(expanded_observation(&reader), mixed);
+
+    // The second frame has no content. Neither surrounding LF belongs to
+    // the empty blob, even when the next object is itself a single LF.
+    let h = Host::new(json!({"mode":"repository"}));
+    let paths = ["before", "empty", "after"].map(str::to_owned);
+    let expected = [vec![0xff, 0], vec![], vec![b'\n']];
+    for (path, bytes) in paths.iter().zip(&expected) {
+        fs::write(h.root.join(path), bytes).unwrap();
+    }
+    h.save();
+    let oid = commit(&h);
+    let reader = h.open().unwrap();
+    reader.verify_oid(&h.root, &oid).unwrap();
+    let before = processes(&reader);
+    assert_eq!(reader.blobs(&h.root, &oid, &paths).unwrap(), expected);
+    assert_eq!(processes(&reader), before + 2);
+    let original = expanded_observation(&reader);
+    for i in [1, 2, 0, 1] {
+        assert_eq!(reader.blob(&h.root, &oid, &paths[i]).unwrap(), expected[i]);
+    }
+    assert_eq!(expanded_observation(&reader), original);
 }
 
 #[test]

@@ -179,24 +179,30 @@ pub(crate) fn registry_group(objects: &[(BlobObject,usize)], first: usize, limit
     (end, end == first + 1)
 }
 
+pub(crate) open spec fn frame_bounds(stream:Seq<u8>, offset:usize, header:Seq<u8>, length:usize)
+    -> Result<(usize,usize),&'static str>
+{
+    let start = offset + header.len();
+    let stop = start + length;
+    if start > stream.len() || stream.subrange(offset as int,start) != header {
+        Err("batch blob header mismatch")
+    } else if stop > usize::MAX {
+        Err("batch blob length overflow")
+    } else if stop > stream.len() {
+        Err("truncated batch blob")
+    } else if stop == stream.len() || stream[stop] != 10 {
+        Err("batch blob bytes/terminator mismatch")
+    } else { Ok((start as usize,stop as usize)) }
+}
+
 pub(crate) fn batch_payload<'a>(stream: &'a [u8], offset: usize, header: &[u8], length: usize)
     -> (out: Result<(usize,usize,&'a [u8]),&'static str>)
-    ensures ({
-        let start = offset + header.len();
-        let stop = start + length;
-        if start > stream.len() || stream@.subrange(offset as int,start) != header@ {
-            out == Err::<(usize,usize,&[u8]),&str>("batch blob header mismatch")
-        } else if stop > usize::MAX {
-            out == Err::<(usize,usize,&[u8]),&str>("batch blob length overflow")
-        } else if stop > stream.len() {
-            out == Err::<(usize,usize,&[u8]),&str>("truncated batch blob")
-        } else if stop == stream.len() || stream@[stop] != 10 {
-            out == Err::<(usize,usize,&[u8]),&str>("batch blob bytes/terminator mismatch")
-        } else {
-            out is Ok && out->Ok_0.0 == start && out->Ok_0.1 == stop
-                && out->Ok_0.2@ == stream@.subrange(start,stop) && stop < stream.len()
-        }
-    }),
+    ensures match frame_bounds(stream@,offset,header@,length) {
+        Err(e) => out == Err::<(usize,usize,&[u8]),&str>(e),
+        Ok((start,stop)) => out is Ok && out->Ok_0.0 == start && out->Ok_0.1 == stop
+            && out->Ok_0.2@ == stream@.subrange(start as int,stop as int)
+            && offset <= start <= stop < stream.len(),
+    },
 {
     if offset > stream.len() || header.len() > stream.len() - offset {
         return Err("batch blob header mismatch");
@@ -224,11 +230,26 @@ pub(crate) fn batch_request(count: usize, limit: usize) -> (batch: bool)
     count >= 3 && count.saturating_mul(91) <= limit
 }
 
-pub(crate) fn batch_complete(offset: usize, length: usize) -> (out: Result<(), &'static str>)
-    ensures if offset == length { out == Ok::<(),&str>(()) }
-        else { out == Err::<(),&str>("trailing batch blob output") },
+/// A frame may supply a receipt only after both the framing and content check.
+pub(crate) fn checked_frame<'a,F>(stream:&'a [u8], offset:usize, header:&[u8], length:usize, valid:F)
+    -> (out:Result<(usize,usize),&'static str>)
+    where F:FnOnce(&'a [u8])->bool,
+    requires forall|bytes:&'a [u8]| #[trigger] valid.requires((bytes,)),
+    ensures match frame_bounds(stream@,offset,header@,length) {
+        Err(e) => out == Err::<(usize,usize),&str>(e),
+        Ok((start,stop)) =>
+            exists|bytes:&'a [u8], ok:bool| #[trigger] valid.ensures((bytes,),ok) &&
+                bytes@ == stream@.subrange(start as int,stop as int) && (if ok {
+                    out == Ok::<_,&str>((start,stop))
+                } else { out == Err::<(usize,usize),&str>("batch blob bytes/terminator mismatch") }),
+    },
+    out is Ok ==> offset <= out->Ok_0.0 <= out->Ok_0.1 < stream.len(),
 {
-    if offset == length { Ok(()) } else { Err("trailing batch blob output") }
+    let (start,stop,bytes) = batch_payload(stream,offset,header,length)?;
+    let ok = valid(bytes);
+    assert(valid.ensures((bytes,),ok));
+    batch_content(ok,false)?;
+    Ok((start,stop))
 }
 
 pub(crate) fn batch_content(matched: bool, single: bool) -> (out: Result<(), &'static str>)

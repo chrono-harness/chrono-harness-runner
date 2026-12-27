@@ -95,6 +95,145 @@ pub struct RegistryBlob {
     receipt: BlobReceipt,
 }
 
+impl RegistryBlob {
+    pub(crate) closed spec fn name(&self) -> Seq<char> { self.path@ }
+    pub(crate) closed spec fn payload(&self) -> Seq<u8> { self.bytes@ }
+
+    pub(crate) closed spec fn coordinates(&self) -> (usize,usize,usize) {
+        (self.receipt.process,self.receipt.range.start,self.receipt.range.end)
+    }
+}
+
+/// A whole show process can be reused without stripping framing bytes.
+pub(crate) fn shown_blob(path: &String, process: usize, original: Vec<u8>) -> (row: RegistryBlob)
+    ensures row.name() == path@, row.payload() == original@,
+        row.coordinates() == (process,0usize,original.len()),
+{
+    RegistryBlob {
+        path: path.clone(),
+        receipt: BlobReceipt { process, range: 0..original.len() },
+        bytes: original,
+    }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn group_prefix<F:Fn(usize,usize)->Result<(usize,usize),&'static str>>(
+    paths: Seq<String>, process: usize, stream: Seq<u8>, previous: Seq<RegistryBlob>,
+    rows: Seq<RegistryBlob>, offsets: Seq<usize>, decode: F,
+) -> bool {
+    &&& previous.len() <= rows.len() <= paths.len()
+    &&& rows.take(previous.len() as int) == previous
+    &&& offsets.len() == rows.len() - previous.len() + 1
+    &&& offsets[0] == 0
+    &&& forall|j:int| previous.len() <= j < rows.len() ==> {
+        let row = #[trigger] rows[j];
+        let (owner,start,stop) = row.coordinates();
+        let k = j - previous.len();
+        &&& offsets[k] <= start <= stop < stream.len()
+        &&& decode.ensures((j as usize,offsets[k]),Ok((start,stop)))
+        &&& row.name() == paths[j]@
+        &&& owner == process
+        &&& row.payload() == stream.subrange(start as int,stop as int)
+        &&& offsets[k+1] == stop + 1
+    }
+}
+
+fn batch_complete(offset: usize, length: usize) -> (out: Result<(), &'static str>)
+    ensures if offset == length { out == Ok::<(),&str>(()) }
+        else { out == Err::<(),&str>("trailing batch blob output") },
+{
+    if offset == length { Ok(()) } else { Err("trailing batch blob output") }
+}
+
+/// Decode one ordered group from its own process. The next offset skips
+/// exactly the frame terminator even when the payload is empty.
+pub(crate) fn append_group<F>(paths: &[String], end: usize, process: usize, stream: &[u8],
+    previous: Vec<RegistryBlob>, decode: F)
+    -> (out: Result<Vec<RegistryBlob>,&'static str>)
+    where F:Fn(usize,usize)->Result<(usize,usize),&'static str>,
+    requires previous.len() <= end <= paths.len(),
+        forall|i:usize,o:usize| previous.len() <= i < end && o <= stream.len()
+            ==> #[trigger] decode.requires((i,o)),
+        forall|i:usize,o:usize,a:usize,b:usize| previous.len() <= i < end && o <= stream.len()
+            && #[trigger] decode.ensures((i,o),Ok((a,b))) ==> o <= a <= b < stream.len(),
+    ensures match out {
+        Ok(rows) => rows.len() == end && exists|offsets:Seq<usize>|
+            #[trigger] group_prefix(paths@,process,stream@,previous@,rows@,offsets,decode)
+            && offsets.last() == stream.len(),
+        Err(e) => exists|rows:Seq<RegistryBlob>, offsets:Seq<usize>|
+            #[trigger] group_prefix(paths@,process,stream@,previous@,rows,offsets,decode)
+            && rows.len() <= end && (if rows.len() < end {
+                decode.ensures((rows.len() as usize,offsets.last()),Err(e))
+            } else { offsets.last() != stream.len() && e == "trailing batch blob output" }),
+    },
+{
+    let mut rows = previous;
+    let mut offset = 0usize;
+    let ghost mut offsets = seq![0usize];
+    assert(rows@.take(previous.len() as int) =~= previous@);
+    while rows.len() < end
+        invariant rows.len() <= end <= paths.len(), offset <= stream.len(), offsets.last() == offset,
+            group_prefix(paths@,process,stream@,previous@,rows@,offsets,decode),
+            forall|i:usize,o:usize| previous.len() <= i < end && o <= stream.len()
+                ==> #[trigger] decode.requires((i,o)),
+            forall|i:usize,o:usize,a:usize,b:usize| previous.len() <= i < end && o <= stream.len()
+                && #[trigger] decode.ensures((i,o),Ok((a,b))) ==> o <= a <= b < stream.len(),
+        decreases end - rows.len(),
+    {
+        let i = rows.len();
+        let result = decode(i,offset);
+        assert(decode.ensures((i,offset),result));
+        let (start,stop) = result?;
+        assert(offset <= start <= stop < stream.len());
+        let (_, suffix) = stream.split_at(start);
+        let (bytes, _) = suffix.split_at(stop - start);
+        assert(bytes@ =~= stream@.subrange(start as int,stop as int));
+        let mut copied = Vec::with_capacity(stop - start);
+        copied.extend_from_slice(bytes);
+        let row = RegistryBlob {
+            path: paths[i].clone(),
+            receipt: BlobReceipt { process, range: start..stop },
+            bytes: copied,
+        };
+        let ghost before = rows@;
+        rows.push(row);
+        offset = stop + 1;
+        proof {
+            assert(rows@.take(previous.len() as int) =~= before.take(previous.len() as int));
+            let next = offsets.push(offset);
+            assert(rows@[i as int] == row);
+            assert(next[(i - previous.len()) as int] == offsets.last());
+            assert(row.bytes@ == stream@.subrange(start as int,stop as int));
+            assert forall|j:int| previous.len() <= j < rows.len() implies {
+                let r = #[trigger] rows@[j];
+                let a = r.receipt.range.start;
+                let b = r.receipt.range.end;
+                let k = j - previous.len();
+                &&& next[k] <= a <= b < stream.len()
+                &&& decode.ensures((j as usize,next[k]),Ok((a,b)))
+                &&& r.path@ == paths@[j]@
+                &&& r.receipt.process == process
+                &&& r.bytes@ == stream@.subrange(a as int,b as int)
+                &&& next[k+1] == b + 1
+            } by {
+                if j < i {
+                    assert(rows@[j] == before[j]);
+                    assert(next[j-previous.len()+1] == offsets[j-previous.len()+1]);
+                } else { assert(rows@[j] == row); }
+            }
+            assert(group_prefix(paths@,process,stream@,previous@,rows@,next,decode));
+            offsets = next;
+        }
+    }
+    batch_complete(offset,stream.len())?;
+    assert(group_prefix(paths@,process,stream@,previous@,rows@,offsets,decode));
+    assert(offsets.last() == stream.len());
+    assert(exists|history:Seq<usize>|
+        #[trigger] group_prefix(paths@,process,stream@,previous@,rows@,history,decode)
+        && history.last() == stream.len());
+    Ok(rows)
+}
+
 spec fn acquired_index(rows: Seq<RegistryBlob>) -> Map<Seq<char>, Seq<u8>>
     decreases rows.len(),
 {
@@ -360,14 +499,7 @@ pub fn acquire_registry_blobs(
     if !git_objects::batch_request(paths.len(), limit) {
         for path in paths {
             let (process, original) = git(&["show", &format!("{oid}:{path}")], &[])?;
-            acquired.push(RegistryBlob {
-                path: path.clone(),
-                receipt: BlobReceipt {
-                    process,
-                    range: 0..original.len(),
-                },
-                bytes: original,
-            });
+            acquired.push(shown_blob(path, process, original));
         }
     } else {
         let input = paths
@@ -398,14 +530,7 @@ pub fn acquire_registry_blobs(
                 let (process, original) = git(&["show", &format!("{oid}:{path}")], &[])?;
                 git_objects::batch_content(objects[first].0.matches(&original), true)
                     .map_err(&error)?;
-                acquired.push(RegistryBlob {
-                    path: path.clone(),
-                    receipt: BlobReceipt {
-                        process,
-                        range: 0..original.len(),
-                    },
-                    bytes: original,
-                });
+                acquired.push(shown_blob(path, process, original));
                 first = end;
                 continue;
             }
@@ -414,25 +539,18 @@ pub fn acquire_registry_blobs(
                 .map(|(object, _)| format!("{}\n", object.oid))
                 .collect::<String>();
             let (process, original) = git(&["cat-file", "--batch"], input.as_bytes())?;
-            let mut offset = 0;
-            for i in first..end {
+            acquired = append_group(paths, end, process, &original, acquired, |i, offset| {
                 let object = &objects[i].0;
                 let header = object.header();
-                let (start, stop, content) =
-                    git_objects::batch_payload(&original, offset, header.as_bytes(), object.length)
-                        .map_err(&error)?;
-                git_objects::batch_content(object.matches(content), false).map_err(&error)?;
-                acquired.push(RegistryBlob {
-                    path: paths[i].clone(),
-                    receipt: BlobReceipt {
-                        process,
-                        range: start..stop,
-                    },
-                    bytes: content.to_vec(),
-                });
-                offset = stop + 1;
-            }
-            git_objects::batch_complete(offset, original.len()).map_err(&error)?;
+                git_objects::checked_frame(
+                    &original,
+                    offset,
+                    header.as_bytes(),
+                    object.length,
+                    |bytes| object.matches(bytes),
+                )
+            })
+            .map_err(&error)?;
             first = end;
         }
     }
