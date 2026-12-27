@@ -11,6 +11,11 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
+#[cfg(verus_keep_ghost)]
+use super::GuardObserver;
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_git_binding::GuardObserver;
+
 verus! {
 pub struct BoundGitCommand<'a> {
     pub executable: &'a str,
@@ -208,6 +213,206 @@ pub(crate) fn registry_processes<T: ProcessField>(
         stdin_sha256: if is_batch { None } else { Some(empty_input) } };
     Ok(matching_processes(rows,&cmd,args))
 }
+
+// A cached tree was parsed under this commit. For a new tree the first
+// matching command is the only source, including when parsing fails.
+pub(crate) fn tree_original<S,T,F>(
+    source:S, rows:Result<Vec<usize>,String>, parse:F,
+) -> (out:Result<T,String>)
+    where F:FnOnce(S,usize)->Result<T,String>,
+    requires rows is Ok && rows.unwrap().len() > 0 ==> parse.requires((source,rows.unwrap()[0])),
+    ensures match rows {
+        Err(e) => out == Err::<T,String>(e),
+        Ok(ids) => if ids.len() == 0 {
+            out matches Err(e) && e@ == "fixed Git tree original unavailable"@
+        } else { parse.ensures((source,ids[0]),out) },
+    },
+{
+    let ids = rows?;
+    if ids.is_empty() { return Err("fixed Git tree original unavailable".to_string()); }
+    parse(source,ids[0])
+}
+
+pub(crate) fn blob_entry<'a>(entry:Option<(&str,&'a str)>)
+    -> (out:Result<&'a str,String>)
+    ensures match entry {
+        None => out matches Err(e) && e@ == "registry file absent from fixed Git tree"@,
+        Some((kind,id)) => if kind@ == "blob"@ { out == Ok::<&str,String>(id) }
+            else { out matches Err(e) && e@ == "registry file is not a blob"@ },
+    },
+{
+    let Some((kind,id)) = entry else {
+        return Err("registry file absent from fixed Git tree".to_string());
+    };
+    if identifiers::equal_text(kind,"blob") { Ok(id) }
+    else { Err("registry file is not a blob".to_string()) }
+}
+
+pub(crate) fn checked_output<T,V,B>(
+    decoded:Result<T,String>, validate:V, bytes:B,
+) -> (out:Result<Vec<u8>,String>)
+    where V:FnOnce(&T)->Result<(),String>, B:FnOnce(T)->Vec<u8>,
+    requires decoded is Ok ==> validate.requires((&decoded.unwrap(),)) && bytes.requires((decoded.unwrap(),)),
+    ensures match decoded {
+        Err(e) => out == Err::<Vec<u8>,String>(e),
+        Ok(p) => match out {
+            Err(e) => validate.ensures((&p,),Err(e)),
+            Ok(v) => validate.ensures((&p,),Ok(())) && bytes.ensures((p,),v),
+        },
+    },
+{
+    let process = decoded?;
+    validate(&process)?;
+    Ok(bytes(process))
+}
+
+// Selection happens after matching commands, before touching any stream.
+// Never use a batch to repair a selected but damaged direct original.
+pub(crate) fn select_original<'a,S,T,D,B>(
+    source:S, object:&'a str, show:&[usize], direct:D, batches:B,
+) -> (out:Result<T,String>)
+    where D: FnOnce(S,usize,&'a str)->Result<T,String>,
+          B: FnOnce(S,&'a str)->Result<T,String>,
+    requires show.len() > 0 ==> direct.requires((source,show[0],object)),
+        show.len() == 0 ==> batches.requires((source,object)),
+    ensures if show.len() == 0 { batches.ensures((source,object),out) }
+        else { direct.ensures((source,show[0],object),out) },
+{
+    if show.is_empty() { batches(source,object) }
+    else { direct(source,show[0],object) }
+}
+
+pub(crate) fn direct_blob<'a,'b,V>(
+    object:&'a str, stream:Result<&'b [u8],String>, valid:V,
+) -> (out:Result<&'b [u8],String>)
+    where V:FnOnce(&'a str,&'b [u8])->bool,
+    requires stream is Ok ==> valid.requires((object,stream.unwrap())),
+    ensures match stream {
+        Err(e) => out == Err::<&[u8],String>(e),
+        Ok(bytes) => (out == stream && valid.ensures((object,bytes),true))
+            || (out matches Err(e) && e@ == "registry blob differs from fixed Git tree"@
+                && valid.ensures((object,bytes),false)),
+    },
+{
+    let bytes = stream?;
+    if valid(object,bytes) { Ok(bytes) }
+    else { Err("registry blob differs from fixed Git tree".to_string()) }
+}
+
+pub(crate) fn batch_input<'a,'b,S,T,F>(
+    source:S, index:usize, object:&'a str, input:Option<&'b str>, read:F,
+) -> (out:Result<Option<T>,String>)
+    where F:FnOnce(S,usize,&'a str,&'b str)->Result<Option<T>,String>,
+    requires input is Some ==> read.requires((source,index,object,input.unwrap())),
+    ensures match input {
+        None => out matches Err(e) && e@ == "Git batch input unavailable"@,
+        Some(hash) => read.ensures((source,index,object,hash),out),
+    },
+{
+    let Some(hash) = input else { return Err("Git batch input unavailable".to_string()); };
+    read(source,index,object,hash)
+}
+
+pub(crate) type BatchRead<'a,T> = ((usize,&'a str),Result<Option<T>,String>);
+
+pub(crate) open spec fn skipped<'a,T>(
+    ids:Seq<usize>, object:&'a str, prior:Seq<BatchRead<'a,T>>,
+    log:Seq<BatchRead<'a,T>>, n:int,
+) -> bool {
+    &&& 0 <= n <= ids.len()
+    &&& log.len() == prior.len() + n
+    &&& log.take(prior.len() as int) == prior
+    &&& forall|j:int| prior.len() <= j < log.len() ==> #[trigger] log[j]
+        == ((ids[j-prior.len()],object),Ok::<Option<T>,String>(None))
+}
+
+pub(crate) open spec fn batch_reply<'a,T>(
+    ids:Seq<usize>, object:&'a str, prior:Seq<BatchRead<'a,T>>,
+    log:Seq<BatchRead<'a,T>>, out:Result<T,String>,
+) -> bool {
+    let i = log.len() - prior.len() - 1;
+    (skipped(ids,object,prior,log,ids.len() as int)
+        && (out matches Err(e) && e@ == "fixed registry blob original unavailable"@))
+    || (0 <= i < ids.len() && skipped(ids,object,prior,log.drop_last(),i)
+        && log.last() == ((ids[i],object), match out {
+            Ok(bytes) => Ok::<Option<T>,String>(Some(bytes)),
+            Err(e) => Err::<Option<T>,String>(e),
+        }))
+}
+
+pub(crate) fn first_batch<'a,T,O: GuardObserver<(usize,&'a str),Option<T>,String>>(
+    source:&mut O, ids:&[usize], object:&'a str,
+) -> (out:Result<T,String>)
+    ensures batch_reply(ids@,object,old(source).observations(),final(source).observations(),out),
+{
+    let ghost prior = source.observations();
+    let mut i = 0;
+    assert(prior.take(prior.len() as int) =~= prior);
+    while i < ids.len()
+        invariant i <= ids.len(), prior == old(source).observations(),
+            skipped(ids@,object,prior,source.observations(),i as int),
+        decreases ids.len()-i,
+    {
+        let ghost before = source.observations();
+        let result = source.observe((ids[i],object));
+        let ghost log = source.observations();
+        assert(log.drop_last() =~= before);
+        match result {
+            Err(e) => return Err(e),
+            Ok(Some(bytes)) => return Ok(bytes),
+            Ok(None) => {},
+        }
+        assert(log.take(prior.len() as int) =~= prior);
+        assert forall|j:int| prior.len() <= j < log.len() implies #[trigger] log[j]
+            == ((ids@[j-prior.len()],object),Ok::<Option<T>,String>(None)) by {
+            if j < before.len() { assert(log[j] == before[j]); }
+        }
+        i += 1;
+    }
+    Err("fixed registry blob original unavailable".to_string())
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn cache_published<S,K,T,L,P>(
+    state:S, key:K, load:L, publish:P, result:S,
+) -> bool
+    where L:FnOnce(S,&K)->(S,Result<T,String>), P:FnOnce(S,K,T)->S,
+{
+    exists|s:S,t:T| #[trigger] load.ensures((state,&key),(s,Ok(t)))
+        && #[trigger] publish.ensures((s,key,t),result)
+}
+
+// Use the original key for publication and preserve the reader's state.
+// A failed read never produces a value to insert.
+pub(crate) fn fill_cache<S,K,T,L,P>(
+    state:S, key:K, present:bool, load:L, publish:P,
+) -> (out:(S,Result<(),String>))
+    where L:FnOnce(S,&K)->(S,Result<T,String>), P:FnOnce(S,K,T)->S,
+    requires !present ==> load.requires((state,&key)),
+        forall|s:S,t:T| publish.requires((s,key,t)),
+    ensures if present { out == (state,Ok::<(),String>(())) }
+        else { match out.1 {
+            Err(e) => load.ensures((state,&key),(out.0,Err(e))),
+            Ok(()) => cache_published(state,key,load,publish,out.0),
+        } },
+{
+    if present { return (state,Ok(())); }
+    let (s,loaded) = load(state,&key);
+    assert(load.ensures((state,&key),(s,loaded)));
+    match loaded {
+        Err(e) => {
+            assert(load.ensures((state,&key),(s,Err::<T,String>(e))));
+            return (s,Err(e));
+        },
+        Ok(value) => {
+            let next = publish(s,key,value);
+            assert(publish.ensures((s,key,value),next));
+            assert(load.ensures((state,&key),(s,Ok::<T,String>(value))));
+            assert(cache_published(state,key,load,publish,next));
+            (next,Ok(()))
+        }
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -326,54 +531,76 @@ impl<'a> Resolver<'a> {
         Ok(())
     }
 
+    // verus-boundary fd6d3fa3254aa25de99b9f32829046f95f5cfd4080683641cad29c995d111056 Supply BTreeMap membership, insertion and borrowed lookup to fill_cache, and format rejected paths for checked_relative.
     fn document(&mut self, oid: &str, path: &str) -> Result<&Value, String> {
         let key = (oid.to_owned(), path.to_owned());
-        if !self.documents.contains_key(&key) {
-            crate::relative_path(path)?;
-            if !self.trees.contains_key(oid) {
-                facts::full_oid(oid)?;
-                let i = self
-                    .processes_for(&["ls-tree", "-rz", "--full-tree", oid])?
-                    .into_iter()
-                    .next()
-                    .ok_or("fixed Git tree original unavailable")?;
-                let tree = facts::parse_tree(self.stream(i)?)?;
-                self.trees.insert(oid.into(), tree);
-            }
-            let entry = self.trees[oid]
-                .get(&facts::TreePath::from_text(path))
-                .ok_or("registry file absent from fixed Git tree")?;
-            if entry.kind != "blob" {
-                return Err("registry file is not a blob".into());
-            }
-            let object = entry.oid.clone();
-            let show = self.processes_for(&["show", &format!("{oid}:{path}")])?;
-            let direct = show.first().copied();
-            let mut contents = None;
-            if let Some(i) = direct {
-                let bytes = self.stream(i)?;
-                if !crate::facts_binding::matches_blob_oid(&object, bytes) {
-                    return Err("registry blob differs from fixed Git tree".into());
-                }
-                contents = Some(bytes.to_vec());
-            } else {
-                for i in self.processes_for(&["cat-file", "--batch"])? {
-                    let stdin =
-                        self.request["observations"]["git_facts"]["processes"][i]["stdin_sha256"]
-                            .as_str()
-                            .ok_or("Git batch input unavailable")?;
-                    if let Some(bytes) =
-                        crate::facts_binding::retained_batch_blob(self.stream(i)?, &object, stdin)?
-                    {
-                        contents = Some(bytes.to_vec());
-                        break;
-                    }
-                }
-            }
-            let bytes = contents.ok_or("fixed registry blob original unavailable")?;
-            self.documents.insert(key.clone(), crate::json(&bytes)?);
-        }
-        Ok(&self.documents[&key])
+        let present = self.documents.contains_key(&key);
+        let (resolver, result) = fill_cache(
+            self,
+            &key,
+            present,
+            |resolver, key| {
+                let loaded = crate::verified_paths::checked_relative(
+                    &key.1,
+                    |invalid| format!("invalid relative path: {invalid:?}"),
+                    || resolver.load_document(&key.0, &key.1),
+                );
+                (resolver, loaded)
+            },
+            |resolver, key, value| {
+                resolver.documents.insert(key.clone(), value);
+                resolver
+            },
+        );
+        result?;
+        Ok(&resolver.documents[&key])
+    }
+
+    // verus-boundary 3e7c89de0b75074f60a5ab5523419c4417c8061873a6561c3cdabca939a2d9af Project the tree map, Git arguments and object hash callback for tree_original, blob_entry and select_original. Decode the selected JSON.
+    fn load_document(&mut self, oid: &str, path: &str) -> Result<Value, String> {
+        let present = self.trees.contains_key(oid);
+        let (resolver, loaded) = fill_cache(
+            self,
+            oid,
+            present,
+            |resolver, commit| {
+                let rows = facts::full_oid(commit).and_then(|_| {
+                    resolver.processes_for(&["ls-tree", "-rz", "--full-tree", commit])
+                });
+                let tree = tree_original(&mut *resolver, rows, |reader, i| {
+                    facts::parse_tree(reader.stream(i)?)
+                });
+                (resolver, tree)
+            },
+            |resolver, commit, tree| {
+                resolver.trees.insert(commit.into(), tree);
+                resolver
+            },
+        );
+        loaded?;
+        let entry = resolver.trees[oid]
+            .get(&facts::TreePath::from_text(path))
+            .map(|row| (row.kind.as_str(), row.oid.as_str()));
+        let object = blob_entry(entry)?.to_owned();
+        let show = resolver.processes_for(&["show", &format!("{oid}:{path}")])?;
+        let bytes = select_original(
+            resolver,
+            &object,
+            &show,
+            |reader, i, oid| {
+                direct_blob(
+                    oid,
+                    reader.stream(i),
+                    crate::facts_binding::matches_blob_oid,
+                )
+                .map(<[u8]>::to_vec)
+            },
+            |reader, oid| {
+                let ids = reader.processes_for(&["cat-file", "--batch"])?;
+                first_batch(reader, &ids, oid)
+            },
+        )?;
+        crate::json(&bytes)
     }
 
     // verus-boundary 794c29c829a13e4d51af3546b4f1411c29ab9a1fbd6e1a8ecf27864ea45ac1c0 Supply request JSON fields and the empty-input digest to registry_processes, preserving its original indices or error.
@@ -390,15 +617,46 @@ impl<'a> Resolver<'a> {
         .map_err(String::from)
     }
 
+    // verus-boundary bf2775453923627b250a62ea487f9f253d17615f5be3072493c5d6e9fdd2a58f Supply indexed JSON expansion, receipt validation and the stdout field to checked_output. Borrow the entry published by fill_cache.
     fn stream(&mut self, index: usize) -> Result<&[u8], String> {
-        if !self.streams.contains_key(&index) {
-            let record = &self.request["observations"]["git_facts"]["processes"][index];
-            let process: crate::ProcessResult =
-                serde_json::from_value(full::expand_process(record)?)
-                    .map_err(|error| error.to_string())?;
-            full::validate_process_receipt(&process, "registry Git")?;
-            self.streams.insert(index, process.stdout_bytes);
-        }
-        Ok(&self.streams[&index])
+        let present = self.streams.contains_key(&index);
+        let (resolver, result) = fill_cache(
+            self,
+            index,
+            present,
+            |resolver, index| {
+                let record = &resolver.request["observations"]["git_facts"]["processes"][*index];
+                let decoded = full::expand_process(record).and_then(|record| {
+                    serde_json::from_value::<crate::ProcessResult>(record)
+                        .map_err(|error| error.to_string())
+                });
+                let bytes = checked_output(
+                    decoded,
+                    |process| full::validate_process_receipt(process, "registry Git"),
+                    |process| process.stdout_bytes,
+                );
+                (resolver, bytes)
+            },
+            |resolver, index, bytes| {
+                resolver.streams.insert(index, bytes);
+                resolver
+            },
+        );
+        result?;
+        Ok(&resolver.streams[&index])
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl<'a> GuardObserver<(usize, &'a str), Option<Vec<u8>>, String> for Resolver<'_> {
+    // verus-boundary 41c98eaf43114fbcf2419d5db1d14a617c9368f5e970c46ffa10026f736e371c Project stdin_sha256 into batch_input and copy the matching slice from the retained batch reader.
+    fn observe(&mut self, (i, object): (usize, &'a str)) -> Result<Option<Vec<u8>>, String> {
+        let input =
+            self.request["observations"]["git_facts"]["processes"][i]["stdin_sha256"].as_str();
+        batch_input(self, i, object, input, |reader, index, oid, hash| {
+            let bytes =
+                crate::facts_binding::retained_batch_blob(reader.stream(index)?, oid, hash)?;
+            Ok(bytes.map(<[u8]>::to_vec))
+        })
     }
 }

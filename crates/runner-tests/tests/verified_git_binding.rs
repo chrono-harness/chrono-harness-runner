@@ -301,6 +301,120 @@ fn only_the_exact_batch_command_defers_input_binding<T: policy::finding_registry
     assert(ids =~= seq![0usize]);
 }
 
+#[cfg(verus_keep_ghost)]
+fn direct_original_precedes_batches_and_keeps_the_first_object(
+    object:&str, data:&[u8], valid:bool,
+) {
+    use policy::finding_registry::{select_original,direct_blob,tree_original,blob_entry};
+    proof {
+        reveal_strlit("tree"); reveal_strlit("blob");
+        assert("tree"@ != "blob"@);
+    }
+    let ids = [3usize,7usize];
+    let show = |s:u8,i:usize,id:&str| -> (r:Result<usize,String>)
+        ensures s == 2 && id == object && i == 3 ==> r == Ok::<usize,String>(3usize),
+    { Ok(i) };
+    let batch = |s:u8,id:&str| -> (r:Result<usize,String>)
+        ensures s == 2 && id == object ==> (r matches Err(e) && e@ == "batch"@),
+    { Err("batch".to_string()) };
+    let direct = select_original(2u8,object,&ids,show,batch);
+    assert(direct == Ok::<usize,String>(3usize));
+    let fallback = select_original(2u8,object,&[],show,batch);
+    assert(fallback matches Err(e) && e@ == "batch"@);
+
+    let compare = |id:&str,b:&[u8]| -> (ok:bool) ensures id == object && b == data ==> ok == valid,
+    { valid };
+    let found = direct_blob(object,Ok(data),compare);
+    if valid { assert(found == Ok::<&[u8],String>(data)); }
+    else { assert(found matches Err(e) && e@ == "registry blob differs from fixed Git tree"@); }
+    let bad = direct_blob(object,Err("stream".to_string()),compare);
+    assert(bad matches Err(e) && e@ == "stream"@);
+
+    let parse = |s:u8,i:usize| -> (r:Result<usize,String>)
+        ensures i == 3 && s == 2 ==> r == Ok::<usize,String>(3usize), { Ok(i) };
+    let tree = tree_original(2u8,Ok(vec![3usize,7usize]),parse);
+    assert(tree == Ok::<usize,String>(3usize));
+    let missing = tree_original(2u8,Ok(Vec::new()),parse);
+    assert(missing matches Err(e) && e@ == "fixed Git tree original unavailable"@);
+    let error = tree_original(2u8,Err("source".to_string()),parse);
+    assert(error matches Err(e) && e@ == "source"@);
+    let file = blob_entry(Some(("blob",object)));
+    let dir = blob_entry(Some(("tree",object)));
+    let absent = blob_entry(None);
+    assert(file == Ok::<&str,String>(object));
+    assert(dir matches Err(e) && e@ == "registry file is not a blob"@);
+    assert(absent matches Err(e) && e@ == "registry file absent from fixed Git tree"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn no_batch_after_a_hit_or_error<'a,O: policy::GuardObserver<(usize,&'a str),Option<u8>,String>>(
+    reader:&mut O, object:&'a str, digest:&str,
+) {
+    use policy::finding_registry::{batch_input, first_batch};
+    let read = |s:u8,i:usize,id:&str,hash:&str| -> (r:Result<Option<u8>,String>)
+        ensures s == 1 && i == 8 && id == object && hash == digest ==> r == Ok::<Option<u8>,String>(Some(42u8)),
+    { Ok(Some(42u8)) };
+    let no_input = batch_input(1u8,8,object,None,read);
+    assert(no_input matches Err(e) && e@ == "Git batch input unavailable"@);
+    let original = batch_input(1u8,8,object,Some(digest),read);
+    assert(original == Ok::<Option<u8>,String>(Some(42u8)));
+
+    let ghost start = reader.observations();
+    let empty = first_batch(reader,&[],object);
+    assert(empty matches Err(e) && e@ == "fixed registry blob original unavailable"@);
+    assert(reader.observations() =~= start);
+    let result = first_batch(reader,&[8usize,11usize],object);
+    proof {
+        let log = reader.observations();
+        let n = start.len() as int;
+        assert(log.len() == n+1 || log.len() == n+2);
+        if log.len() == n+2 {
+            assert(log.drop_last()[n] == log[n]);
+        }
+        assert(log[n].0 == (8usize,object));
+        if log.len() == n+2 {
+            assert(log[n].1 == Ok::<Option<u8>,String>(None));
+            assert(log[n+1].0 == (11usize,object));
+        }
+        match log.last().1 {
+            Ok(Some(v)) => assert(result == Ok::<u8,String>(v)),
+            Err(e) => assert(result == Err::<u8,String>(e)),
+            Ok(None) => {
+                assert(log.len() == n+2);
+                assert(result matches Err(e) && e@ == "fixed registry blob original unavailable"@);
+            },
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn cached_stream_preserves_state_and_only_publishes_validated_bytes(
+    cached:bool, fails:bool, bytes:Vec<u8>,
+) {
+    use policy::finding_registry::{checked_output,fill_cache};
+    let read = |state:u8,index:&usize| -> (r:(u8,Result<u8,String>))
+        ensures state == 1 && *index == 9 ==> r.0 == 2 && if fails {
+            r.1 matches Err(e) && e@ == "read"@
+        } else { r.1 == Ok::<u8,String>(8u8) },
+    { (2,if fails { Err("read".to_string()) } else { Ok(8) }) };
+    let save = |state:u8,index:usize,value:u8| -> (r:u8)
+        ensures state == 2 && index == 9 && value == 8 ==> r == 3, { 3 };
+    let (s,out) = fill_cache(1u8,9usize,cached,read,save);
+    if cached { assert(s == 1 && out is Ok); }
+    else if fails { assert(s == 2 && (out matches Err(e) && e@ == "read"@)); }
+    else { assert(s == 3 && out is Ok); }
+
+    let verify = |p:&Vec<u8>| -> (r:Result<(),String>)
+        ensures if fails { r matches Err(e) && e@ == "receipt"@ } else { r is Ok },
+    { if fails { Err("receipt".to_string()) } else { Ok(()) } };
+    let take = |p:Vec<u8>| -> (v:Vec<u8>) ensures v == p, { p };
+    let bad = checked_output(Err("decode".to_string()),verify,take);
+    assert(bad matches Err(e) && e@ == "decode"@);
+    let result = checked_output(Ok(bytes),verify,take);
+    if fails { assert(result matches Err(e) && e@ == "receipt"@); }
+    else { assert(result == Ok::<Vec<u8>,String>(bytes)); }
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn local_preparation_checks_the_origin_before_reading_registered_files() {
     proof {
