@@ -1,0 +1,21 @@
+[package]
+name = "chrono-bulk"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Bounded file exchange for a single local command"
+
+[lib]
+test = false
+doctest = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)", "cfg(verus_keep_ghost_body)"] }
+
+[dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+verus_builtin_macros = ">=0.0.0-2026-12-06-0432, <=0.0.0-2026-12-20-0236"

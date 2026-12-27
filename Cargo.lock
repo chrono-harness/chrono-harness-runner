@@ -40,9 +40,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "chrono-harness"
-version = "0.3.2"
+name = "chrono-bulk"
+version = "0.1.0"
 dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "verus_builtin_macros",
+]
+
+[[package]]
+name = "chrono-harness"
+version = "0.4.0"
+dependencies = [
+ "chrono-bulk",
  "chrono-identifiers",
  "chrono-verifier",
  "libc",
@@ -68,6 +81,7 @@ dependencies = [
 name = "chrono-harness-tests"
 version = "0.1.0"
 dependencies = [
+ "chrono-bulk",
  "chrono-harness",
  "chrono-identifiers",
  "chrono-test-process",

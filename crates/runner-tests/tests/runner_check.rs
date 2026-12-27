@@ -200,6 +200,33 @@ fn legacy_archive_preserves_the_outside_source_and_relative_frame() {
     assert_eq!(frame[4], 75);
 }
 
+fn assert_native_libraries(host: &Host, calls: &[Value]) {
+    for (i, package) in [
+        (4, "crates/bulk"),
+        (6, "crates/proofs/identifiers"),
+        (8, "crates/proofs/verifier"),
+        (10, "crates/runner"),
+    ] {
+        let select = &calls[i];
+        let check = &calls[i + 1];
+        assert_eq!(select["name"], "chrono-host-bootstrap");
+        assert_eq!(select["args"][0], "select-native-cargo-library");
+        assert!(
+            Path::new(select["args"][1].as_str().unwrap())
+                .ends_with(Path::new(package).join("Cargo.toml"))
+        );
+        assert_eq!(
+            select["args"][2],
+            host.scratch.join("native.jsonl").to_str().unwrap()
+        );
+        assert_eq!(check["name"], "chrono-host-bootstrap");
+        assert_eq!(check["args"][0], "check-compiler-sources");
+        assert_eq!(check["args"][1], "native");
+        assert_eq!(check["args"][2], "candidate stem");
+        assert_eq!(check["args"][3], format!("{package}/src/lib.rs"));
+    }
+}
+
 #[test]
 fn contracted_collection_routes_only_the_bundle_to_stdout() {
     let host = Host::new();
@@ -222,8 +249,6 @@ fn contracted_collection_routes_only_the_bundle_to_stdout() {
         ("cargo", "build"),
         ("cargo", "build"),
         ("cargo", "test"),
-        ("chrono-host-bootstrap", "select-native-cargo-library"),
-        ("chrono-host-bootstrap", "check-compiler-sources"),
     ]
     .iter()
     .enumerate()
@@ -241,21 +266,23 @@ fn contracted_collection_routes_only_the_bundle_to_stdout() {
         calls[3]["profile"],
         host.bin.join("chrono-test-git-profile").to_str().unwrap()
     );
-    assert_eq!(calls.len(), 33);
+    assert_eq!(calls.len(), 35);
+    assert_native_libraries(&host, &calls);
+    assert_eq!(calls[12]["args"][0], "run-cargo-proofs");
     assert_eq!(
-        calls[4]["args"][2],
-        host.scratch.join("native.jsonl").to_str().unwrap()
-    );
-    assert_eq!(calls[5]["args"][2], "candidate stem");
-    assert_eq!(calls[10]["args"][0], "run-cargo-proofs");
-    assert_eq!(
-        calls[10]["args"][3],
+        calls[12]["args"][3],
         host.bin.join("cargo-verus").to_str().unwrap()
     );
-    for collected in &calls[11..32] {
-        assert_eq!(collected["args"][3], calls[10]["args"][3]);
+    for collected in &calls[13..34] {
+        let mode = if collected["args"][9] == root {
+            "collect-cargo-proof-original"
+        } else {
+            "collect-cargo-proof"
+        };
+        assert_eq!(collected["args"][0], mode);
+        assert_eq!(collected["args"][3], calls[12]["args"][3]);
     }
-    assert_eq!(calls[32]["args"][0], "compiler-output-v1");
+    assert_eq!(calls[34]["args"][0], "compiler-output-v1");
     assert!(String::from_utf8_lossy(&out.stderr).contains("command stdout: cargo fmt"));
     assert_eq!(
         fs::read_to_string(host.scratch.join("native.jsonl")).unwrap(),
@@ -515,8 +542,9 @@ fn native_verifier_failure_prevents_collection_and_pack() {
     assert!(out.stdout.is_empty());
     assert!(out.stderr.ends_with(b"original command failure\n"));
     let calls = host.calls();
-    assert_eq!(calls.len(), 11);
-    assert_eq!(calls[10]["args"][0], "run-cargo-proofs");
+    assert_eq!(calls.len(), 13);
+    assert_native_libraries(&host, &calls);
+    assert_eq!(calls[12]["args"][0], "run-cargo-proofs");
     assert!(!host.scratch.join("cargo-roots.jsonl").exists());
 }
 

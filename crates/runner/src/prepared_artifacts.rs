@@ -234,6 +234,75 @@ pub fn read_original(
     }
     Ok(raw)
 }
+/// Resolve a short-check response without replacing the observed stdout or its digest.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary d59e43f89955d9b2b64c5da5975e01e19a96e63fdb054b6f27f57ae6696ea220 Decode the offered envelope and its content-addressed original, passing the observations to the production length and identity checks.
+pub fn response_original(
+    root: &Path,
+    request: &crate::Request,
+    response: &crate::Response,
+    exit: i32,
+) -> Result<Option<(String, crate::Response)>, String> {
+    crate::validate_response_protocol(response, &request.request_id, exit, &request.protocol)?;
+    let marked = |r: &crate::Response| r.results.iter().any(|v| v.id == "ci.response-original");
+    let Some(reference) = response.evidence.get("response_original") else {
+        if marked(response) {
+            return Err("missing CI response original declaration".into());
+        }
+        return Ok(None);
+    };
+    let observation = &request.observations;
+    let directory = observation["git_facts_directory"]
+        .as_str()
+        .ok_or("missing response directory")?;
+    let registration: InputRequest =
+        serde_json::from_value(observation["preparation"]["request"].clone())
+            .map_err(|e| e.to_string())?;
+    let digest = reference["sha256"]
+        .as_str()
+        .ok_or("missing response digest")?;
+    let length = reference["length"]
+        .as_u64()
+        .ok_or("missing response length")?;
+    let path = format!("{directory}ci-response-{digest}.json");
+    let result = &response.results[0];
+    let unique = response.results.len() == 1
+        && result.id == "ci.response-original"
+        && result.cause == "See evidence.response_original."
+        && result.exit_code.is_none()
+        && result.status == response.status
+        && response.evidence
+            == json!({"response_original":{"path":path,"sha256":digest,"length":length}});
+    if !crate::verified_limits::addressed_response(
+        observation["ci_response_original"] == "chrono-ci-response/v1",
+        unique,
+        directory == retention_directory(&registration) && crate::wire::is_digest(digest),
+        length,
+        observation["git_facts_output_limit_bytes"]
+            .as_u64()
+            .unwrap_or(0),
+    ) {
+        return Err("invalid CI response original declaration".into());
+    }
+    let original = Original {
+        path,
+        sha256: digest.into(),
+    };
+    let raw = read_original(root, &original, None)?;
+    let full: crate::Response = decode(&raw)?;
+    crate::validate_response_protocol(&full, &request.request_id, exit, &request.protocol)?;
+    if !crate::verified_limits::original_response_matches(
+        raw.len(),
+        length,
+        raw.last() == Some(&b'\n'),
+        full.status == response.status,
+        full.evidence.get("response_original").is_some() || marked(&full),
+    ) {
+        return Err("CI response original differs from receipt".into());
+    }
+    Ok(Some((original.path, full)))
+}
+
 /// Validate the addressed Git observations before publishing their path.
 #[cfg(not(verus_keep_ghost))]
 pub fn git_facts_original(

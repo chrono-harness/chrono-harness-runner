@@ -1,6 +1,12 @@
 {
   "native": [
     {
+      "package": "crates/bulk",
+      "sources": [
+        "crates/bulk/src/lib.rs"
+      ]
+    },
+    {
       "package": "crates/proofs/identifiers",
       "sources": [
         "crates/proofs/identifiers/src/lib.rs"
@@ -106,6 +112,7 @@
       "manifest": "crates/proofs/expectations/Cargo.toml",
       "sources": [
         "crates/runner/src/verified_limits.rs",
+        "crates/bulk/src/lib.rs",
         "crates/runner/src/command_stream.rs",
         "crates/runner/src/observed_command.rs",
         "crates/runner/src/process_child.rs",
@@ -224,6 +231,7 @@
       "sources": [
         "crates/runner-tests/tests/verified_limits.rs",
         "crates/runner/src/verified_limits.rs",
+        "crates/bulk/src/lib.rs",
         "crates/runner/src/command_stream.rs",
         "crates/runner/src/observed_command.rs",
         "crates/runner/src/process_child.rs",

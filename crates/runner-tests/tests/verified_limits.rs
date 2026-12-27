@@ -1016,3 +1016,427 @@ fn a_complete_bad_operation_gets_a_reply_but_an_incomplete_frame_ends_the_sessio
     assert_eq!(rows[1], Err("collection text limit exceeds 64 MiB".into()));
     assert_eq!(rows[2], Ok(()));
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+fn inherited_offer_is_bound_to_the_parent_and_a_different_operation() {
+    proof {
+        reveal_strlit("a");
+        reveal_strlit("b");
+        assert("a"@[0] != "b"@[0]);
+    }
+    let inherited = policy::inherited_data_offer("a", "a", "a", "b");
+    let changed = policy::inherited_data_offer("a", "b", "a", "b");
+    let addressed = policy::inherited_data_offer("a", "a", "b", "b");
+    assert(inherited && !changed && !addressed);
+    let new_scope = policy::mark_child_offer(false,Some("a"),"a");
+    let wrong = policy::mark_child_offer(false,Some("a"),"b");
+    let explicit = policy::mark_child_offer(true,Some("a"),"a");
+    let invalid = policy::mark_child_offer(false,None,"a");
+    assert(new_scope && !wrong && !explicit && !invalid);
+}
+
+fn addressed_short_response_checks_the_independent_original_bound() {
+    let small = policy::addressed_response(true,true,true,512,512);
+    let fit = policy::addressed_response(true,true,true,513,512);
+    let edge = policy::addressed_response(true,true,true,67108864,67108864);
+    let large = policy::addressed_response(true,true,true,67108865,512);
+    let ambiguous = policy::addressed_response(true,false,true,513,512);
+    let denied = policy::addressed_response(false,true,true,513,512);
+    assert(!small && fit && edge && !large && !ambiguous && !denied);
+    let nested = policy::original_response_matches(513,513,true,true,true);
+    let mismatch = policy::original_response_matches(513,514,true,true,false);
+    let truncated = policy::original_response_matches(513,513,false,true,false);
+    let saved = policy::original_response_matches(513,513,true,true,false);
+    assert(!nested && !mismatch && !truncated && saved);
+}
+
+fn bulk_admission_is_independent_of_command_and_logical_limits() {
+    use policy::bulk::*;
+    let below = file_mode(67108863,67108864,134217728);
+    let exact = file_mode(67108864,67108864,134217728);
+    let above = file_mode(67108865,67108864,134217728);
+    assert(below == Ok::<bool,&str>(false));
+    assert(exact == Ok::<bool,&str>(true) && above == Ok::<bool,&str>(true));
+    let low = file_mode(41943040,33554432,67108864);
+    let denied = file_mode(41943040,33554432,33554432);
+    assert(low == Ok::<bool,&str>(true) && denied.is_err());
+    let link = private_file(true,true,2,384,67,68);
+    let changed = accept(41943040,33554432,67108864,true,false);
+    let missing = accept(41943040,33554432,67108864,false,true);
+    assert(link.is_err() && changed.is_err() && missing.is_err());
+    let failed = publish(true, || -> (r: Result<Vec<u8>,u8>) ensures r == Err::<Vec<u8>,u8>(3), { Err(3) },
+        |_bytes: Option<Vec<u8>>| -> Result<(),u8> requires false, { panic!(); });
+    assert(failed == Err::<(),u8>(3));
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+mod bulk_transport {
+    use chrono_bulk::{ENV, Exchange, Receiver};
+    use std::{
+        collections::BTreeMap,
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::PathBuf,
+    };
+
+    #[test]
+    fn one_shot_evidence_preserves_frame_endings_and_compiler_paths() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let path = "r".repeat(192);
+        let bytes = format!("out.d: {path}\n").into_bytes();
+        let compiler = serde_json::json!({"operation":"dependency-header","dependency":bytes});
+        let evidence = serde_json::json!({"operation":"decode-json","text":format!("\"{path}\"")});
+        for (op, input, result) in [
+            (
+                "compiler-output-v1",
+                compiler.to_string(),
+                serde_json::json!([b"out", [path.as_bytes()]]).to_string(),
+            ),
+            (
+                "judge-evidence-v1",
+                format!("{evidence}\n"),
+                format!("{}\n", serde_json::json!({"Ok":path})),
+            ),
+        ] {
+            let call = Exchange::new(op, input.as_bytes(), 128, 128, 4096, 4096).unwrap();
+            let mut env = BTreeMap::new();
+            call.configure(&mut env);
+            let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+                .arg(op)
+                .envs(env)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(call.input(input.as_bytes()))
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{op}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout.len(), 80);
+            assert_eq!(call.finish(output.stdout).unwrap(), result.as_bytes());
+        }
+    }
+
+    #[test]
+    fn installed_query_uses_fresh_inner_identity_and_keeps_child_error() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        for (environment, fail) in [
+            ("inherited", false),
+            ("search-path", false),
+            ("search-path", true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let value = serde_json::json!({"key":"x".repeat(160),"fail":fail});
+            let query = serde_json::json!({
+                "root":root.path(),"environment":environment,
+                "program":env!("CARGO_BIN_EXE_chrono-test-cli-child"),
+                "operation":"bulk-query","input":value
+            });
+            let input = serde_json::to_vec(&query).unwrap();
+            let call = Exchange::new("installed-query-v1", &input, 128, 128, 4096, 4096).unwrap();
+            let mut env = BTreeMap::new();
+            call.configure(&mut env);
+            let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+                .current_dir(root.path())
+                .arg("installed-query-v1")
+                .envs(env)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(call.input(&input))
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            if fail {
+                assert_eq!(out.status.code(), Some(2));
+                assert!(out.stdout.is_empty());
+                assert!(
+                    String::from_utf8(out.stderr)
+                        .unwrap()
+                        .contains("query rejected after write")
+                );
+            } else {
+                assert_eq!(
+                    out.status.code(),
+                    Some(0),
+                    "{:?}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert_eq!(out.stdout.len(), 80);
+                assert_eq!(
+                    call.finish(out.stdout).unwrap(),
+                    serde_json::to_vec(&value).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_commands_separate_inherited_offers_from_explicit_child_offers() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let (outer, _, _) = start(b"parent", 128, 4096);
+        let mut vars = BTreeMap::new();
+        outer.configure(&mut vars);
+        let old_digest = chrono_harness::sha256(vars[ENV].as_bytes());
+        let next =
+            Exchange::new("inspect-offer", b"ordinary child", 128, 4096, 4096, 4096).unwrap();
+        let mut explicit = BTreeMap::new();
+        next.configure(&mut explicit);
+        let digest = chrono_harness::sha256(explicit[ENV].as_bytes());
+        for (child_env, expected) in [
+            (BTreeMap::new(), serde_json::json!(["original", null, null])),
+            (
+                explicit.clone(),
+                serde_json::json!(["original", explicit[ENV], digest]),
+            ),
+            (
+                vars.clone(),
+                serde_json::json!(["original", vars[ENV], null]),
+            ),
+        ] {
+            let cmd = serde_json::json!({
+                "program": env!("CARGO_BIN_EXE_chrono-test-cli-child"),
+                "args":["inspect-offer"],"env":child_env,
+                "timeout_seconds":10,"output_limit_bytes":4096
+            });
+            let mut process = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+                .arg("run-command-v1")
+                .env_clear()
+                .envs(&vars)
+                .env("CHRONO_BULK_DATA_SHA256", &old_digest)
+                .env("KEPT", "original")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            write!(process.stdin.take().unwrap(), "{cmd}\nordinary child").unwrap();
+            let result = process.wait_with_output().unwrap();
+            assert!(
+                result.status.success() && result.stderr.is_empty(),
+                "{result:?}"
+            );
+            let mut parts = result.stdout.splitn(2, |b| *b == b'\n');
+            let header: serde_json::Value = serde_json::from_slice(parts.next().unwrap()).unwrap();
+            let received = parts.next().unwrap();
+            assert_eq!(header["exit_code"], 0, "{received:?}");
+            assert_eq!(header["stdout_length"], received.len());
+            assert_eq!(header["stderr_length"], 0);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(received).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn service_distinguishes_parent_data_from_a_fresh_wrong_or_matching_offer() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let input = br#"{"operation":"decode-json","text":"true"}
+"#;
+        let (parent, _, _) = start(b"outer query", 128, 4096);
+        let mut env = BTreeMap::new();
+        parent.configure(&mut env);
+        let digest = chrono_harness::sha256(env[ENV].as_bytes());
+        let invoke = |env: &BTreeMap<String, String>| {
+            let mut process = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+                .arg("judge-evidence-v1")
+                .env_clear()
+                .envs(env)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            process.stdin.take().unwrap().write_all(input).unwrap();
+            process.wait_with_output().unwrap()
+        };
+        let wrong = invoke(&env);
+        assert_eq!(wrong.status.code(), Some(2));
+        assert!(wrong.stdout.is_empty());
+        env.insert("CHRONO_BULK_DATA_SHA256".into(), digest);
+        let inherited = invoke(&env);
+        assert!(inherited.status.success(), "{inherited:?}");
+        assert_eq!(inherited.stdout, b"{\"Ok\":true}\n");
+        let (other, _, _) = start(b"outer query", 128, 4096);
+        other.configure(&mut env);
+        let mismatched = invoke(&env);
+        assert_eq!(mismatched.status.code(), Some(2));
+        assert!(mismatched.stdout.is_empty());
+        let fresh = Exchange::new("judge-evidence-v1", input, 128, 128, 128, 128).unwrap();
+        fresh.configure(&mut env);
+        let result = invoke(&env);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fresh.finish(result.stdout).unwrap(), inherited.stdout);
+    }
+
+    fn start(input: &[u8], pipe: u64, max: u64) -> (Exchange, Receiver, PathBuf) {
+        let call = Exchange::new("query", input, pipe, pipe, max, max).unwrap();
+        let mut env = BTreeMap::from([(ENV.to_string(), "old".to_string())]);
+        call.configure(&mut env);
+        let text = &env[ENV];
+        let directory = serde_json::from_str::<serde_json::Value>(text).unwrap()["directory"]
+            .as_str()
+            .unwrap()
+            .into();
+        assert!(Receiver::parse("other", text, max, max).is_err());
+        let peer = Receiver::parse("query", text, max, max).unwrap();
+        (call, peer, directory)
+    }
+
+    #[test]
+    fn independent_channels_preserve_original_bytes_and_release_storage() {
+        for (n, m) in [
+            (0, 1),
+            (127, 128),
+            (128, 129),
+            (129, 128),
+            (129, 130),
+            (512, 511),
+        ] {
+            let input = vec![0xa5; n];
+            let output = vec![0xff; m];
+            let (call, peer, dir) = start(&input, 128, 512);
+            assert_eq!(dir.join("request").exists(), n > 128);
+            let wire = call.input(&input);
+            assert_eq!(wire.len(), if n > 128 { 80 } else { n });
+            assert_eq!(peer.read(wire).unwrap(), input);
+            let mut stdout = vec![];
+            peer.write(&mut stdout, &output).unwrap();
+            assert_eq!(dir.join("response").exists(), m > 128);
+            assert_eq!(stdout.len(), if m > 128 { 80 } else { m });
+            assert_eq!(call.finish(stdout).unwrap(), output);
+            assert!(!dir.exists());
+        }
+    }
+
+    #[test]
+    fn independent_limits_trailing_bytes_bad_writers_and_cancellation() {
+        assert!(Exchange::new("query", &[1; 129], 128, 128, 128, 256).is_err());
+        let (call, peer, dir) = start(b"0", 1, 256);
+        assert!(peer.read(&b"1"[..]).is_err());
+        assert!(peer.read(&b"00"[..]).is_err());
+        assert_eq!(peer.read(call.input(b"0")).unwrap(), b"0");
+        assert!(peer.write(Vec::new(), b"22").is_err());
+        assert!(peer.write(&mut [0u8; 0][..], b"1").is_err());
+        drop(call);
+        assert!(!dir.exists());
+        let (call, peer, dir) = start(&[1; 129], 128, 256);
+        let mut env = BTreeMap::new();
+        call.configure(&mut env);
+        assert!(Receiver::parse("query", &env[ENV], 128, 256).is_err());
+        let small = Receiver::parse("query", &env[ENV], 256, 128).unwrap();
+        assert!(small.write(Vec::new(), &[2; 129]).is_err());
+        let mut frame = call.input(&[]).to_vec();
+        frame.push(0);
+        assert!(peer.read(&frame[..]).is_err());
+        fs::write(dir.join("request"), [2; 129]).unwrap();
+        assert!(peer.read(call.input(&[])).is_err());
+        fs::write(dir.join("response"), "existing").unwrap();
+        let mut out = Vec::new();
+        assert!(peer.write(&mut out, &[2; 129]).is_err());
+        assert!(out.is_empty());
+        assert!(call.finish(b"{}".to_vec()).is_err());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_receipt_cannot_authorize_other_files_or_a_second_call() {
+        for fault in [
+            "missing",
+            "truncated",
+            "corrupt",
+            "replaced",
+            "public",
+            "hardlink",
+            "symlink",
+            "receipt",
+            "trailing",
+            "other",
+        ] {
+            let (call, peer, dir) = start(b"{}", 128, 512);
+            let path = dir.join("response");
+            let other = dir.join("copy");
+            let mut out = Vec::new();
+            peer.write(&mut out, &[3; 129]).unwrap();
+            match fault {
+                "missing" => fs::remove_file(&path).unwrap(),
+                "truncated" => fs::write(&path, [3; 128]).unwrap(),
+                "corrupt" => fs::write(&path, [4; 129]).unwrap(),
+                "replaced" => {
+                    fs::rename(&path, &other).unwrap();
+                    fs::copy(other, &path).unwrap();
+                }
+                "public" => fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap(),
+                "hardlink" => fs::hard_link(&path, other).unwrap(),
+                "symlink" => {
+                    fs::rename(&path, &other).unwrap();
+                    symlink(other, &path).unwrap();
+                }
+                "receipt" => out[19] ^= 1,
+                "trailing" => out.push(b' '),
+                "other" => {
+                    let (_another, writer, _) = start(b"{}", 128, 512);
+                    out.clear();
+                    writer.write(&mut out, &[3; 129]).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            assert!(call.finish(out).is_err(), "{fault}");
+            assert!(!dir.exists());
+        }
+    }
+
+    #[test]
+    fn paired_large_values_switch_at_the_final_byte_boundary() {
+        const T: usize = 67_108_864;
+        let bytes = vec![b'x'; T + 1];
+        for (n, pipe, file) in [
+            (T - 1, T, false),
+            (T, T, true),
+            (T + 1, T, true),
+            (40 << 20, 32 << 20, true),
+            (40 << 20, T, false),
+        ] {
+            let start_time = std::time::Instant::now();
+            let payload = &bytes[..n];
+            let (call, peer, dir) = start(payload, pipe as u64, 2 * T as u64);
+            let wire = call.input(payload);
+            assert_eq!(wire.len(), if file { 80 } else { n });
+            assert_eq!(peer.read(wire).unwrap(), payload);
+            let mut out = Vec::new();
+            peer.write(&mut out, payload).unwrap();
+            assert_eq!(out.len(), if file { 80 } else { n });
+            assert_eq!(call.finish(out).unwrap(), payload);
+            assert!(!dir.exists());
+            eprintln!(
+                "bulk bytes={n} pipe={pipe} file={file} elapsed={:?}",
+                start_time.elapsed()
+            );
+        }
+    }
+}

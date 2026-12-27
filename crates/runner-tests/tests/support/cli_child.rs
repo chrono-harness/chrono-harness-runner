@@ -42,6 +42,34 @@ fn main() {
         _ => {}
     }
     match std::env::args().nth(1).unwrap().as_str() {
+        "inspect-offer" => {
+            let mut bytes = Vec::new();
+            io::stdin().read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, b"ordinary child");
+            let get = |key| std::env::var(key).ok();
+            print!(
+                "{}",
+                json!([
+                    get("KEPT"),
+                    get(chrono_bulk::ENV),
+                    get("CHRONO_BULK_DATA_SHA256")
+                ])
+            );
+        }
+        "bulk-query" => {
+            assert_eq!(std::env::args().len(), 2);
+            let peer = chrono_bulk::Receiver::from_env("bulk-query", 1024, 1024)
+                .unwrap()
+                .unwrap();
+            let bytes = peer.read(io::stdin().lock()).unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["key"], "x".repeat(160));
+            peer.write(io::stdout().lock(), &bytes).unwrap();
+            if value["fail"] == true {
+                eprintln!("query rejected after write");
+                std::process::exit(17);
+            }
+        }
         "--crate-type=lib" | "--crate-type=cdylib" => {
             let destination = std::env::args().nth(11).expect("mock compiler destination");
             std::fs::write(&destination, b"library").unwrap();
