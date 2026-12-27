@@ -529,7 +529,7 @@ pub(crate) fn archived_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 297f83e84f3f4fcd6ecb753187535b21b7971a7d0b6875c402bdaa1333f96e05 Bind the inventory, JSON codecs, receipt validators and slot IO to read_sealed, recover_identity, validate_judge, producer_result, publish_recovered and clear_recovery.
+// verus-boundary 50b3bcd62092211ab0811fa57e6b5bf63a9b97a61ee8b002d290a7e2f0d87a9b Bind the inventory, JSON codecs, receipt validators and slot IO to read_sealed, recover_identity, validate_judge, producer_result, publish_recovered and clear_recovery.
 pub(crate) fn recover(root: &Path, original: &prepared::Original) -> Result<Value, String> {
     use crate::retained_artifacts::retention;
     use crate::verified_release as policy;
@@ -595,12 +595,8 @@ pub(crate) fn recover(root: &Path, original: &prepared::Original) -> Result<Valu
                         |p| crate::full::validate_process_receipt(p, "recovered judge"),
                         |p| {
                             let response: crate::Response = crate::decode(&p.stdout_bytes)?;
-                            crate::validate_response_protocol(
-                                &response,
-                                &request.request_id,
-                                p.exit_code,
-                                &request.protocol,
-                            )
+                            prepared::response_original(root, &request, &response, p.exit_code)
+                                .map(drop)
                         },
                     )
                 },

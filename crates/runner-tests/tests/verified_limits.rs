@@ -1019,6 +1019,21 @@ fn a_complete_bad_operation_gets_a_reply_but_an_incomplete_frame_ends_the_sessio
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn addressed_short_response_checks_the_independent_original_bound() {
+    let small = policy::addressed_response(true,true,true,512,512);
+    let fit = policy::addressed_response(true,true,true,513,512);
+    let edge = policy::addressed_response(true,true,true,67108864,67108864);
+    let large = policy::addressed_response(true,true,true,67108865,512);
+    let ambiguous = policy::addressed_response(true,false,true,513,512);
+    let denied = policy::addressed_response(false,true,true,513,512);
+    assert(!small && fit && edge && !large && !ambiguous && !denied);
+    let nested = policy::original_response_matches(513,513,true,true,true);
+    let mismatch = policy::original_response_matches(513,514,true,true,false);
+    let truncated = policy::original_response_matches(513,513,false,true,false);
+    let saved = policy::original_response_matches(513,513,true,true,false);
+    assert(!nested && !mismatch && !truncated && saved);
+}
+
 fn bulk_admission_is_independent_of_command_and_logical_limits() {
     use policy::bulk::*;
     let below = file_mode(67108863,67108864,134217728);

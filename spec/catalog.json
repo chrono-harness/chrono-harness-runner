@@ -262,7 +262,7 @@
         "tests lists selected tests present in the candidate. retired_tests lists selected required tests absent from it. Deduplicate both deterministically. Removal records preserve original cost without authorizing retirement. Missing valid retirement or replacement evidence returns E_REQUIRED_TEST_REMOVED. Replacement tests must actually run on the candidate. prior_results includes full responses only from predecessors explicitly listed in after.",
         "A bounded unit request may require the judge's bound Git reader to verify fixed commits and trees before retrieving each endpoint's original registry bytes in batches. Verify overlapping stdout using each process's own length and digest."
       ],
-      "details": "For negotiated local data queries, exchange each encoded request and response inline below 64 MiB within its pipe budget, or through a private file and identity-bound receipt. Apply independent payload limits, reject conflicting channels and preserve process failures without replay. Requests bind both endpoint registrations, context and predecessor results with JCS/SHA-256. Digest originals by bytes. Registry snapshots include each endpoint entry, judges, projects, filemap and workflow. If a separate canonical_check.profile registers execution units, read that endpoint's fixed check configuration too. FILEMAP includes lowercase filemap.*.json siblings. Preserve every file's original and parsed value per endpoint and reject duplicate JSON members. Input inventory preserves original UTF-8 bytes, order, duplicates and first error. Invalid paths invalidate the entire result. impact may be empty. Otherwise keep endpoint definitions, reasons and relationships. Required test removal still needs replacement acceptance. Merge by increasing severity pass, warn, fail and error. Check finding code, level, message, delta_refs and causes and evidence path, sha256 and kind. Ordinary delta_ref points to a registry pointer or current DELTA path. Initial inventory accepts only registry pointers. Evidence must exist and match its digest. Check header and exit code first, then finding fields, references and status consistency, and finally evidence.",
+      "details": "When the final prepared short-check response exceeds its pipe budget or reaches 64 MiB, verify the independent original within 64 MiB, retain its dependencies and preserve the observed stdout. For negotiated local data queries, exchange each encoded request and response inline below 64 MiB within its pipe budget, or through a private file and identity-bound receipt. Apply independent payload limits, reject conflicting channels and preserve process failures without replay. Requests bind both endpoint registrations, context and predecessor results with JCS/SHA-256. Digest originals by bytes. Registry snapshots include each endpoint entry, judges, projects, filemap and workflow. If a separate canonical_check.profile registers execution units, read that endpoint's fixed check configuration too. FILEMAP includes lowercase filemap.*.json siblings. Preserve every file's original and parsed value per endpoint and reject duplicate JSON members. Input inventory preserves original UTF-8 bytes, order, duplicates and first error. Invalid paths invalidate the entire result. impact may be empty. Otherwise keep endpoint definitions, reasons and relationships. Required test removal still needs replacement acceptance. Merge by increasing severity pass, warn, fail and error. Check finding code, level, message, delta_refs and causes and evidence path, sha256 and kind. Ordinary delta_ref points to a registry pointer or current DELTA path. Initial inventory accepts only registry pointers. Evidence must exist and match its digest. Check header and exit code first, then finding fields, references and status consistency, and finally evidence.",
       "requires": []
     },
     {
@@ -470,6 +470,17 @@
     }
   ],
   "deliveries": [
+    {
+      "requirement": "runner/judge-wire-protocol",
+      "tag": "v0.4.0",
+      "change": "changed",
+      "state": "planned",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/591",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/590",
+        "https://github.com/chrono-harness/chrono-harness-runner/pull/594"
+      ]
+    },
     {
       "requirement": "runner/git-facts-evidence",
       "tag": "v0.1.48",

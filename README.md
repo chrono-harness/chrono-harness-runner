@@ -50,6 +50,12 @@ its inner operation after selecting the environment. The first stage of
 `judge-pipeline` binds `prepare-command-v1`, including an adapter that replaces
 itself with another program. Subsequent data calls bind their own operation.
 The outer sealed judge request and recorded evidence keep their original limits.
+Prepared short checks advertise `ci_response_original` in their observations.
+If the final response exceeds the pipe budget or reaches 64 MiB, a supporting
+judge may return a short response with the content address, length and digest
+of the complete response. The single original is limited to 64 MiB, including
+the newline. Runner verifies both responses, archives the original and its
+dependencies, and keeps stdout exactly as received for replay.
 One-shot JSON calls to `compiler-output-v1`, `observed-tool-v1`,
 `source-coverage-v1` and `judge-evidence-v1` accept the same offer. Keep the
 final newline and the 128 MiB frame limit for evidence. Leave the offer unset

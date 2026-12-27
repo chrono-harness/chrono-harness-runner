@@ -93,6 +93,84 @@ fn git_facts_original_requires_the_declared_address_and_original_bytes() {
     assert!(check(&evidence).is_err());
 }
 
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn prepared_response_original_preserves_stdout_and_rejects_conflicting_evidence() {
+    use chrono_harness::{Request, Response, prepared::response_original};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let directory = ".chrono-harness/state/preparation/";
+    fs::create_dir_all(root.join(directory)).unwrap();
+    let mut req: Request = serde_json::from_value(value!({
+        "protocol":"chrono-ci-judge/v1","request_id":"request","host_root":root,
+        "config_path":"profile","config_sha256":"hash","candidate":"candidate","initial":false,
+        "observations":{
+            "ci_response_original":"chrono-ci-response/v1","git_facts_directory":directory,
+            "git_facts_output_limit_bytes":512,
+            "preparation":{"request":{"schema":"check-inputs","host_root":root,"source":"local",
+                "host_config":"config","host_config_sha256":"hash","effective_config":"config",
+                "effective_config_sha256":"hash","profile":"profile","profile_sha256":"hash",
+                "selection":{"kind":"all"}}}
+        }
+    }))
+    .unwrap();
+    let mut full = value!({
+        "protocol":req.protocol,"request_id":req.request_id,"status":"passed",
+        "results":[{"id":"actual","cause":"success","exit_code":0,"status":"passed"}],
+        "evidence":{"payload":"x".repeat(1024)}
+    });
+    let publish = |value: &serde_json::Value| -> (Response, std::path::PathBuf) {
+        let raw = format!("{value}\n");
+        let digest = sha256(raw.as_bytes());
+        let path = format!("{directory}ci-response-{digest}.json");
+        fs::write(root.join(&path), &raw).unwrap();
+        let frame = value!({"protocol":"chrono-ci-judge/v1","request_id":"request","status":"passed",
+            "results":[{"id":"ci.response-original","status":"passed","cause":"See evidence.response_original.","exit_code":null}],
+            "evidence":{"response_original":{"path":path,"sha256":digest,"length":raw.len()}}});
+        assert!(frame.to_string().len() < 512);
+        (serde_json::from_value(frame).unwrap(), root.join(path))
+    };
+    let (frame, path) = publish(&full);
+    let saved = serde_json::to_vec(&frame).unwrap();
+    let (_, recovered) = response_original(&root, &req, &frame, 0).unwrap().unwrap();
+    assert_eq!(serde_json::to_value(&recovered).unwrap(), full);
+    assert_eq!(serde_json::to_vec(&frame).unwrap(), saved);
+    assert!(
+        response_original(&root, &req, &recovered, 0)
+            .unwrap()
+            .is_none()
+    );
+    assert!(response_original(&root, &req, &frame, 1).is_err());
+    for field in ["length", "sha256", "path"] {
+        let mut bad = frame.clone();
+        bad.evidence["response_original"][field] = if field == "length" {
+            value!(1025)
+        } else {
+            value!("elsewhere")
+        };
+        assert!(response_original(&root, &req, &bad, 0).is_err());
+    }
+    let mut conflict = frame.clone();
+    conflict.evidence["inline"] = value!({});
+    assert!(response_original(&root, &req, &conflict, 0).is_err());
+    full["request_id"] = value!("different");
+    assert!(response_original(&root, &req, &publish(&full).0, 0).is_err());
+    full["request_id"] = value!("request");
+    full["evidence"]["response_original"] = frame.evidence["response_original"].clone();
+    assert!(response_original(&root, &req, &publish(&full).0, 0).is_err());
+    fs::write(&path, b"changed").unwrap();
+    assert!(response_original(&root, &req, &frame, 0).is_err());
+    fs::remove_file(&path).unwrap();
+    assert!(response_original(&root, &req, &frame, 0).is_err());
+    full["evidence"]
+        .as_object_mut()
+        .unwrap()
+        .remove("response_original");
+    let (frame, _) = publish(&full);
+    req.observations["ci_response_original"] = value!(null);
+    assert!(response_original(&root, &req, &frame, 0).is_err());
+}
+
 // Isolated launch helpers reject allocator use between fork and exec, including
 // error paths. This observes real child execution, independent of its diagnostics.
 #[cfg(not(verus_keep_ghost))]

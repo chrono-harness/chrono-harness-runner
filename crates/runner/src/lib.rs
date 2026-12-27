@@ -2609,6 +2609,7 @@ fn execute_check(
         .transpose()
         .map_err(|e| e.to_string())?;
     if let Some(directory) = retention.as_ref() {
+        req.observations["ci_response_original"] = serde_json::json!("chrono-ci-response/v1");
         req.observations["git_facts_directory"] = serde_json::json!(directory);
         req.observations["git_facts_output_limit_bytes"] =
             serde_json::json!(c.judge.output_limit_bytes);
@@ -2727,6 +2728,7 @@ fn execute_check(
     let runner_executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let runner_identity = serde_json::json!({"path":runner_executable,"sha256":sha256(&fs::read(&runner_executable).map_err(|e|e.to_string())?),"version":env!("CARGO_PKG_VERSION")});
     let mut git_facts_original = None;
+    let mut response_original = None;
     let mut report = match proc {
         Ok(p) => {
             // A collector verifies the producer's PATH selection offline. Record
@@ -2776,9 +2778,13 @@ fn execute_check(
                 }
             }
             match response.and_then(|r| {
-                validate_response_protocol(&r, &request_id, p.exit_code, protocol)?;
+                let original = prepared::response_original(&root, &req, &r, p.exit_code)?;
+                let evidence = original
+                    .as_ref()
+                    .map_or(&r.evidence, |(_, full)| &full.evidence);
                 git_facts_original =
-                    prepared::git_facts_original(&root, retention.as_deref(), &r.evidence)?;
+                    prepared::git_facts_original(&root, retention.as_deref(), evidence)?;
+                response_original = original;
                 Ok(r)
             }) {
                 Ok(r) => {
@@ -2811,9 +2817,12 @@ fn execute_check(
     } else {
         None
     };
+    let evidence = response_original
+        .as_ref()
+        .map_or(&report["response"]["evidence"], |(_, full)| &full.evidence);
     let mut collected_originals: Vec<String> =
         if matches!(report["request"]["scope"]["kind"].as_str(), Some("collect")) {
-            report["response"]["evidence"]["retained_originals"]
+            evidence["retained_originals"]
                 .as_array()
                 .map(|paths| {
                     paths
@@ -2831,10 +2840,11 @@ fn execute_check(
             Vec::new()
         };
     collected_originals.extend(git_facts_original);
-    if let Some(path) = report["response"]["evidence"]["operation_state"]["path"].as_str() {
+    if let Some(path) = evidence["operation_state"]["path"].as_str() {
         relative_path(path)?;
         collected_originals.push(path.to_owned());
     }
+    collected_originals.extend(response_original.map(|(path, _)| path));
     let preparation = &report["request"]["observations"]["preparation"];
     for values in [
         &preparation["result"]["originals"],
