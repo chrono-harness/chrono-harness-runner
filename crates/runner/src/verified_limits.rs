@@ -7,6 +7,10 @@ use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 
 #[cfg(verus_keep_ghost)]
+#[path = "../../bulk/src/lib.rs"]
+pub mod bulk;
+
+#[cfg(verus_keep_ghost)]
 #[path = "command_stream.rs"]
 mod command_stream;
 #[cfg(not(verus_keep_ghost))]

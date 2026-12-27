@@ -23,6 +23,7 @@ test = false
 bench = false
 
 [dependencies]
+chrono-bulk.workspace = true
 chrono-identifiers.workspace = true
 chrono-verifier.workspace = true
 serde_yaml_ng = "=0.10.0"
