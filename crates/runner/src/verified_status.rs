@@ -5198,6 +5198,215 @@ pub fn finding_owner<'a>(
     } else { Unknown }
 }
 
+// A component consumes one leading slash. The exact suffix, including its
+// own slash, is still a JSON pointer. Do not decode ~0 or ~1 here.
+pub open spec fn finding_part(bytes: Seq<u8>, pair: (&str, &str)) -> bool {
+    if bytes.len() == 0 || bytes[0] != 47 {
+        pair.0@ == ""@ && pair.1@ == ""@
+    } else {
+        let rest = bytes.skip(1);
+        let end = identifiers::ascii_separator_end(rest, 47);
+        identifiers::first_ascii_separator(rest, 47, end)
+            && pair.0.spec_bytes() == rest.take(end) && pair.1.spec_bytes() == rest.skip(end)
+    }
+}
+
+fn finding_component(pointer: &str) -> (pair: (&str, &str))
+    ensures finding_part(pointer.spec_bytes(), pair),
+{
+    let bytes = pointer.as_bytes();
+    if bytes.len() == 0 || bytes[0] != 47 { return ("", ""); }
+    proof {
+        vstd::utf8::encode_utf8_valid_utf8(pointer@);
+        assert(vstd::utf8::length_of_first_scalar(bytes@) == 1);
+        reveal_with_fuel(vstd::utf8::is_char_boundary, 2);
+        assert(vstd::utf8::is_char_boundary(bytes@, 1));
+    }
+    let (_, rest) = pointer.split_at(1);
+    assert(rest.spec_bytes() =~= bytes@.skip(1));
+    let (head, _) = identifiers::ascii_split_head(rest, 47);
+    let end = head.len();
+    if end == rest.len() {
+        proof { reveal_strlit(""); assert(rest.spec_bytes().skip(end as int) =~= "".spec_bytes()); }
+        return (head, "");
+    }
+    proof {
+        assert(end == identifiers::ascii_separator_end(rest.spec_bytes(), 47));
+        if end < rest.len() {
+            vstd::utf8::encode_utf8_valid_utf8(rest@);
+            vstd::utf8::is_char_boundary_iff_not_is_continuation_byte(rest.spec_bytes(), end as int);
+            assert(!vstd::utf8::is_continuation_byte(rest.spec_bytes()[end as int]));
+        }
+    }
+    let (_, suffix) = rest.split_at(end);
+    assert(suffix.spec_bytes() =~= rest.spec_bytes().skip(end as int));
+    (head, suffix)
+}
+
+pub fn finding_route<'a>(reference: &'a str, initial: bool, direct: bool)
+    -> (out: Result<FindingOwner<'a>, String>)
+    ensures if reference.spec_bytes().len() == 0 || reference.spec_bytes()[0] != 47 {
+        out matches Err(e) && e@ == "record root"@
+    } else {
+        exists|root: (&str,&str), child: (&str,&str), record: (&str,&str)|
+            finding_part(reference.spec_bytes(),root)
+            && finding_part(root.1.spec_bytes(),child) && finding_part(child.1.spec_bytes(),record)
+            && out == Ok::<FindingOwner,String>(finding_owner_spec(reference,root,child,record,initial,direct))
+    },
+{
+    let bytes = reference.as_bytes();
+    if bytes.len() == 0 || bytes[0] != 47 { return Err("record root".to_owned()); }
+    let root = finding_component(reference);
+    let child = finding_component(root.1);
+    let record = finding_component(child.1);
+    Ok(finding_owner(reference, root, child, record, initial, direct))
+}
+
+pub struct FindingSources<'a> {
+    pub base: Option<&'a str>,
+    pub candidate: Option<&'a str>,
+    pub base_config: Option<&'a str>,
+    pub candidate_config: Option<&'a str>,
+    pub initial_config: Option<&'a str>,
+    pub registries: bool,
+    pub digest: bool,
+}
+
+pub open spec fn finding_binding<'a>(src: FindingSources<'a>, end: &str, initial: bool)
+    -> Result<(&'a str, &'a str), Seq<char>>
+{
+    let base = end@ == "base"@;
+    let commit = if base { src.base } else { src.candidate };
+    let path = if initial { src.initial_config } else if base { src.base_config } else { src.candidate_config };
+    match commit {
+        None => Err("registry endpoint unavailable"@),
+        Some(oid) => match path {
+            None => Err("effective registry configuration unavailable"@),
+            Some(config) => Ok((oid,config)),
+        }
+    }
+}
+
+fn registry_source<'a>(src: FindingSources<'a>, end: &str, initial: bool)
+    -> (out: Result<(&'a str, &'a str), String>)
+    ensures match out {
+        Ok(pair) => finding_binding(src,end,initial) == Ok::<(&str,&str),Seq<char>>(pair),
+        Err(e) => finding_binding(src,end,initial) == Err::<(&str,&str),Seq<char>>(e@),
+    },
+{
+    let base = identifiers::equal_text(end,"base");
+    let commit = if base { src.base } else { src.candidate };
+    let Some(oid) = commit else { return Err("registry endpoint unavailable".to_owned()); };
+    let path = if initial { src.initial_config } else if base { src.base_config } else { src.candidate_config };
+    let Some(config) = path else { return Err("effective registry configuration unavailable".to_owned()); };
+    Ok((oid,config))
+}
+
+pub open spec fn finding_lookup(result: Result<bool,String>, out: Result<(),String>) -> bool {
+    match result {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(found) => if found { out == Ok::<(),String>(()) }
+                      else { out matches Err(e) && e@ == "record absent from fixed registry"@ },
+    }
+}
+
+#[verifier::prophetic]
+pub open spec fn lookup_delivery<'a,S,L>(
+    state:S, oid:&'a str, path:String, pointer:&'a str, lookup:L, out:Result<(),String>,
+) -> bool where L:FnOnce(S,&'a str,String,&'a str)->Result<bool,String> {
+    exists|result:Result<bool,String>| lookup.ensures((state,oid,path,pointer),result)
+        && finding_lookup(result,out)
+}
+
+fn check_record<'a,S,L>(state:S, oid:&'a str, path:String, pointer:&'a str, lookup:L)
+    -> (out:Result<(),String>)
+    where L:FnOnce(S,&'a str,String,&'a str)->Result<bool,String>,
+    requires lookup.requires((state,oid,path,pointer)),
+    ensures lookup_delivery(state,oid,path,pointer,lookup,out),
+{
+    let result = lookup(state,oid,path,pointer);
+    assert(lookup.ensures((state,oid,path,pointer),result));
+    let answer = match result {
+        Err(e) => Err(e),
+        Ok(true) => Ok(()),
+        Ok(false) => Err("record absent from fixed registry".to_owned()),
+    };
+    assert(finding_lookup(result,answer));
+    answer
+}
+
+#[verifier::prophetic]
+pub open spec fn document_delivery<'a,S,R,L>(
+    state:S, oid:&'a str, config:&'a str, role:&'a str, pointer:&'a str,
+    resolve:R, lookup:L, out:Result<(),String>,
+) -> bool
+    where R:FnOnce(S,&'a str,&'a str,&'a str)->(S,Result<Option<String>,String>),
+          L:FnOnce(S,&'a str,String,&'a str)->Result<bool,String>,
+{
+    if role@ == "config"@ {
+        exists|path:String| path@ == config@ && lookup_delivery(state,oid,path,pointer,lookup,out)
+    } else {
+        exists|next:S, result:Result<Option<String>,String>|
+            resolve.ensures((state,oid,config,role),(next,result))
+            && match result {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(None) => out matches Err(e) && e@ == "role absent from effective registry configuration"@,
+                Ok(Some(path)) => lookup_delivery(next,oid,path,pointer,lookup,out),
+            }
+    }
+}
+
+/// Route a finding to its original request or the selected fixed registry.
+/// The two document reads thread the same resolver through the cache.
+pub fn resolve_finding<'a,S,P,R,L>(
+    owner:FindingOwner<'a>, initial:bool, src:FindingSources<'a>, state:S,
+    member:P, resolve:R, lookup:L,
+) -> (out:Result<(),String>)
+    where P:FnOnce(&'a str)->bool,
+          R:FnOnce(S,&'a str,&'a str,&'a str)->(S,Result<Option<String>,String>),
+          L:FnOnce(S,&'a str,String,&'a str)->Result<bool,String>,
+    requires forall|p:&'a str| #[trigger] member.requires((p,)),
+        forall|id:&'a str, c:&'a str, r:&'a str| #[trigger] resolve.requires((state,id,c,r)),
+        forall|s:S, id:&'a str, path:String, p:&'a str| #[trigger] lookup.requires((s,id,path,p)),
+    ensures match owner {
+        FindingOwner::Unknown => out matches Err(e) && e@ == "finding reference has no owner"@,
+        FindingOwner::RegistryIdentity => if src.registries || src.digest { out == Ok::<(),String>(()) }
+            else { out matches Err(e) && e@ == "registry identity unavailable"@ },
+        FindingOwner::Request(p) => match out {
+            Ok(()) => member.ensures((p,),true),
+            Err(e) => member.ensures((p,),false) && e@ == "request field unavailable"@,
+        },
+        FindingOwner::Document { endpoint, role, pointer } => match finding_binding(src,endpoint,initial) {
+            Err(text) => out matches Err(e) && e@ == text,
+            Ok((oid,config)) => document_delivery(state,oid,config,role,pointer,resolve,lookup,out),
+        }
+    },
+{
+    match owner {
+        FindingOwner::Unknown => Err("finding reference has no owner".to_owned()),
+        FindingOwner::RegistryIdentity => if src.registries || src.digest { Ok(()) }
+            else { Err("registry identity unavailable".to_owned()) },
+        FindingOwner::Request(p) => if member(p) { Ok(()) }
+            else { Err("request field unavailable".to_owned()) },
+        FindingOwner::Document { endpoint, role, pointer } => {
+            let (oid,config) = registry_source(src,endpoint,initial)?;
+            if identifiers::equal_text(role,"config") {
+                let path = config.to_owned();
+                let answer = check_record(state,oid,path,pointer,lookup);
+                assert(lookup_delivery(state,oid,path,pointer,lookup,answer));
+                return answer;
+            }
+            let (next,result) = resolve(state,oid,config,role);
+            assert(resolve.ensures((state,oid,config,role),(next,result)));
+            match result {
+                Err(e) => Err(e),
+                Ok(None) => Err("role absent from effective registry configuration".to_owned()),
+                Ok(Some(path)) => check_record(next,oid,path,pointer,lookup),
+            }
+        }
+    }
+}
+
 pub open spec fn record_reference(reference: Seq<char>) -> bool {
     let bytes = vstd::utf8::encode_utf8(reference);
     bytes.len() > 0 && bytes[0] == 47

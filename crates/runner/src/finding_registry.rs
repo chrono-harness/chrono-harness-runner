@@ -448,12 +448,6 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[cfg(not(verus_keep_ghost))]
-fn component(path: &str) -> (&str, &str) {
-    path.split_once('/')
-        .map_or((path, ""), |(head, _)| (head, &path[head.len()..]))
-}
-
-#[cfg(not(verus_keep_ghost))]
 pub(crate) struct Resolver<'a> {
     request: &'a Value,
     streams: BTreeMap<usize, Vec<u8>>,
@@ -463,6 +457,7 @@ pub(crate) struct Resolver<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> Resolver<'a> {
+    // verus-boundary 7cbd9b4a480cd1ff93db9385b944875de0072826f84b9563d1eb5f6ced07a9c3 Borrow the bound JSON request and allocate empty native stream, tree and document maps for this request alone.
     pub(crate) fn new(request: &'a Value) -> Self {
         Self {
             request,
@@ -472,63 +467,41 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    // verus-boundary 2a3282e77eecb96d4ef09cbd090cca05280c5ef631324f1cb5ff9d75093277c8 Supply serde_json fields, pointers and cached reads to finding_route and resolve_finding on the original request.
     pub(crate) fn check(&mut self, reference: &str) -> Result<(), String> {
-        use crate::verified_status::{FindingOwner, finding_owner};
-        let root = component(reference.strip_prefix('/').ok_or("record root")?);
-        let child = component(root.1.strip_prefix('/').unwrap_or(""));
-        let record = component(child.1.strip_prefix('/').unwrap_or(""));
-        let initial = self.request["protocol"] == crate::initial::PROTOCOL;
-        let direct_member = self.request.pointer(reference).is_some();
-        let (end, role, pointer) =
-            match finding_owner(reference, root, child, record, initial, direct_member) {
-                FindingOwner::Request(pointer) => {
-                    return self
-                        .request
-                        .pointer(pointer)
-                        .map(|_| ())
-                        .ok_or_else(|| "request field unavailable".into());
-                }
-                FindingOwner::RegistryIdentity => {
-                    return if self.request["registries"].is_object()
-                        || self.request["registry_digest"].is_string()
-                    {
-                        Ok(())
-                    } else {
-                        Err("registry identity unavailable".into())
-                    };
-                }
-                FindingOwner::Document {
-                    endpoint,
-                    role,
-                    pointer,
-                } => (endpoint, role, pointer),
-                FindingOwner::Unknown => return Err("finding reference has no owner".into()),
-            };
+        use crate::verified_status::{FindingSources, finding_route, resolve_finding};
         let request = self.request;
-        let oid = request[end]["commit"]
-            .as_str()
-            .ok_or("registry endpoint unavailable")?;
+        let initial = request["protocol"] == crate::initial::PROTOCOL;
+        let owner = finding_route(reference, initial, request.pointer(reference).is_some())?;
         let obs = &request["observations"];
-        let binding = if initial {
-            &obs["registry_binding"]
-        } else {
-            &obs["registry_bindings"][end]
+        let bindings = &obs["registry_bindings"];
+        let sources = FindingSources {
+            base: request["base"]["commit"].as_str(),
+            candidate: request["candidate"]["commit"].as_str(),
+            base_config: bindings["base"]["effective_path"].as_str(),
+            candidate_config: bindings["candidate"]["effective_path"].as_str(),
+            initial_config: obs["registry_binding"]["effective_path"].as_str(),
+            registries: request["registries"].is_object(),
+            digest: request["registry_digest"].is_string(),
         };
-        let config = binding["effective_path"]
-            .as_str()
-            .ok_or("effective registry configuration unavailable")?;
-        let path = if role == "config" {
-            config.to_owned()
-        } else {
-            self.document(oid, config)?["registries"][role]
-                .as_str()
-                .ok_or("role absent from effective registry configuration")?
-                .to_owned()
-        };
-        self.document(oid, &path)?
-            .pointer(pointer)
-            .ok_or("record absent from fixed registry")?;
-        Ok(())
+        resolve_finding(
+            owner,
+            initial,
+            sources,
+            self,
+            |pointer| request.pointer(pointer).is_some(),
+            |reader, oid, config, role| {
+                let path = reader
+                    .document(oid, config)
+                    .map(|doc| doc["registries"][role].as_str().map(str::to_owned));
+                (reader, path)
+            },
+            |reader, oid, path, pointer| {
+                reader
+                    .document(oid, &path)
+                    .map(|doc| doc.pointer(pointer).is_some())
+            },
+        )
     }
 
     // verus-boundary fd6d3fa3254aa25de99b9f32829046f95f5cfd4080683641cad29c995d111056 Supply BTreeMap membership, insertion and borrowed lookup to fill_cache, and format rejected paths for checked_relative.

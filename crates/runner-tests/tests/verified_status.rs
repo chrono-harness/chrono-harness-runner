@@ -9494,6 +9494,62 @@ fn evidence_clone_keeps_every_field_without_identity_filtering() {
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn registry_document_reads_use_the_selected_source_and_cache() {
+    use policy::{FindingOwner, FindingSources, resolve_finding};
+    proof {
+        reveal_strlit("base"); reveal_strlit("candidate"); reveal_strlit("config"); reveal_strlit("filemap");
+        assert("base"@.len() != "candidate"@.len());
+        assert("filemap"@.len() != "config"@.len());
+    }
+    let sources = || -> (s:FindingSources<'static>)
+        ensures s.base == Some("b"), s.candidate == Some("c"), s.base_config == Some("before"),
+            s.candidate_config == Some("after"), s.initial_config == Some("first"),
+            !s.registries, s.digest,
+    {
+        FindingSources { base:Some("b"), candidate:Some("c"), base_config:Some("before"),
+            candidate_config:Some("after"), initial_config:Some("first"), registries:false, digest:true }
+    };
+    let member = |_:&str| -> (ok:bool) ensures !ok, { false };
+    let resolve = |seen:bool, id:&str, config:&str, role:&str|
+        -> (out:(bool,Result<Option<String>,String>))
+        ensures out.0 == (!seen && id@ == "b"@ && config@ == "before"@ && role@ == "filemap"@),
+            out.1 matches Ok(Some(path)) && path@ == "map"@,
+    {
+        (!seen && scope_text::equal_text(id,"b") && scope_text::equal_text(config,"before")
+            && scope_text::equal_text(role,"filemap"), Ok(Some("map".to_owned())))
+    };
+    let lookup = |seen:bool,id:&str,path:String,p:&str| -> (out:Result<bool,String>)
+        ensures out == Ok::<bool,String>(p@ == "/a~1b"@ && (
+            (seen && id@ == "b"@ && path@ == "map"@)
+            || (!seen && id@ == "c"@ && path@ == "first"@))),
+    {
+        Ok(scope_text::equal_text(p,"/a~1b") && (
+            (seen && scope_text::equal_text(id,"b") && scope_text::equal_text(path.as_str(),"map"))
+            || (!seen && scope_text::equal_text(id,"c") && scope_text::equal_text(path.as_str(),"first"))))
+    };
+    let base = FindingOwner::Document { endpoint:"base", role:"filemap", pointer:"/a~1b" };
+    expect_status_true(resolve_finding(base,false,sources(),false,member,resolve,lookup).is_ok());
+    let config = FindingOwner::Document { endpoint:"candidate", role:"config", pointer:"/a~1b" };
+    expect_status_true(resolve_finding(config,true,sources(),false,member,resolve,lookup).is_ok());
+    let absent = FindingOwner::Document { endpoint:"candidate", role:"config", pointer:"/a~1b" };
+    proof { reveal_strlit("after"); reveal_strlit("first"); assert("after"@[0] != "first"@[0]); }
+    match resolve_finding(absent,false,sources(),false,member,resolve,lookup) {
+        Err(e) => expect_status_text(e.as_str(),"record absent from fixed registry"),
+        Ok(()) => { panic!(); },
+    }
+    let fail = |s:bool,_:&str,_:&str,_:&str| -> (out:(bool,Result<Option<String>,String>))
+        ensures out.1 matches Err(e) && e@ == "first read"@,
+    { (s,Err("first read".to_owned())) };
+    let doc = FindingOwner::Document { endpoint:"candidate", role:"filemap", pointer:"" };
+    match resolve_finding(doc,false,sources(),false,member,fail,lookup) {
+        Err(e) => expect_status_text(e.as_str(),"first read"),
+        Ok(()) => { panic!(); },
+    }
+    expect_status_true(resolve_finding(FindingOwner::RegistryIdentity,false,sources(),false,member,resolve,lookup).is_ok());
+    expect_status_true(resolve_finding(FindingOwner::Request("/x"),false,sources(),false,member,resolve,lookup).is_err());
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn finding_namespaces_choose_the_recorded_owner() {
     use policy::{finding_owner,FindingOwner::*};
     proof {
