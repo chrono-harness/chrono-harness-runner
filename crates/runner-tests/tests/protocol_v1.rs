@@ -4826,6 +4826,59 @@ fn registry_finding_uses_the_selected_fixed_git_blob_and_its_recorded_bytes() {
     ] {
         assert_eq!(validate(&request, name).is_ok(), expected, "{name}");
     }
+    // Check the same owner, path and first failure in live and retained reports.
+    let check_owner = |input: &wire::Request, reference: &str, reason: Option<&str>| {
+        let mut input = input.clone();
+        input.observations["environment"] = value!({"effective":{}});
+        let [audit, collection] = offline_checks(&input, &binding)(reference);
+        for outcome in [validate(&input, reference), audit, collection] {
+            match reason {
+                Some(reason) => {
+                    let e = outcome.unwrap_err();
+                    assert!(
+                        e.ends_with(&format!("invalid finding reference {reference}: {reason}")),
+                        "{e}"
+                    );
+                }
+                None => outcome.unwrap(),
+            }
+        }
+    };
+    check_owner(
+        &request,
+        "/registries/candidate/missing",
+        Some("finding reference has no owner"),
+    );
+    check_owner(
+        &request,
+        "/request/missing",
+        Some("request field unavailable"),
+    );
+    check_owner(&request, "/registries/base/config/registries/filemap", None);
+    check_owner(
+        &request,
+        "/registries/base/filemap/files/0/escaped~1~0",
+        None,
+    );
+    check_owner(
+        &request,
+        "/filemap/files/0/removed",
+        Some("record absent from fixed registry"),
+    );
+    check_owner(
+        &request,
+        "/projects/files/0/added",
+        Some("role absent from effective registry configuration"),
+    );
+    let mut unbound = request.clone();
+    unbound.observations["registry_bindings"]["candidate"] = value!(null);
+    check_owner(
+        &unbound,
+        "/projects/files/0/added",
+        Some("effective registry configuration unavailable"),
+    );
+    check_owner(&unbound, "/registries/base/filemap/files/0/removed", None);
+
     // A hit in the first frame is provisional. Even an unrequested tail
     // contributes to the recorded stdin, and a repeated hit must match too.
     let reference = "/filemap/files/0/added";
