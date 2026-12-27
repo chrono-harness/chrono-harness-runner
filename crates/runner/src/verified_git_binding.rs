@@ -593,6 +593,149 @@ pub(crate) mod unit {
         Ok(UnitBinding { platform, digest, selected, program })
     }
 
+    /// A direct policy has no platform selection. V1 uses the source platform
+    /// if given. Only V2/V3 look up the unique captured policy path.
+    pub enum CapturedRoute<'a> {
+        Direct,
+        Resolve(Option<RegistryTarget<'a>>),
+    }
+
+    pub(crate) fn captured_route<'a,F>(
+        path: &'a str, schema: Option<GitConfigSchema>, source: Option<Option<&'a str>>,
+        local: &'a str, lookup: F,
+    ) -> (out: Result<CapturedRoute<'a>,String>)
+        where F: FnOnce(&'a str, bool) -> Result<&'a str,String>,
+        requires forall|p: &'a str, v: bool| lookup.requires((p,v)),
+        ensures match schema {
+            None => out matches Err(e) && e@ == "missing configuration entry"@,
+            Some(GitConfigSchema::Unsupported) =>
+                out matches Err(e) && e@ == "unsupported Git config selector schema"@,
+            Some(GitConfigSchema::Direct) => if source.is_some() {
+                out matches Err(e) && e@ == "direct registry has no platform selection"@
+            } else { out matches Ok(CapturedRoute::Direct) },
+            Some(s) => if source == Some(None) {
+                out matches Err(e) && e@ == "source registry platform missing"@
+            } else {
+                let p = match source { Some(Some(name)) => name, _ => local };
+                if s is V1 {
+                    if source.is_none() { out matches Ok(CapturedRoute::Resolve(None)) }
+                    else { out matches Ok(CapturedRoute::Resolve(Some(t)))
+                        && t.platform == Some(p) && t.path == path }
+                } else {
+                    match out {
+                        Err(e) => lookup.ensures((p,s is V3),Err(e)),
+                        Ok(CapturedRoute::Resolve(Some(t))) => t.platform == Some(p)
+                            && lookup.ensures((p,s is V3),Ok(t.path)),
+                        _ => false,
+                    }
+                }
+            },
+        },
+    {
+        let Some(s) = schema else { return Err("missing configuration entry".to_string()); };
+        match s.admit_selector() {
+            Err(e) => return Err(e.to_string()),
+            Ok(false) => {
+                if source.is_some() { return Err("direct registry has no platform selection".to_string()); }
+                return Ok(CapturedRoute::Direct);
+            },
+            Ok(true) => (),
+        }
+        let platform = match source {
+            Some(Some(name)) => name,
+            Some(None) => return Err("source registry platform missing".to_string()),
+            None => local,
+        };
+        let target = if s.has_identity() {
+            let selected = lookup(platform, s.has_registry_path())?;
+            Some(RegistryTarget { path: selected, platform: Some(platform) })
+        } else if source.is_some() {
+            Some(RegistryTarget { path, platform: Some(platform) })
+        } else { None };
+        Ok(CapturedRoute::Resolve(target))
+    }
+
+    pub struct CapturedIdentity<T> {
+        pub entry_path: String,
+        pub effective_path: String,
+        pub selection: Option<T>,
+    }
+
+    #[verifier::prophetic]
+    pub open spec fn identity_delivery<T,F: FnOnce(&T,&T) -> bool>(
+        entry: &str, resolved: Result<(String,Option<T>),String>,
+        source: Option<&T>, equal: F, out: Result<CapturedIdentity<T>,String>,
+    ) -> bool {
+        match resolved {
+            Err(e) => out == Err::<CapturedIdentity<T>,String>(e),
+            Ok((path,observed)) => match out {
+                Ok(id) => id.entry_path@ == entry@ && id.effective_path == path
+                    && id.selection == observed && match source {
+                        None => true,
+                        Some(original) => observed matches Some(actual)
+                            && equal.ensures((&actual,original),true),
+                    },
+                Err(e) => e@ == "captured registry differs from supplied source selection"@
+                    && (source matches Some(original) && match observed {
+                        None => true,
+                        Some(actual) => equal.ensures((&actual,original),false),
+                    }),
+            },
+        }
+    }
+
+    pub(crate) fn reconstruct_identity<'a,T,R,F>(
+        entry: &str, route: Result<CapturedRoute<'a>,String>, source: Option<&T>,
+        resolve: R, equal: F,
+    ) -> (out: Result<CapturedIdentity<T>,String>)
+        where R: FnOnce(Option<RegistryTarget<'a>>) -> Result<(String,Option<T>),String>,
+              F: FnOnce(&T,&T) -> bool,
+        requires
+            forall|t:Option<RegistryTarget<'a>>| resolve.requires((t,)),
+            forall|x:&T,y:&T| equal.requires((x,y)),
+            route matches Ok(CapturedRoute::Direct) ==> source.is_none(),
+        ensures match route {
+            Err(e) => out == Err::<CapturedIdentity<T>,String>(e),
+            Ok(CapturedRoute::Direct) => out matches Ok(id) && id.entry_path@ == entry@
+                && id.effective_path@ == entry@ && id.selection.is_none(),
+            Ok(CapturedRoute::Resolve(t)) =>
+                exists|r:Result<(String,Option<T>),String>| #[trigger] resolve.ensures((t,),r)
+                    && identity_delivery(entry,r,source,equal,out),
+        },
+    {
+        let target = match route? {
+            CapturedRoute::Direct => return Ok(CapturedIdentity {
+                entry_path: entry.to_string(), effective_path: entry.to_string(), selection: None,
+            }),
+            CapturedRoute::Resolve(target) => target,
+        };
+        let resolved = resolve(target);
+        let result = deliver_identity(entry,resolved,source,equal);
+        proof { assert(resolve.ensures((target,),resolved)); }
+        result
+    }
+
+    fn deliver_identity<T,F>(
+        entry: &str, resolved: Result<(String,Option<T>),String>,
+        source: Option<&T>, equal: F,
+    ) -> (out: Result<CapturedIdentity<T>,String>)
+        where F: FnOnce(&T,&T) -> bool,
+        requires forall|x:&T,y:&T| equal.requires((x,y)),
+        ensures identity_delivery(entry,resolved,source,equal,out),
+    {
+        let (effective_path,selection) = resolved?;
+        if let Some(original) = source {
+            let matches = match selection.as_ref() {
+                None => false,
+                Some(actual) => equal(actual,original),
+            };
+            if !matches {
+                return Err("captured registry differs from supplied source selection".to_string());
+            }
+        }
+        Ok(CapturedIdentity { entry_path: entry.to_string(), effective_path, selection })
+    }
+
     pub struct UnitSelector<'a> {
         pub schema: GitConfigSchema,
         pub entry: &'a str,

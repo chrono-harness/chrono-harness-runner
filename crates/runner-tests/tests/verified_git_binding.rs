@@ -483,6 +483,73 @@ fn expect_selector_binding_result(actual: Result<(), &str>, expected: Result<(),
 }
 
 #[cfg(verus_keep_ghost)]
+fn captured_source_controls_the_route<'a>(path:&'a str, platform:&'a str, local:&'a str, chosen:&'a str) {
+    use policy::unit::{CapturedRoute,captured_route};
+    use policy::GitConfigSchema::*;
+    let lookup = |p:&'a str,v:bool| -> (out: Result<&'a str,String>)
+        ensures if v && p@ == platform@ { out == Ok::<_,String>(chosen) }
+            else { out matches Err(e) && e@ == "wrong platform"@ },
+    {
+        if v && text_matches(p,platform) { Ok(chosen) } else { Err("wrong platform".to_string()) }
+    };
+    let source = Some(Some(platform));
+    let a = captured_route(path,None,Some(None),local,lookup);
+    assert(a matches Err(e) && e@ == "missing configuration entry"@);
+    let b = captured_route(path,Some(Unsupported),Some(None),local,lookup);
+    assert(b matches Err(e) && e@ == "unsupported Git config selector schema"@);
+    let c = captured_route(path,Some(Direct),source,local,lookup);
+    assert(c matches Err(e) && e@ == "direct registry has no platform selection"@);
+    let ordinary = captured_route(path,Some(Direct),None,local,lookup);
+    assert(ordinary matches Ok(CapturedRoute::Direct));
+    let d = captured_route(path,Some(V1),None,local,lookup);
+    assert(d matches Ok(CapturedRoute::Resolve(None)));
+    let e = captured_route(path,Some(V1),source,local,lookup);
+    assert(e matches Ok(CapturedRoute::Resolve(Some(t))) && t.path == path && t.platform == Some(platform));
+    let f = captured_route(path,Some(V2),Some(None),local,lookup);
+    assert(f matches Err(e) && e@ == "source registry platform missing"@);
+    let g = captured_route(path,Some(V2),source,local,lookup);
+    assert(g matches Err(e) && e@ == "wrong platform"@);
+    let h = captured_route(path,Some(V3),source,local,lookup);
+    assert(h matches Ok(CapturedRoute::Resolve(Some(t))) && t.path == chosen && t.platform == Some(platform));
+}
+
+#[cfg(verus_keep_ghost)]
+fn captured_identity_uses_the_actual_selected_value<'a>(
+    path:&'a str, platform:&'a str, effective:String, supplied:Option<&u8>, seen:Option<u8>, failed:bool,
+) {
+    use policy::unit::{CapturedRoute,RegistryTarget,reconstruct_identity};
+    let target = Some(RegistryTarget { path, platform:Some(platform) });
+    let resolve = |input:Option<RegistryTarget<'a>>| -> (out: Result<(String,Option<u8>),String>)
+        ensures if failed || !(input matches Some(t) && t.path@ == path@
+                && (t.platform matches Some(p) && p@ == platform@)) {
+                out matches Err(e) && e@ == "no policy"@
+            }
+            else { out == Ok::<_,String>((effective,seen)) },
+    {
+        let valid = match input {
+            Some(t) => text_matches(t.path,path) && match t.platform {
+                Some(p) => text_matches(p,platform),
+                None => false,
+            },
+            None => false,
+        };
+        if failed || !valid { Err("no policy".to_string()) } else { Ok((effective,seen)) }
+    };
+    let same = |x:&u8,y:&u8| -> (ok:bool) ensures ok == (*x == *y), { *x == *y };
+    let id = reconstruct_identity(path,Ok(CapturedRoute::Resolve(target)),supplied,resolve,same);
+    proof {
+        if failed {
+            assert(id matches Err(e) && e@ == "no policy"@);
+        } else if supplied matches Some(x) && seen != Some(*x) {
+            assert(id matches Err(e) && e@ == "captured registry differs from supplied source selection"@);
+        } else {
+            assert(id matches Ok(value) && value.entry_path@ == path@ && value.effective_path == effective
+                && value.selection == seen);
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
 fn unit_fields_report_the_first_absence(p: Option<&str>, d: Option<&str>, c: Option<&str>, g: Option<&str>) {
     let fields = policy::unit::unit_binding(p,d,c,g);
     if p.is_none() {

@@ -42,6 +42,7 @@ pub(crate) fn config_schema(config: &Value) -> GitConfigSchema {
 
 /// 标准 JSON 接口只转交对象借用和字段操作；投影分支及参数由 Verus 决定。
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0e12125eced6afc1e07ab094ed1afc78709cf50ee7be39fbca0d5cc0a72b2dda Project JSON object removal and insertion for normalize_registry_selection_object.
 pub(crate) fn registry_selection_observation(mut observation: Value) -> Value {
     let _ = crate::verified_status::normalize_registry_selection_object(
         observation.as_object_mut(),
@@ -382,6 +383,7 @@ pub(crate) fn resolve_target(
 /// used by registration consumers after the fixed snapshot has been built and
 /// verifies that the real selected target value is present under its own path.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ef229d71ef19eb543472a6fe3e52cb035c3ac24c1ce161aa133d3840d72dbc1e Forward captured JSON with no supplied source selection to identity_for_selection.
 pub fn identity(
     values: &std::collections::BTreeMap<String, Value>,
     path: &str,
@@ -390,65 +392,54 @@ pub fn identity(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 04241b2be15bacadc0077feabd43603eeb169c0ccbc2f2bfc9e211d60a63e8d6 Supply map lookups, JSON equality, native platform and resolve_target to captured_route and reconstruct_identity. Only present selectors can invoke either callback.
 pub(crate) fn identity_for_selection(
     values: &std::collections::BTreeMap<String, Value>,
     path: &str,
     source: Option<&Value>,
 ) -> Result<Identity, String> {
-    let entry = values.get(path).ok_or("missing configuration entry")?;
-    let schema = config_schema(entry);
-    if !schema.admit_selector()? {
-        if source.is_some() {
-            return Err("direct registry has no platform selection".into());
-        }
-        return Ok(Identity {
-            entry_path: path.into(),
-            effective_path: path.into(),
-            selection: None,
-        });
-    }
-    // A captured value map contains exactly one effective policy. Reconstruct
-    // its declared identity from that data, without consulting today's Git.
+    use crate::verified_git_binding::unit::{captured_route, reconstruct_identity};
+
+    let entry = values.get(path);
     let local = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    let platform = match source {
-        Some(selection) => selection["platform"]
-            .as_str()
-            .ok_or("source registry platform missing")?,
-        None => &local,
-    };
-    let target = if schema.has_identity() {
-        let host = &entry["platforms"][&platform];
-        let targets = identity_targets(host, schema.has_registry_path())?;
-        Some(RegistryTarget {
-            path: crate::verified_git_binding::select_captured_target(
+    let route = captured_route(
+        path,
+        entry.map(config_schema),
+        source.map(|item| item["platform"].as_str()),
+        &local,
+        |platform, version3| {
+            let host = &entry.unwrap()["platforms"][platform];
+            let targets = identity_targets(host, version3)?;
+            Ok(crate::verified_git_binding::select_captured_target(
                 &targets,
                 &CapturedRegistry(values),
-            )?,
-            platform: Some(platform),
-        })
-    } else {
-        source.map(|_| RegistryTarget {
-            path,
-            platform: Some(platform),
-        })
-    };
-    let bytes = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
-    let (effective_path, _, _, selection) = resolve_target(path, bytes, target, |target| {
-        let value = values
-            .get(target)
-            .ok_or_else(|| format!("missing selected configuration target {target}"))?;
-        serde_json::to_vec(value).map_err(|e| e.to_string())
-    })?;
-    // 原始 selector 字节保留在 snapshot 中；值身份只保留结构化绑定字段，
-    // 不为 JSON 重新排版后的字节虚构摘要。
-    let selection = selection.map(|s| registry_selection_observation(s.observation));
-    if source.is_some() && selection.as_ref() != source {
-        return Err("captured registry differs from supplied source selection".into());
-    }
+            )?)
+        },
+    );
+    let id = reconstruct_identity(
+        path,
+        route,
+        source,
+        |target| {
+            let bytes = serde_json::to_vec(entry.unwrap()).map_err(|e| e.to_string())?;
+            let (effective, _, _, selection) = resolve_target(path, bytes, target, |selected| {
+                let value = values
+                    .get(selected)
+                    .ok_or_else(|| format!("missing selected configuration target {selected}"))?;
+                serde_json::to_vec(value).map_err(|e| e.to_string())
+            })?;
+            // Re-encoding cannot recover the digest of the original JSON bytes.
+            Ok((
+                effective,
+                selection.map(|s| registry_selection_observation(s.observation)),
+            ))
+        },
+        |observed, original| observed == original,
+    )?;
     Ok(Identity {
-        entry_path: path.into(),
-        effective_path,
-        selection,
+        entry_path: id.entry_path,
+        effective_path: id.effective_path,
+        selection: id.selection,
     })
 }
 
@@ -508,6 +499,7 @@ struct CapturedRegistry<'a>(&'a std::collections::BTreeMap<String, Value>);
 
 #[cfg(not(verus_keep_ghost))]
 impl crate::verified_git_binding::RegistryMembership for CapturedRegistry<'_> {
+    // verus-boundary 45bc8390bd071ba27e5edd20667270e5cc856b592e94de6ab52264e48f7f310b Use BTreeMap key membership in the captured JSON documents for select_captured_target.
     fn contains_path(&self, path: &str) -> bool {
         self.0.contains_key(path)
     }
