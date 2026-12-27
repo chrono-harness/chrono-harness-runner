@@ -304,6 +304,166 @@ pub(crate) fn batch_request(count: usize, limit: usize) -> (batch: bool)
     count >= 3 && count.saturating_mul(91) <= limit
 }
 
+/// Admit the commit and the ordered paths before any metadata request.
+/// All existing Git object formats fit within 91 bytes per metadata line.
+pub(crate) fn registry_inputs<P,M>(oid:&str, count:usize, limit:usize, paths:P, metadata:M)
+    -> (out:Result<Option<Vec<(BlobObject,usize)>>,String>)
+    where P:FnOnce()->Result<(),String>, M:FnOnce()->Result<Vec<(BlobObject,usize)>,String>,
+    requires identifiers::oid(oid.spec_bytes()) ==> paths.requires(()),
+        identifiers::oid(oid.spec_bytes()) && paths.ensures((),Ok::<(),String>(()))
+            && 3 <= count && (count * 91 <= limit || limit == usize::MAX) ==> metadata.requires(()),
+    ensures if !identifiers::oid(oid.spec_bytes()) {
+        out matches Err(e) && e@ == "expected full nonzero lowercase commit OID"@
+    } else {
+        exists|r:Result<(),String>| #[trigger] paths.ensures((),r) && match r {
+            Err(e) => out == Err::<Option<Vec<(BlobObject,usize)>>,String>(e),
+            Ok(()) => if 3 <= count && (count * 91 <= limit || limit == usize::MAX) {
+                match out {
+                    Err(e) => metadata.ensures((),Err::<Vec<(BlobObject,usize)>,String>(e)),
+                    Ok(Some(rows)) => metadata.ensures((),Ok::<_,String>(rows)),
+                    Ok(None) => false,
+                }
+            } else { out == Ok::<_,String>(None) },
+        }
+    },
+{
+    identifiers::full_oid(oid)?;
+    let admitted = paths();
+    assert(paths.ensures((),admitted));
+    admitted?;
+    if !batch_request(count,limit) { return Ok(None); }
+    let reply = metadata();
+    assert(metadata.ensures((),reply));
+    Ok(Some(reply?))
+}
+
+/// A missing metadata table selects one show per path. In batch mode
+/// the first rejected frame bounds the next consecutive range.
+pub(crate) open spec fn selected_group(
+    objects:Option<&[(BlobObject,usize)]>, limit:usize, first:usize, end:usize, single:bool,
+) -> bool {
+    match objects {
+        None => end == first + 1 && single,
+        Some(m) => first < end <= m.len() && single == (end == first + 1)
+            && (!single ==> batch_bytes(m@,first as int,end as int) <= limit)
+            && (end < m.len() ==> batch_bytes(m@,first as int,end + 1) > limit),
+    }
+}
+
+pub(crate) enum RegistryRead<'a> {
+    Show(usize,Option<&'a BlobObject>),
+    Batch(usize,usize,&'a [(BlobObject,usize)]),
+}
+
+pub(crate) open spec fn group_read<'a>(
+    objects:Option<&'a [(BlobObject,usize)]>, first:usize, end:usize, single:bool,
+) -> RegistryRead<'a> {
+    match objects {
+        None => RegistryRead::Show(first,None),
+        Some(m) => if single { RegistryRead::Show(first,Some(&m@[first as int].0)) }
+            else { RegistryRead::Batch(first,end,m) },
+    }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn remaining_groups<'a,S,F:Fn(S,RegistryRead<'a>)->Result<S,String>>(
+    objects:Option<&'a [(BlobObject,usize)]>, limit:usize, count:usize, first:usize,
+    state:S, read:F, result:Result<S,String>,
+) -> bool
+    decreases count-first,
+{
+    if first >= count { result == Ok::<S,String>(state) }
+    else {
+        exists|end:usize,single:bool,reply:Result<S,String>|
+            first < end <= count && #[trigger] selected_group(objects,limit,first,end,single)
+            && #[trigger] read.ensures((state,group_read(objects,first,end,single)),reply)
+            && match reply {
+                Err(e) => result == Err::<S,String>(e),
+                Ok(next) => remaining_groups(objects,limit,count,end,next,read,result),
+            }
+    }
+}
+
+/// Pass each group its predecessor's exact state. The first failing
+/// callback terminates the read, without returning a partial prefix.
+pub(crate) fn registry_groups<'a,S,F:Fn(S,RegistryRead<'a>)->Result<S,String>>(
+    objects:Option<&'a [(BlobObject,usize)]>, limit:usize, count:usize, start:S, read:F,
+) -> (out:Result<S,String>)
+    requires objects is Some ==> objects.unwrap().len() == count,
+        forall|s:S,r:RegistryRead<'a>| read.requires((s,r)),
+    ensures remaining_groups(objects,limit,count,0,start,read,out),
+{
+    let mut first = 0usize;
+    let mut state = start;
+    while first < count
+        invariant first <= count, objects is Some ==> objects.unwrap().len() == count,
+            forall|s:S,r:RegistryRead<'a>| read.requires((s,r)),
+            forall|res:Result<S,String>|
+                #[trigger] remaining_groups(objects,limit,count,first,state,read,res)
+                    ==> remaining_groups(objects,limit,count,0,start,read,res),
+        decreases count-first,
+    {
+        let (end,single) = match objects {
+            None => (first+1,true),
+            Some(m) => registry_group(m,first,limit),
+        };
+        assert(selected_group(objects,limit,first,end,single));
+        let request = match objects {
+            None => RegistryRead::Show(first,None),
+            Some(m) => if single { RegistryRead::Show(first,Some(&m[first].0)) }
+                else { RegistryRead::Batch(first,end,m) },
+        };
+        assert(request == group_read(objects,first,end,single));
+        let reply = read(state,request);
+        assert(read.ensures((state,group_read(objects,first,end,single)),reply));
+        let next = match reply {
+            Err(e) => {
+                assert(remaining_groups(objects,limit,count,first,state,read,Err(e)));
+                return Err(e);
+            },
+            Ok(next) => next,
+        };
+        assert forall|res:Result<S,String>|
+            #[trigger] remaining_groups(objects,limit,count,end,next,read,res)
+            implies remaining_groups(objects,limit,count,0,start,read,res) by {
+            assert(remaining_groups(objects,limit,count,first,state,read,res));
+        }
+        state = next;
+        first = end;
+    }
+    assert(remaining_groups(objects,limit,count,first,state,read,Ok(state)));
+    Ok(state)
+}
+
+/// A standalone show has no metadata. A show inside a batch must
+/// agree with the exact object that caused the fallback.
+pub(crate) fn checked_show<F:FnOnce(&BlobObject,&[u8])->bool,E:FnOnce(&str)->String>(
+    expected:Option<&BlobObject>, reply:Result<(usize,Vec<u8>),String>, valid:F, error:E,
+) -> (out:Result<(usize,Vec<u8>),String>)
+    requires forall|m:&BlobObject,b:&[u8]| valid.requires((m,b)),
+        error.requires(("blob bytes differ from batch metadata",)),
+    ensures match reply {
+        Err(e) => out == Err::<(usize,Vec<u8>),String>(e),
+        Ok((process,bytes)) => match expected {
+            None => out == reply,
+            Some(m) => exists|b:&[u8],ok:bool| b@ == bytes@ && #[trigger] valid.ensures((m,b),ok)
+                && if ok { out == reply }
+                   else { out matches Err(e) && error.ensures(("blob bytes differ from batch metadata",),e) },
+        }
+    },
+{
+    let (process,bytes) = reply?;
+    if let Some(m) = expected {
+        let b = bytes.as_slice();
+        let ok = valid(m,b);
+        assert(valid.ensures((m,b),ok));
+        if let Err(reason) = batch_content(ok,true) {
+            return Err(error(reason));
+        }
+    }
+    Ok((process,bytes))
+}
+
 /// A frame may supply a receipt only after both the framing and content check.
 pub(crate) fn checked_frame<'a,F>(stream:&'a [u8], offset:usize, header:&[u8], length:usize, valid:F)
     -> (out:Result<(usize,usize),&'static str>)
