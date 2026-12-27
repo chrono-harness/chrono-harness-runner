@@ -539,6 +539,17 @@
         "https://github.com/chrono-harness/chrono-harness-runner/pull/576",
         "https://github.com/chrono-harness/chrono-harness-runner/actions/runs/51991282682"
       ]
+    },
+    {
+      "requirement": "runner/git-facts-evidence",
+      "tag": "v0.3.2",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/593",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/593#issuecomment-8117798570",
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/593#issuecomment-8118036557"
+      ]
     }
   ]
 }
