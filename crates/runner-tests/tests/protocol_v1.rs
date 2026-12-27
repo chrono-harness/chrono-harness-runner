@@ -141,6 +141,17 @@ fn prepared_response_original_preserves_stdout_and_rejects_conflicting_evidence(
             .is_none()
     );
     assert!(response_original(&root, &req, &frame, 1).is_err());
+    for invalid in [value!(null), value!(0), value!(67108865)] {
+        req.observations["git_facts_output_limit_bytes"] = invalid;
+        assert!(response_original(&root, &req, &frame, 0).is_err());
+    }
+    req.observations["git_facts_output_limit_bytes"] = value!(512);
+    let mut incomplete = frame.clone();
+    incomplete.evidence = value!({"git_facts":{}});
+    assert!(response_original(&root, &req, &incomplete, 0).is_err());
+    let mut nested = full.clone();
+    nested["results"][0]["id"] = value!("ci.response-original");
+    assert!(response_original(&root, &req, &publish(&nested).0, 0).is_err());
     for field in ["length", "sha256", "path"] {
         let mut bad = frame.clone();
         bad.evidence["response_original"][field] = if field == "length" {

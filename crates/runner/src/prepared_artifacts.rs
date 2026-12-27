@@ -236,7 +236,7 @@ pub fn read_original(
 }
 /// Resolve a short-check response without replacing the observed stdout or its digest.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary cc94cc7b12ae30fc827591772e269cd4c863da0094764318006dbb6be934c76e Decode the offered envelope and its content-addressed original, passing the observations to the production length and identity checks.
+// verus-boundary d59e43f89955d9b2b64c5da5975e01e19a96e63fdb054b6f27f57ae6696ea220 Decode the offered envelope and its content-addressed original, passing the observations to the production length and identity checks.
 pub fn response_original(
     root: &Path,
     request: &crate::Request,
@@ -244,7 +244,11 @@ pub fn response_original(
     exit: i32,
 ) -> Result<Option<(String, crate::Response)>, String> {
     crate::validate_response_protocol(response, &request.request_id, exit, &request.protocol)?;
+    let marked = |r: &crate::Response| r.results.iter().any(|v| v.id == "ci.response-original");
     let Some(reference) = response.evidence.get("response_original") else {
+        if marked(response) {
+            return Err("missing CI response original declaration".into());
+        }
         return Ok(None);
     };
     let observation = &request.observations;
@@ -292,7 +296,7 @@ pub fn response_original(
         length,
         raw.last() == Some(&b'\n'),
         full.status == response.status,
-        full.evidence.get("response_original").is_some(),
+        full.evidence.get("response_original").is_some() || marked(&full),
     ) {
         return Err("CI response original differs from receipt".into());
     }
