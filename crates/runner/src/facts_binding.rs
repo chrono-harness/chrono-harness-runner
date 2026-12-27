@@ -317,34 +317,23 @@ pub(crate) use crate::checkout::git_objects::matches_blob_oid;
 #[cfg(not(verus_keep_ghost))]
 use crate::checkout::git_objects::{self, BlobObject};
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 385ef6708e07f2993012b26b74275285b350b4c39a03c5688afeb682abe74a17 Provide UTF-8 decoding, BlobObject parsing and native object and input digests to read_recorded_batch.
 pub(crate) fn retained_batch_blob<'a>(
-    mut stream: &'a [u8],
+    stream: &'a [u8],
     wanted: &str,
     stdin_sha256: &str,
 ) -> Result<Option<&'a [u8]>, String> {
-    let mut input = String::new();
-    let mut found = None;
-    while !stream.is_empty() {
-        let end = stream
-            .iter()
-            .position(|b| *b == b'\n')
-            .ok_or("incomplete batch header")?;
-        let header = std::str::from_utf8(&stream[..end]).map_err(|e| e.to_string())?;
-        let object = BlobObject::parse(header, wanted.len())?;
-        let payload = &stream[end + 1..];
-        let (data, rest) = git_objects::retained_frame(payload, object.length)?;
-        input.push_str(&object.oid);
-        input.push('\n');
-        found = git_objects::retain_object(wanted, &object.oid, found, data, |bytes| {
-            object.matches(bytes)
-        })?;
-        stream = rest;
-    }
-    Ok(git_objects::retained_result(
-        &sha256(input.as_bytes()),
+    git_objects::read_recorded_batch(
+        stream,
+        wanted,
         stdin_sha256,
-        found,
-    )?)
+        |header, width| {
+            let text = std::str::from_utf8(header).map_err(|e| e.to_string())?;
+            BlobObject::parse(text, width)
+        },
+        BlobObject::matches,
+        |input| sha256(input.as_bytes()),
+    )
 }
 /// Acquire only explicit immutable registry paths through the caller's bounded
 /// Git transport. Metadata partitions requests under the same output limit.
