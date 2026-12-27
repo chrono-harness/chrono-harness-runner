@@ -119,7 +119,7 @@ struct Query {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 9616ac50a1e6f2bb069ad4a348812ebebfd32000d55b4e5ef2ad214a1d5d40af Forward the caller's serialized input and inherited process environment.
+// verus-boundary 3bfb9e7c768c4c680efda81d0b955839c846f74e0bbd6837bd3c2db3bf183347 Forward the caller's serialized input and inherited process environment.
 pub(crate) fn inherited(
     root: &Path,
     program: &str,
@@ -132,7 +132,7 @@ pub(crate) fn inherited(
         program,
         operation,
         input,
-        false,
+        true,
     )
 }
 
@@ -161,7 +161,7 @@ fn invoke(
 
 /// A route checker may have a cleared environment and an explicit directory of host tool aliases.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f003c4531afb0e0b06df051baac8df97bf32413ddc2f3cc705bcdfd70dd75d2b Provide environment and invocation-directory lookup callbacks to query_host.
+// verus-boundary 514b841bcc6cdea30135d8563c2020fb73c77dab1abd5b64f63e818df69d3d5c Provide environment and invocation-directory lookup callbacks to query_host.
 pub(crate) fn host_tool(
     root: &Path,
     program: &str,
@@ -181,7 +181,7 @@ pub(crate) fn host_tool(
                 .ok_or("missing selected host tools directory")?;
             let directory = std::path::absolute(directory).map_err(|e| e.to_string())?;
             let search = directory.to_str().ok_or("non-UTF8 host tools directory")?;
-            invoke_selected(root, program, operation, input, Some(search), false)
+            invoke_selected(root, program, operation, input, Some(search), true)
         },
     )
 }
