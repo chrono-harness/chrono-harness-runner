@@ -25,7 +25,7 @@ impl GitConfigSchema {
 
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_git_binding::{
-    GitConfigSchema, admit_git_selector_target, admit_selector_binding, classify_git_config_schema,
+    GitConfigSchema, admit_selector_binding, classify_git_config_schema,
 };
 #[cfg(not(verus_keep_ghost))]
 use crate::{json, no_symlink_parents, sha256};
@@ -59,12 +59,7 @@ pub(crate) fn registry_selection_observation(mut observation: Value) -> Value {
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub(crate) struct Selection {
-    pub path: String,
-    pub bytes: Vec<u8>,
-    pub observation: Value,
-    pub registry_path: String,
-}
+pub(crate) type Selection = crate::verified_git_binding::unit::Selection<Value>;
 
 #[cfg(not(verus_keep_ghost))]
 pub(crate) use crate::verified_git_binding::unit::RegistryTarget;
@@ -238,6 +233,7 @@ pub(crate) fn validate_local(path: &str, selected: &str, cfg: &Value) -> Result<
 /// supplied by the caller is the only way to acquire the selected target, so
 /// historical endpoints cannot accidentally use the candidate working tree.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8d20ca69282145a4e6ee05d897450afbe8ab36a04bce5441134e8dac90158fe4 Supply the original document and caller-owned reader to resolve_target without a request binding.
 pub(crate) fn resolve(
     path: &str,
     bytes: Vec<u8>,
@@ -250,120 +246,119 @@ pub(crate) fn resolve(
 /// supplies that path's original executable declaration as data. Only opening
 /// the candidate's execution binding reads the current executable bytes.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6ab54eac571a4fe60e07dd9aee3ef15d23881df2a60da01a92425dce71206488 Supply serde_json projections, map iterator and length, OS platform, reader, digest and JSON insertion to the verified document, platform, policy and delivery steps.
 pub(crate) fn resolve_target(
     path: &str,
     bytes: Vec<u8>,
     target: Option<RegistryTarget<'_>>,
-    mut read: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    read: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<(String, Vec<u8>, Value, Option<Selection>), String> {
     use crate::verified_git_binding::{
-        admit_selector_object, admit_selector_platform_name, admit_selector_platforms,
+        admit_selector_object, admit_selector_platforms, select_git_target,
+        unit::{
+            bound_policy, check_paths, check_platforms, delivery, platform_paths, read_policy,
+            resolve_document, select_host, validate_policy,
+        },
     };
 
     let config = json(&bytes)?;
     let schema = config_schema(&config);
-    if !schema.admit_selector()? {
-        return Ok((path.into(), bytes, config, None));
-    }
-    let object = config.as_object();
-    admit_selector_object(
-        object.map(|map| map.len()),
-        object.is_some_and(|map| map.contains_key("platforms")),
-    )?;
-    host_path(path, None)?;
-    let platforms =
-        admit_selector_platforms(config["platforms"].as_object().map(|map| (map, map.len())))?;
-    let version3 = schema.has_registry_path();
-    let identities = schema.has_identity();
-    for (platform, target) in platforms {
-        admit_selector_platform_name(platform, platform.trim())?;
-        let targets = if identities {
-            identity_targets(target, version3)?
-        } else {
-            vec![target.as_str().ok_or("Git config selector path required")?]
-        };
-        for target in targets {
-            host_path(target, Some(path))?;
-        }
-    }
-    let native_platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    let platform = target
-        .and_then(|target| target.platform)
-        .unwrap_or(&native_platform);
-    let host = platforms
-        .get(platform)
-        .ok_or_else(|| format!("Git config selector has no registered platform {platform}"))?;
-    let mut identity = None;
-    let mut registry_path = None;
-    let selected = if identities {
-        use crate::verified_git_binding::select_git_target;
-
-        let program = host["program"]
-            .as_str()
-            .ok_or("Git selector program required")?;
-        let rows = host["configurations"].as_array().unwrap();
-        let target = target
-            .ok_or("migrate active Git selector to chrono-git-configs/v1 (platform paths)")?;
-        let index =
-            select_git_target(&JsonTargetRows(rows), None, Some(target.path)).ok_or_else(|| {
-                format!(
-                    "Git config selector has no bound registry policy path for {platform}: {}",
-                    target.path
-                )
-            })?;
-        let row = &rows[index];
-        identity = Some((program, row["sha256"].as_str().unwrap()));
-        if version3 {
-            registry_path = Some(row["registry_path"].as_str().unwrap());
-        }
-        row["path"].as_str().unwrap()
-    } else {
-        host.as_str().ok_or("Git config selector path required")?
-    };
-    let selected_bytes = read(selected)?;
-    let selected_config = json(&selected_bytes)?;
-    admit_git_selector_target(
-        selected_config["schema_version"].as_u64(),
-        selected_config.get("schema").is_some(),
-    )?;
-    if let Some((program, hash)) = identity {
-        // Historical selectors are data only. Check their original links
-        // without granting the historical policy execution authority.
-        use crate::facts_inputs::JsonBindingReferences;
-        let tools = &selected_config["tools"];
-        let inputs = &selected_config["environment"]["inputs"];
-        let (tool, input) = crate::verified_git_binding::historical_rows(
-            selected_config["facts_git"]["tool"].as_str(),
-            tools.as_array().map(|v| JsonBindingReferences(v)).as_ref(),
-            selected_config["facts_git"]["input"].as_str(),
-            inputs.as_array().map(|v| JsonBindingReferences(v)).as_ref(),
-        )?;
-        let tool = &tools[tool];
-        let input = &inputs[input];
-        admit_selector_binding(
-            program,
-            hash,
-            tool["program"].as_str(),
-            Some((input["location"].as_str(), input["sha256"].as_str())),
-        )?;
-    }
-    let mut observation = value!({"schema":"chrono-git-config-selection/v1",
-        "path":path,"sha256":sha256(&bytes),"platform":platform,"config_path":selected});
-    if let Some(registry_path) = registry_path {
-        observation["registry_path"] = value!(registry_path);
-    }
-    let selection = Selection {
-        path: path.into(),
-        registry_path: registry_path.unwrap_or(selected).into(),
-        observation,
+    resolve_document(
+        path,
         bytes,
-    };
-    Ok((
-        selected.into(),
-        selected_bytes,
-        selected_config,
-        Some(selection),
-    ))
+        config,
+        schema,
+        |path, bytes, config, identities, v3| {
+            let object = config.as_object();
+            admit_selector_object(
+                object.map(|map| map.len()),
+                object.is_some_and(|map| map.contains_key("platforms")),
+            )?;
+            host_path(path, None)?;
+            let platforms = admit_selector_platforms(
+                config["platforms"].as_object().map(|map| (map, map.len())),
+            )?;
+            check_platforms(platforms.iter(), platforms.len(), |mut iter| {
+                let result = iter
+                    .next()
+                    .ok_or_else(|| "Git config selector platform missing".to_string())
+                    .and_then(|(name, host)| {
+                        let paths = platform_paths(
+                            name,
+                            name.trim(),
+                            host.as_str(),
+                            identities,
+                            v3,
+                            |version3| identity_targets(host, version3),
+                        )?;
+                        check_paths(path, &paths).map_err(render_selector_path_error)
+                    });
+                (iter, result)
+            })?;
+
+            let local = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+            let (platform, host) = select_host(&local, target.and_then(|t| t.platform), |name| {
+                platforms.get(name)
+            })?;
+            let policy = bound_policy(
+                platform,
+                identities,
+                v3,
+                host.as_str(),
+                host["program"].as_str(),
+                target.map(|t| t.path),
+                |bound| {
+                    // identity_targets has already checked the rows for this platform.
+                    let rows = host["configurations"].as_array()?;
+                    let index = select_git_target(&JsonTargetRows(rows), None, Some(bound))?;
+                    let row = &rows[index];
+                    Some((row["sha256"].as_str()?, row["registry_path"].as_str()))
+                },
+            )?;
+            let (selected_bytes, selected_config) =
+                read_policy(policy.path, read, |data| json(data))?;
+            validate_policy(
+                selected_config["schema_version"].as_u64(),
+                selected_config.get("schema").is_some(),
+                policy.binding,
+                |program, hash| {
+                    use crate::facts_inputs::JsonBindingReferences;
+                    let tools = &selected_config["tools"];
+                    let inputs = &selected_config["environment"]["inputs"];
+                    let (tool, input) = crate::verified_git_binding::historical_rows(
+                        selected_config["facts_git"]["tool"].as_str(),
+                        tools.as_array().map(|v| JsonBindingReferences(v)).as_ref(),
+                        selected_config["facts_git"]["input"].as_str(),
+                        inputs.as_array().map(|v| JsonBindingReferences(v)).as_ref(),
+                    )?;
+                    let tool = &tools[tool];
+                    let input = &inputs[input];
+                    admit_selector_binding(
+                        program,
+                        hash,
+                        tool["program"].as_str(),
+                        Some((input["location"].as_str(), input["sha256"].as_str())),
+                    )?;
+                    Ok(())
+                },
+            )?;
+            let observation = value!({"schema":"chrono-git-config-selection/v1",
+            "path":path,"sha256":sha256(&bytes),"platform":platform,"config_path":policy.path});
+            Ok(delivery(
+                path,
+                bytes,
+                policy.path,
+                policy.registry,
+                selected_bytes,
+                selected_config,
+                observation,
+                |mut value, key, registry_path| {
+                    value[key] = value!(registry_path);
+                    value
+                },
+            ))
+        },
+    )
 }
 
 /// Resolve a selector using an already captured registry value map.  This is
