@@ -45,7 +45,7 @@ pub mod fixed_source_read;
 pub use crate::facts as fixed_source_read;
 #[cfg(verus_keep_ghost)]
 #[path = "facts_binding.rs"]
-mod acquired_blobs;
+pub(crate) mod acquired_blobs;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::facts_binding::ordered_acquired_blobs;
 #[cfg(verus_keep_ghost)]

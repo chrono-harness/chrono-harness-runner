@@ -245,6 +245,31 @@ fn object_reads_stop_before_forbidden_calls() {
     assert(keep is Ok && keep->Ok_0 is Some && keep->Ok_0->Some_0@ == old@);
 }
 
+fn registered_frame_keeps_empty_ranges_and_validates_only_complete_content() {
+    use checkout::git_objects::checked_frame;
+    let accept_empty = |bytes:&[u8]| -> (ok:bool)
+        ensures ok == (bytes.len() == 0), { bytes.len() == 0 };
+    let stream = [99u8,72,10,10,72,10,42,10];
+    let header = [72u8,10];
+    let empty = checked_frame(stream.as_slice(),1,header.as_slice(),0,accept_empty);
+    let wrong = checked_frame(stream.as_slice(),4,header.as_slice(),1,accept_empty);
+    let shifted = checked_frame(stream.as_slice(),2,header.as_slice(),0,accept_empty);
+    let short = checked_frame(stream.as_slice(),4,header.as_slice(),3,accept_empty);
+    let overflow = checked_frame(stream.as_slice(),1,header.as_slice(),usize::MAX,accept_empty);
+    let end = checked_frame(stream.as_slice(),4,header.as_slice(),2,accept_empty);
+    proof {
+        assert(stream@.subrange(1,3) =~= header@);
+        assert(stream@.subrange(4,6) =~= header@);
+        assert(stream@.subrange(2,4)[0] != header@[0]);
+        assert(empty == Ok::<_,&str>((3usize,3usize)));
+        assert(wrong == Err::<(usize,usize),&str>("batch blob bytes/terminator mismatch"));
+        assert(shifted == Err::<(usize,usize),&str>("batch blob header mismatch"));
+        assert(short == Err::<(usize,usize),&str>("truncated batch blob"));
+        assert(overflow == Err::<(usize,usize),&str>("batch blob length overflow"));
+        assert(end == Err::<(usize,usize),&str>("batch blob bytes/terminator mismatch"));
+    }
+}
+
 fn registry_group_splits_at_the_first_unaffordable_frame() {
     use checkout::git_objects::*;
     let entries = [

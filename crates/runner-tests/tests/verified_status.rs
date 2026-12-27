@@ -332,6 +332,55 @@ fn sequential_reads_stop_at_the_first_unavailable_path() {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+fn receipt_offsets_distinguish_empty_payloads_from_the_delimiter() {
+    use policy::acquired_blobs::{append_group, shown_blob, group_prefix, RegistryBlob};
+    let paths = vec!["first".to_string(), "empty".to_string(), "last".to_string()];
+    let stream: &[u8] = &[72,10,72,42,10];
+    let first = shown_blob(&paths[0], 5, vec![255u8,0]);
+    let prior = vec![first];
+    let decode = |i:usize, o:usize| -> (r:Result<(usize,usize),&'static str>)
+        ensures r == (if i == 1 && o == 0 { Ok((1usize,1usize)) }
+            else if i == 2 && o == 2 { Ok((3usize,4usize)) }
+            else { Err("wrong offset") }),
+    {
+        if i == 1 && o == 0 { Ok((1,1)) }
+        else if i == 2 && o == 2 { Ok((3,4)) }
+        else { Err("wrong offset") }
+    };
+    let out = append_group(paths.as_slice(), 3, 9, stream, prior, decode);
+    proof {
+        if out is Err {
+            let e = out->Err_0;
+            let (rows, offsets) = choose|rows:Seq<RegistryBlob>, offsets:Seq<usize>|
+                #[trigger] group_prefix(paths@,9,stream@,prior@,rows,offsets,decode)
+                && rows.len() <= 3 && (if rows.len() < 3 {
+                    decode.ensures((rows.len() as usize,offsets.last()),Err(e))
+                } else { offsets.last() != stream.len() && e == "trailing batch blob output" });
+            assert(rows.len() > 1);
+            assert(rows[1].coordinates() == (9usize,1usize,1usize));
+            assert(offsets[1] == 2);
+            assert(rows.len() > 2);
+            assert(rows[2].coordinates() == (9usize,3usize,4usize));
+            assert(offsets[2] == 5);
+            assert(false);
+        }
+        let rows = out->Ok_0@;
+        let offsets = choose|offsets:Seq<usize>|
+            #[trigger] group_prefix(paths@,9,stream@,prior@,rows,offsets,decode)
+            && offsets.last() == stream.len();
+        assert(rows.take(1)[0] == rows[0]);
+        assert(rows[0].coordinates() == (5usize,0usize,2usize));
+        assert(rows[0].payload() =~= seq![255u8,0u8]);
+        assert(rows[1].coordinates() == (9usize,1usize,1usize));
+        assert(rows[1].name() == "empty"@ && rows[1].payload().len() == 0);
+        assert(offsets[1] == 2);
+        assert(rows[2].coordinates() == (9usize,3usize,4usize));
+        assert(rows[2].name() == "last"@);
+        assert(rows[2].payload() =~= seq![42u8]);
+    }
+}
+
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn acquired_source_bytes_preserve_order_duplicates_empty_and_missing_paths() {
