@@ -4829,6 +4829,90 @@ fn registry_finding_uses_the_selected_fixed_git_blob_and_its_recorded_bytes() {
     // A hit in the first frame is provisional. Even an unrequested tail
     // contributes to the recorded stdin, and a repeated hit must match too.
     let reference = "/filemap/files/0/added";
+    // Keep the selected command as the only source. The batch also contains
+    // the config, so remove it when checking the direct show alone.
+    let mut accepted = Vec::new();
+    for index in [3, 4, 5] {
+        let reference = if index == 4 {
+            "/config/registries/filemap"
+        } else {
+            reference
+        };
+        for (field, replacement) in [
+            ("failure", None),
+            ("failure", Some(value!("failed"))),
+            ("stderr_complete", None),
+            ("stderr_complete", Some(value!(false))),
+            ("stdout_complete", None),
+            ("exit_code", None),
+        ] {
+            let mut changed = request.clone();
+            changed.observations["environment"] = value!({"effective":{}});
+            let rows = changed.observations["git_facts"]["processes"]
+                .as_array_mut()
+                .unwrap();
+            if index == 4 {
+                rows.pop();
+            }
+            let row = rows[index].as_object_mut().unwrap();
+            let original = row.remove(field).unwrap();
+            if let Some(wrong) = &replacement {
+                row.insert(field.into(), wrong.clone());
+            }
+            let [audit, collection] = offline_checks(&changed, &binding)(reference);
+            for (name, outcome) in [
+                ("online", validate(&changed, reference)),
+                ("audit", audit),
+                ("collection", collection),
+            ] {
+                match outcome {
+                    Ok(()) => accepted.push((index, field, replacement.clone(), name)),
+                    Err(e) => assert!(e.contains("invalid finding reference"), "{e}"),
+                }
+            }
+            changed.observations["git_facts"]["processes"][index][field] = original;
+            validate(&changed, reference).unwrap();
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "incomplete originals accepted: {accepted:?}"
+    );
+    // An unusable show does not invalidate a complete, independent batch.
+    let mut alternative = request.clone();
+    alternative.observations["environment"] = value!({"effective":{}});
+    alternative.observations["git_facts"]["processes"][4]
+        .as_object_mut()
+        .unwrap()
+        .remove("failure");
+    validate(&alternative, reference).unwrap();
+    for result in offline_checks(&alternative, &binding)(reference) {
+        result.unwrap();
+    }
+    // The first matching command is authoritative. A later copy cannot
+    // repair its corrupt stream, but unrelated invocations are ignored.
+    let mut pair = request.clone();
+    let mut corrupt = pair.observations["git_facts"]["processes"][3].clone();
+    corrupt["stdout_sha256"] = value!(sha256(b"different"));
+    pair.observations["git_facts"]["processes"]
+        .as_array_mut()
+        .unwrap()
+        .insert(3, corrupt.clone());
+    assert!(validate(&pair, reference).is_err());
+    let argv = corrupt["argv"].as_array().unwrap();
+    for i in 0..argv.len() {
+        let mut changed = pair.clone();
+        changed.observations["git_facts"]["processes"][3]["argv"][i] = value!(null);
+        validate(&changed, reference).unwrap();
+    }
+    for wrong in [value!(null), value!(&argv[..argv.len() - 1]), {
+        let mut extra = argv.clone();
+        extra.push(value!("unexpected"));
+        value!(extra)
+    }] {
+        pair.observations["git_facts"]["processes"][3]["argv"] = wrong;
+        validate(&pair, reference).unwrap();
+    }
     let map = value!({"files":[{"added":true,"escaped/~":null}]}).to_string();
     let id = blob(map.as_bytes());
     let head = format!("{id} blob {}\n{map}\n", map.len());
