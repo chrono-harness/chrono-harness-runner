@@ -848,6 +848,57 @@ pub open spec fn valid_reads(paths: Seq<String>, reads: Seq<&str>, n: int) -> bo
             && paths::relative_path(reads[j].spec_bytes())
 }
 
+/// Cache selection coalesces repeats. The public reader must reject
+/// them even when its caller skipped cache selection.
+pub open spec fn distinct_reads(paths:Seq<String>, reads:Seq<&str>, n:int) -> bool {
+    valid_reads(paths,reads,n) && forall|j:int| 0 <= j < n ==>
+        !blob_keys(paths,j).contains((#[trigger] reads[j])@)
+}
+
+pub open spec fn registry_path_failure(paths:Seq<String>, i:int, error:SelectorPathError) -> bool {
+    match error {
+        SelectorPathError::InvalidRelative(p) =>
+            p@ == paths[i]@ && !paths::relative_path(p.spec_bytes()),
+        SelectorPathError::Message(m) =>
+            m@ == "duplicate registered blob path"@ && blob_keys(paths,i).contains(paths[i]@),
+    }
+}
+
+pub fn registry_paths<'a,S:SelectorSeen<'a>>(paths:&'a [String], seen:&mut S)
+    -> (out:Result<(),SelectorPathError<'a>>)
+    requires old(seen).seen() == Set::<Seq<char>>::empty(),
+    ensures match out {
+        Ok(()) => final(seen).seen() == blob_keys(paths@,paths.len() as int)
+            && exists|r:Seq<&str>| #[trigger] distinct_reads(paths@,r,paths.len() as int),
+        Err(error) => exists|i:int,r:Seq<&str>| #![trigger distinct_reads(paths@,r,i)]
+            0 <= i < paths.len() && distinct_reads(paths@,r,i) && final(seen).seen() == blob_keys(paths@,i)
+            && registry_path_failure(paths@,i,error)
+    },
+{
+    let mut i = 0;
+    let ghost mut read = Seq::<&str>::empty();
+    while i < paths.len()
+        invariant i <= paths.len(), seen.seen() == blob_keys(paths@,i as int),
+            distinct_reads(paths@,read,i as int),
+        decreases paths.len() - i,
+    {
+        let path = paths[i].as_str();
+        if !paths::valid_relative_path(path.as_bytes()) {
+            return Err(SelectorPathError::InvalidRelative(path));
+        }
+        if !seen.record(path) {
+            assert(blob_keys(paths@,i as int).insert(path@) =~= blob_keys(paths@,i as int));
+            return Err(SelectorPathError::Message("duplicate registered blob path"));
+        }
+        proof {
+            assert(distinct_reads(paths@,read.push(path),i+1));
+            read = read.push(path);
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 pub open spec fn missing_reads<M:RegistryMembership>(
     paths: Seq<String>, reads: Seq<&str>, cache:&M,
 ) -> Seq<Seq<char>>

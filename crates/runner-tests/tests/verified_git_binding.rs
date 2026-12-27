@@ -1663,6 +1663,56 @@ impl<'a> policy::SelectorSeen<'a> for SeenRows<'a> {
 }
 
 #[cfg(verus_keep_ghost)]
+fn registry_duplicate_precedes_later_invalid_path() {
+    use policy::{registry_paths,distinct_reads,blob_keys,registry_path_failure,SelectorSeen};
+    let paths = vec![".chrono-harness/a".to_string(),".chrono-harness/A".to_string(),
+        ".chrono-harness/a".to_string(),".chrono-harness/../a".to_string()];
+    let mut seen = SeenRows(Vec::new());
+    assert(seen.seen() =~= Set::<Seq<char>>::empty());
+    let out = registry_paths(&paths,&mut seen);
+    proof {
+        selector_fixture_path_facts();
+        reveal_with_fuel(blob_keys,5);
+        if out is Ok {
+            let r = choose|r:Seq<&str>| #[trigger] distinct_reads(paths@,r,4);
+            assert(r[2]@ == paths@[0]@);
+            assert(false);
+        }
+        let e = out.unwrap_err();
+        let (i,r) = choose|i:int,r:Seq<&str>| 0 <= i < 4 &&
+            #[trigger] distinct_reads(paths@,r,i) && seen.seen() == blob_keys(paths@,i)
+            && registry_path_failure(paths@,i,e);
+        if i > 2 { assert(r[2]@ == paths@[0]@); }
+        assert(i == 0 || i == 1 || i == 2);
+        assert(i == 2);
+        assert(e matches policy::SelectorPathError::Message(m) && m@ == "duplicate registered blob path"@);
+        assert(seen.seen() =~= set![".chrono-harness/a"@,".chrono-harness/A"@]);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn registry_case_distinct_paths_are_admitted() {
+    use policy::{registry_paths,distinct_reads,blob_keys,registry_path_failure,SelectorSeen};
+    let paths = vec![".chrono-harness/a".to_string(),".chrono-harness/A".to_string()];
+    let mut seen = SeenRows(Vec::new());
+    assert(seen.seen() =~= Set::<Seq<char>>::empty());
+    let out = registry_paths(&paths,&mut seen);
+    proof {
+        selector_fixture_path_facts();
+        reveal_with_fuel(blob_keys,3);
+        if out is Err {
+            let e = out->Err_0;
+            let (i,r) = choose|i:int,r:Seq<&str>| 0 <= i < 2 &&
+                #[trigger] distinct_reads(paths@,r,i) && seen.seen() == blob_keys(paths@,i)
+                && registry_path_failure(paths@,i,e);
+            assert(i == 0 || i == 1);
+            assert(false);
+        }
+        assert(seen.seen() =~= set![".chrono-harness/a"@,".chrono-harness/A"@]);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
 fn mixed_paths_preserve_first_miss_order() {
     use policy::{missing_blob_paths,valid_reads,missing_reads,SelectorSeen};
     let mut seen = SeenRows(Vec::new());

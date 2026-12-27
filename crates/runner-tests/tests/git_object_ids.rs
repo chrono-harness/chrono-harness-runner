@@ -19,6 +19,95 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn registry_envelope_precedes_object_diagnostics() {
+    use checkout::git_objects::*;
+    use vstd::string::StringSliceAdditionalSpecFns;
+    let refuse = |_:&str,_:usize| -> (out:Result<BlobObject,String>)
+        ensures out matches Err(e) && e@ == "object"@,
+    { Err("object".to_string()) };
+    let bad = registry_metadata(None,3,40,refuse);
+    let short = registry_metadata(Some(None),3,40,refuse);
+    let rows = vec!["x"];
+    proof {
+        reveal_strlit("x");
+        assert(vstd::string::is_ascii("x"));
+        vstd::string::is_ascii_spec_bytes("x");
+    }
+    let count = registry_metadata(Some(Some(rows)),3,40,refuse);
+    assert(bad matches Err(e) && e@ == "non UTF-8 batch metadata"@);
+    assert(short matches Err(e) && e@ == "missing batch metadata terminator"@);
+    assert(count matches Err(e) && e@ == "batch metadata count mismatch"@);
+}
+
+fn registry_metadata_preserves_the_first_parse_error() {
+    use checkout::git_objects::*;
+    use vstd::string::StringSliceAdditionalSpecFns;
+    let parse = |row:&str,_:usize| -> (out:Result<BlobObject,String>)
+        ensures out matches Err(e) && e@ == row@,
+    { Err(row.to_string()) };
+    let rows = vec!["bad","late"];
+    proof {
+        reveal_strlit("bad"); reveal_strlit("late");
+        assert(vstd::string::is_ascii("bad")); assert(vstd::string::is_ascii("late"));
+        vstd::string::is_ascii_spec_bytes("bad");
+        vstd::string::is_ascii_spec_bytes("late");
+        assert forall|i:int| 0 <= i < 2 implies (#[trigger] rows@[i]).spec_bytes().len() < usize::MAX by {
+            assert(i == 0 || i == 1);
+        }
+    }
+    let out = registry_metadata(Some(Some(rows)),2,40,parse);
+    proof {
+        if out is Ok {
+            assert(parse.ensures((rows@[0],40usize),Ok::<BlobObject,String>((out->Ok_0)@[0].0)));
+            assert(false);
+        }
+        let e = out->Err_0;
+        let prior = choose|p:Seq<(BlobObject,usize)>| p.len() < 2 &&
+            #[trigger] parsed_rows(rows@,40,parse,p) &&
+            parse.ensures((rows@[p.len() as int],40usize),Err::<BlobObject,String>(e));
+        if prior.len() > 0 {
+            assert(parse.ensures((rows@[0],40usize),Ok::<BlobObject,String>(prior[0].0)));
+            assert(false);
+        }
+        assert(e@ == "bad"@);
+    }
+}
+
+fn registry_rows_preserve_width_order_and_byte_lengths() {
+    use checkout::git_objects::*;
+    use vstd::string::StringSliceAdditionalSpecFns;
+    let parse = |row:&str,w:usize| -> (out:Result<BlobObject,String>)
+        ensures out is Ok && out->Ok_0.oid@ == row@ && out->Ok_0.length == w,
+    { Ok(BlobObject { oid:row.to_string(),length:w }) };
+    let rows = vec!["a","bb"];
+    proof {
+        reveal_strlit("a"); reveal_strlit("bb");
+        assert(vstd::string::is_ascii("a")); assert(vstd::string::is_ascii("bb"));
+        vstd::string::is_ascii_spec_bytes("a");
+        vstd::string::is_ascii_spec_bytes("bb");
+        assert forall|i:int| 0 <= i < 2 implies (#[trigger] rows@[i]).spec_bytes().len() < usize::MAX by {
+            assert(i == 0 || i == 1);
+        }
+    }
+    let out = registry_metadata(Some(Some(rows)),2,64,parse);
+    proof {
+        if out is Err {
+            let e = out->Err_0;
+            let prior = choose|p:Seq<(BlobObject,usize)>| p.len() < 2 &&
+                #[trigger] parsed_rows(rows@,64,parse,p) &&
+                parse.ensures((rows@[p.len() as int],64usize),Err::<BlobObject,String>(e));
+            assert(false);
+        }
+        let v = out.unwrap();
+        assert(v.len() == 2);
+        assert(parse.ensures((rows@[0],64usize),Ok::<BlobObject,String>(v@[0].0)));
+        assert(parse.ensures((rows@[1],64usize),Ok::<BlobObject,String>(v@[1].0)));
+        assert(v@[0].0.oid@ == "a"@ && v@[1].0.oid@ == "bb"@);
+        assert(v@[0].0.length == 64 && v@[1].0.length == 64);
+        assert(v@[0].1 == 2 && v@[1].1 == 3);
+    }
+}
+
 fn receipt_lookup_and_capture_stop_on_errors() {
     use checkout::receipt_reuse::*;
     let wrong = || -> (out:Result<(),u8>) ensures out == Err::<(),u8>(4), { Err(4) };
@@ -781,5 +870,96 @@ fn reachable_difference_counts_one_fixed_git_range() {
                     .is_err()
             );
         }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn registry_rejects_the_first_invalid_request_before_transport() {
+    use chrono_harness::facts::acquire_registry_blobs;
+    let commit = "b".repeat(40);
+    for (oid, names, expected) in [
+        (
+            "0",
+            ["x", "x", "../bad"],
+            "expected full nonzero lowercase commit OID",
+        ),
+        (
+            &commit,
+            ["x", "../bad", "x"],
+            "invalid relative path: \"../bad\"",
+        ),
+        (
+            &commit,
+            ["x", "x", "../bad"],
+            "reader: duplicate registered blob path",
+        ),
+        (
+            &commit,
+            ["λ", "x", "λ"],
+            "reader: duplicate registered blob path",
+        ),
+    ] {
+        let result = acquire_registry_blobs(
+            oid,
+            &names.map(str::to_owned),
+            273,
+            |_, _| panic!("invalid request reached transport"),
+            |e| format!("reader: {e}"),
+        );
+        assert_eq!(result.err().as_deref(), Some(expected));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn registry_metadata_preserves_failure_order_and_stops_before_content() {
+    use chrono_harness::facts::acquire_registry_blobs;
+    let commit = "b".repeat(64);
+    let oid = "c".repeat(64);
+    let paths = ["one", "λ", "three"].map(str::to_owned);
+    let input = format!("{commit}:one\n{commit}:λ\n{commit}:three\n");
+    for (metadata, expected) in [
+        (Err("transport".to_owned()), "transport"),
+        (Ok(vec![255]), "reader: non UTF-8 batch metadata"),
+        (
+            Ok(b"bad".to_vec()),
+            "reader: missing batch metadata terminator",
+        ),
+        (
+            Ok(b"bad\n".to_vec()),
+            "reader: batch metadata count mismatch",
+        ),
+        (
+            Ok(b"bad\nbad\nbad\n\n".to_vec()),
+            "reader: batch metadata count mismatch",
+        ),
+        (
+            Ok(format!("{} blob 0\n{oid} blob x\nbad\n", "a".repeat(40)).into_bytes()),
+            "reader: expected exact blob metadata",
+        ),
+        (
+            Ok(format!("{oid} blob 0\n{oid} blob x\nbad\n").into_bytes()),
+            "reader: invalid blob length",
+        ),
+        (
+            Ok(format!("{oid} blob 0\n{oid} blob 10\n{oid} blob 01\n").into_bytes()),
+            "reader: noncanonical blob metadata",
+        ),
+    ] {
+        let mut once = Some(metadata);
+        let result = acquire_registry_blobs(
+            &commit,
+            &paths,
+            273,
+            |args, stdin| {
+                assert_eq!(args, ["cat-file", "--batch-check"]);
+                assert_eq!(stdin, input.as_bytes());
+                once.take().expect("extra request").map(|bytes| (7, bytes))
+            },
+            |e| format!("reader: {e}"),
+        );
+        assert!(once.is_none());
+        assert_eq!(result.err().as_deref(), Some(expected));
     }
 }
