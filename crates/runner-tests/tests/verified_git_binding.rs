@@ -1662,6 +1662,82 @@ impl<'a> policy::SelectorSeen<'a> for SeenRows<'a> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+fn mixed_paths_preserve_first_miss_order() {
+    use policy::{missing_blob_paths,valid_reads,missing_reads,SelectorSeen};
+    let mut seen = SeenRows(Vec::new());
+    assert(seen.seen() =~= Set::<Seq<char>>::empty());
+    let cache = CapturedPath(".chrono-harness/b");
+    let paths = vec![".chrono-harness/A".to_string(), ".chrono-harness/b".to_string(),
+        ".chrono-harness/A".to_string(), ".chrono-harness/a".to_string()];
+    let out = missing_blob_paths(&paths,&cache,&mut seen);
+    proof {
+        selector_fixture_path_facts();
+        reveal_strlit(".chrono-harness/A"); reveal_strlit(".chrono-harness/a");
+        reveal_strlit(".chrono-harness/b");
+        assert(".chrono-harness/A"@[16] != ".chrono-harness/b"@[16]);
+        assert(".chrono-harness/a"@[16] != ".chrono-harness/b"@[16]);
+        if let Err(e) = out {
+            let (i,r) = choose|i:int,r:Seq<&str>| 0 <= i < paths.len()
+                && #[trigger] valid_reads(paths@,r,i) && e@ == paths@[i]@
+                && seen.seen() == policy::blob_keys(paths@,i);
+            assert(i == 0 || i == 1 || i == 2 || i == 3);
+            assert(false);
+        }
+        let rows = out.unwrap();
+        let r = choose|r:Seq<&str>| #[trigger] valid_reads(paths@,r,paths.len() as int)
+            && rows@.map_values(|s:String| s@) == missing_reads(paths@,r,&cache);
+        assert(r[0]@ == ".chrono-harness/A"@ && r[1]@ == cache.0@);
+        assert(r[2]@ == r[0]@ && r[3]@ == ".chrono-harness/a"@);
+        reveal_with_fuel(policy::blob_keys,5);
+        reveal_with_fuel(missing_reads,5);
+        assert(rows@.map_values(|s:String| s@) =~= seq![r[0]@,r[3]@]);
+        assert(rows.len() == 2 && rows@[0]@ == ".chrono-harness/A"@ && rows@[1]@ == ".chrono-harness/a"@);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn first_invalid_blob_stops_before_fetch() {
+    use policy::SelectorSeen;
+    let paths = vec![".chrono-harness/b".to_string(),".chrono-harness/../a".to_string(),String::new()];
+    let mut seen = SeenRows(Vec::new());
+    assert(seen.seen() =~= Set::<Seq<char>>::empty());
+    let out = policy::missing_blob_paths(&paths,&CapturedPath(".chrono-harness/b"),&mut seen);
+    proof {
+        selector_fixture_path_facts();
+        if out is Ok {
+            let r = choose|r:Seq<&str>| #[trigger] policy::valid_reads(paths@,r,3);
+            assert(r[1]@ == ".chrono-harness/../a"@);
+            assert(false);
+        }
+        let e = out.unwrap_err();
+        let (i,r) = choose|i:int,r:Seq<&str>| 0 <= i < paths.len()
+            && #[trigger] policy::valid_reads(paths@,r,i) && e@ == paths@[i]@
+            && seen.seen() == policy::blob_keys(paths@,i);
+        if i > 1 { assert(r[1]@ == ".chrono-harness/../a"@); }
+        assert(i == 1 && e@ == ".chrono-harness/../a"@);
+    }
+    let refused = policy::acquire_selected(Err("invalid".to_string()),None,
+        |_:Vec<String>,_:usize| -> Result<Vec<u8>,String> requires false, { panic!() },
+        |_:usize,_:&u8| -> () requires false, { panic!() });
+    assert(refused matches Err(e) && e@ == "invalid"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn fetched_receipts_keep_the_requested_batch() {
+    let rows = vec!["x".to_string(),"y".to_string()];
+    let ghost names = rows;
+    let result = policy::acquire_selected(Ok(rows),Some(1024),
+        |asked:Vec<String>,limit:usize| -> (out:Result<Vec<u8>,String>)
+            requires asked == names, limit == 1024,
+            ensures out matches Ok(v) && v@ == seq![11u8,17u8],
+            { Ok(vec![11u8,17u8]) },
+        |i:usize,receipt:&u8| -> ()
+            requires (i == 0 && *receipt == 11) || (i == 1 && *receipt == 17),
+            { });
+    assert(result matches Ok(v) && v@ == seq![11u8,17u8]);
+}
+
 fn expect_row_error(actual: Result<&str, &str>, expected: &str)
     requires match actual { Ok(_) => false, Err(error) => error@ == expected@ },
 {

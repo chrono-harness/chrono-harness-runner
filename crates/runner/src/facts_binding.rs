@@ -123,6 +123,23 @@ struct BlobReceipt {
     range: std::ops::Range<usize>,
 }
 #[cfg(not(verus_keep_ghost))]
+struct CachedBlobs<'a> {
+    reader: &'a Reader,
+    oid: &'a str,
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl verified_git_binding::RegistryMembership for CachedBlobs<'_> {
+    // verus-boundary 815c84de37fbe374cd5183cacfc37bbd79e2205c5f5df67f87eb76fbd8fb1fd1 Observe the exact commit and path key in this reader’s original-receipt map.
+    fn contains_path(&self, path: &str) -> bool {
+        self.reader
+            .blobs
+            .borrow()
+            .contains_key(&(self.oid.into(), path.into()))
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub use crate::checkout::git_objects::acquire_immutable_input;
 #[cfg(not(verus_keep_ghost))]
 pub(crate) use crate::checkout::git_objects::matches_blob_oid;
@@ -734,57 +751,55 @@ impl Reader {
     }
     /// Fill the original-receipt cache, returning only newly acquired bytes.
     /// Prefetch consumers need no copies of cached bytes or ordered output rows.
+    // verus-boundary 5e933c1c55b45e202f28c7074626f8e401cef2a116837bcd0ac8baba89385958 Supply native root, binding, cache and Git callbacks to guarded, missing_blob_paths and acquire_selected. Retain each original receipt under the requested commit and returned path.
     pub(crate) fn acquire_missing_blobs(
         &self,
         root: &Path,
         oid: &str,
         paths: &[String],
     ) -> Result<Vec<RegistryBlob>, String> {
-        self.check_root(root)?;
-        self.unchanged(true).map_err(|e| self.error(&e))?;
-        let mut pending = vec![];
-        let mut unique = BTreeSet::new();
-        for path in paths {
-            crate::relative_path(path)?;
-            if !unique.insert(path) {
-                continue;
-            }
-            if !self
-                .blobs
-                .borrow()
-                .contains_key(&(oid.into(), path.clone()))
-            {
-                pending.push(path.clone());
-            }
-        }
-        let limit = self
-            .bound
-            .as_ref()
-            .ok_or("missing binding")?
-            .spec
-            .output_limit_bytes;
-        let acquired = acquire_registry_blobs(
-            oid,
-            &pending,
-            limit,
-            |args, input| {
-                let bytes = self.git_input(root, args, input, false)?;
-                Ok((
-                    receipt_reuse::last_process(self.processes.borrow().len())
-                        .map_err(|e| self.error(e))?,
-                    bytes,
-                ))
+        receipt_reuse::guarded(
+            || {
+                receipt_reuse::check_binding(self.check_root(root), || {
+                    self.unchanged(true).map_err(|e| self.error(&e))
+                })
             },
-            |message| self.error(message),
-        )?;
-        for blob in &acquired {
-            self.blobs
-                .borrow_mut()
-                .insert((oid.into(), blob.path.clone()), blob.receipt.clone());
-        }
-        self.check_root(root)?;
-        self.unchanged(true).map_err(|e| self.error(&e))?;
-        Ok(acquired)
+            || {
+                let pending = verified_git_binding::missing_blob_paths(
+                    paths,
+                    &CachedBlobs { reader: self, oid },
+                    &mut crate::facts_configs::SeenSelectorText::default(),
+                )
+                .map_err(|invalid| format!("invalid relative path: {invalid:?}"));
+                verified_git_binding::acquire_selected(
+                    pending,
+                    self.bound.as_ref().map(|b| b.spec.output_limit_bytes),
+                    |paths, limit| {
+                        acquire_registry_blobs(
+                            oid,
+                            &paths,
+                            limit,
+                            |args, input| {
+                                let bytes = self.git_input(root, args, input, false)?;
+                                Ok((
+                                    receipt_reuse::last_process(self.processes.borrow().len())
+                                        .map_err(|e| self.error(e))?,
+                                    bytes,
+                                ))
+                            },
+                            |message| self.error(message),
+                        )
+                    },
+                    |_, blob| {
+                        self.blobs
+                            .borrow_mut()
+                            .insert((oid.into(), blob.path.clone()), blob.receipt.clone());
+                    },
+                )
+            },
+            || self.check_root(root),
+            || self.unchanged(true).map_err(|e| self.error(&e)),
+        )
     }
     /// Keep source bytes out of the judge request when the checkout cannot
     /// supply a large fixed blob. Git writes its unfiltered object into a

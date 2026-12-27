@@ -833,6 +833,115 @@ pub trait RegistryMembership {
         ensures present == self.has_path(path);
 }
 
+/// The reader has a commit-specific cache. Visit valid paths in request
+/// order and retain each uncached path only on its first occurrence.
+pub open spec fn blob_keys(paths: Seq<String>, n: int) -> Set<Seq<char>>
+    decreases n,
+{
+    if n <= 0 { Set::empty() }
+    else { blob_keys(paths, n - 1).insert(paths[n - 1]@) }
+}
+
+pub open spec fn valid_reads(paths: Seq<String>, reads: Seq<&str>, n: int) -> bool {
+    reads.len() == n && 0 <= n <= paths.len() &&
+        forall|j:int| 0 <= j < n ==> (#[trigger] reads[j])@ == paths[j]@
+            && paths::relative_path(reads[j].spec_bytes())
+}
+
+pub open spec fn missing_reads<M:RegistryMembership>(
+    paths: Seq<String>, reads: Seq<&str>, cache:&M,
+) -> Seq<Seq<char>>
+    decreases reads.len(),
+{
+    if reads.len() == 0 { Seq::empty() }
+    else {
+        let s = reads.last();
+        let before = missing_reads(paths, reads.drop_last(), cache);
+        if blob_keys(paths, reads.len()-1).contains(s@) || cache.has_path(s) { before }
+        else { before.push(s@) }
+    }
+}
+
+pub fn missing_blob_paths<'a, M: RegistryMembership, S: SelectorSeen<'a>>(
+    paths: &'a [String], cache: &M, seen: &mut S,
+) -> (out: Result<Vec<String>, &'a str>)
+    requires old(seen).seen() == Set::<Seq<char>>::empty(),
+    ensures match out {
+        Ok(rows) => final(seen).seen() == blob_keys(paths@,paths.len() as int)
+            && exists|r:Seq<&str>| #[trigger] valid_reads(paths@,r,paths.len() as int)
+                && rows@.map_values(|s:String| s@) == missing_reads(paths@,r,cache),
+        Err(error) => !paths::relative_path(error.spec_bytes()) &&
+            exists|i:int, r:Seq<&str>| 0 <= i < paths.len()
+                && #[trigger] valid_reads(paths@,r,i)
+                && error@ == paths@[i]@ && final(seen).seen() == blob_keys(paths@,i),
+    },
+{
+    let mut pending: Vec<String> = Vec::new();
+    let ghost mut read = Seq::<&str>::empty();
+    assert(pending@.map_values(|s:String| s@) =~= Seq::<Seq<char>>::empty());
+    let mut i = 0;
+    while i < paths.len()
+        invariant i <= paths.len(), seen.seen() == blob_keys(paths@,i as int),
+            valid_reads(paths@,read,i as int),
+            pending@.map_values(|s:String| s@) == missing_reads(paths@,read,cache),
+        decreases paths.len() - i,
+    {
+        let path = paths[i].as_str();
+        if !paths::valid_relative_path(path.as_bytes()) {
+            return Err(path);
+        }
+        let ghost before = pending@.map_values(|s:String| s@);
+        if seen.record(path) && !cache.contains_path(path) {
+            pending.push(paths[i].clone());
+            assert(pending@.map_values(|s:String| s@) =~= before.push(path@));
+        }
+        proof {
+            assert(read.push(path).drop_last() =~= read);
+            assert(valid_reads(paths@,read.push(path),i+1));
+            read = read.push(path);
+        }
+        i += 1;
+    }
+    Ok(pending)
+}
+
+/// Transfer the exact selection to the bounded reader. Record each original
+/// receipt in acquisition order only after the entire batch has succeeded.
+pub fn acquire_selected<T,F,P>(
+    pending: Result<Vec<String>,String>, limit: Option<usize>, fetch:F, publish:P,
+) -> (out:Result<Vec<T>,String>)
+    where F:FnOnce(Vec<String>,usize)->Result<Vec<T>,String>, P:Fn(usize,&T),
+    requires
+        pending is Ok && limit is Some ==> fetch.requires((pending->Ok_0,limit.unwrap())),
+        forall|batch:Vec<T>,i:usize| pending is Ok && limit is Some
+            && #[trigger] fetch.ensures((pending->Ok_0,limit.unwrap()),Ok::<Vec<T>,String>(batch))
+            && i < batch.len() ==> #[trigger] publish.requires((i,&batch@[i as int])),
+    ensures match pending {
+        Err(e) => out == Err::<Vec<T>,String>(e),
+        Ok(paths) => match limit {
+            None => out matches Err(e) && e@ == "missing binding"@,
+            Some(max) => fetch.ensures((paths,max),out)
+                && (out is Ok ==> forall|i:usize| i < out->Ok_0.len() ==>
+                    #[trigger] publish.ensures((i,&out->Ok_0@[i as int]),())),
+        },
+    },
+{
+    let paths = pending?;
+    let Some(max) = limit else { return Err("missing binding".to_string()); };
+    let batch = fetch(paths,max)?;
+    let mut i = 0;
+    while i < batch.len()
+        invariant i <= batch.len(), fetch.ensures((paths,max),Ok::<Vec<T>,String>(batch)),
+            forall|j:usize| j < batch.len() ==> #[trigger] publish.requires((j,&batch@[j as int])),
+            forall|j:usize| j < i ==> #[trigger] publish.ensures((j,&batch@[j as int]),()),
+        decreases batch.len() - i,
+    {
+        publish(i,&batch[i]);
+        i += 1;
+    }
+    Ok(batch)
+}
+
 trait UniqueMatchRows {
     spec fn count(&self) -> nat;
     spec fn matches(&self, index: int) -> bool;
