@@ -180,7 +180,7 @@ v5 的 `runner` 只保留 `path`，`tools` 保留 `version_argv`。按平台选�
 
 需要某个版本引入的功能时，在工具行填写非空的 `version_requirements` 数组，省略精确版本。每项用 `consumer` 标明 `facts_git`、输入生产者或工作树参与动作的 `operation`，用 `feature` 命名功能。每个调用方的同一功能只登记一次。`minimum` 为三段不带前导零的十进制无符号整数，各段最大为 u64 上限。只有相关操作才比较版本。版本输出可为单个版本、工具名加版本或 Git 的 `git version` 加版本，支持 `v` 前缀和 `(Apple Git-154)` 这类括号注解。预发布或含糊的输出无法证明满足最低版本。
 
-判官将一个 JSON 对象写入 `chrono-harness tool-version-v1` 的标准输入并关闭输入。例如 `{"requirements":[{"consumer":"prepare.local","feature":"read-manifest","minimum":"0.2.0"}],"consumers":["prepare.local"],"stdout":"producer 0.2.1\n"}`。成功输出 `{"ok":true}` 并退出 0。登记错误、版本不足或无法确认时在标准错误给出原因并退出 2。空 `consumers` 只核对登记语法。调用方负责核对引用、实际探测成功及进程身份。
+判官将一个 JSON 对象写入 `chrono-harness tool-version-v1` 的标准输入并关闭输入。含空白在内的完整请求最多 64 MiB。若读取失败、存在第二个值或请求超限，命令退出 2，不输出成功结果。例如 `{"requirements":[{"consumer":"prepare.local","feature":"read-manifest","minimum":"0.2.0"}],"consumers":["prepare.local"],"stdout":"producer 0.2.1\n"}`。成功输出 `{"ok":true}` 并退出 0。登记错误、版本不足或无法确认时在标准错误给出原因并退出 2。空 `consumers` 只核对登记语法。调用方负责核对引用、实际探测成功及进程身份。
 
 ## 编译器输出与库
 

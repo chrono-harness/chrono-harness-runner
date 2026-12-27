@@ -1815,6 +1815,66 @@ fn retained_cli_config() -> Value {
 }
 
 #[test]
+fn tool_version_requires_one_complete_bounded_request() {
+    use std::io::{self, Read, Seek, Write};
+
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let run = |input: fs::File| {
+        Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+            .arg("tool-version-v1")
+            .current_dir(dir.path())
+            .stdin(input)
+            .output()
+            .unwrap()
+    };
+    let rejected = |input, reason: &str| {
+        let output = run(input);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{output:?}"
+        );
+    };
+    let accepted = |input| {
+        let output = run(input);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, br#"{"ok":true}"#);
+    };
+
+    let mut file = tempfile::tempfile_in(dir.path()).unwrap();
+    let request = br#"{"requirements":[{"consumer":"build","feature":"compile","minimum":"1.0.0"}],"consumers":["build"],"stdout":"1.2.3"}"#;
+    file.write_all(request).unwrap();
+    let size = request.len() as u64;
+    io::copy(&mut io::repeat(b' ').take(LIMIT - size), &mut file).unwrap();
+    file.rewind().unwrap();
+    accepted(file.try_clone().unwrap());
+    file.seek(io::SeekFrom::End(0)).unwrap();
+    file.write_all(b" ").unwrap();
+    file.rewind().unwrap();
+    rejected(file.try_clone().unwrap(), "exceeds 64 MiB");
+    file.seek(io::SeekFrom::End(0)).unwrap();
+    file.write_all(b"{}").unwrap();
+    file.set_len(2 * LIMIT).unwrap();
+    file.rewind().unwrap();
+    rejected(file.try_clone().unwrap(), "exceeds 64 MiB");
+    // The standard input buffer can prefetch past the sentinel, but not drain the tail.
+    assert!(file.stream_position().unwrap() < 2 * LIMIT);
+    file.set_len(size).unwrap();
+    file.seek(io::SeekFrom::End(0)).unwrap();
+    file.write_all(b"{}").unwrap();
+    file.rewind().unwrap();
+    rejected(file.try_clone().unwrap(), "trailing characters");
+    let mut directory = fs::File::open(dir.path()).unwrap();
+    let original = directory.read(&mut [0]).unwrap_err();
+    rejected(directory, &original.to_string());
+    file.set_len(size).unwrap();
+    file.rewind().unwrap();
+    accepted(file);
+}
+
+#[test]
 fn tool_version_query_applies_only_selected_minima_and_rejects_malformed_input() {
     let dir = tempfile::tempdir().unwrap();
     let send = |input: Value| {

@@ -178,6 +178,27 @@ fn requirements<T,F: FnOnce() -> Result<Vec<T>,String>>(exact: bool, declared: b
     if rows.is_empty() { return Err("version_requirements must be nonempty when declared".to_string()); }
     Ok(rows)
 }
+
+/// One extra byte distinguishes EOF at the limit from a valid-looking prefix.
+fn read_query<F: FnOnce(u64) -> Result<Vec<u8>,String>>(read: F)
+    -> (out: Result<Vec<u8>,String>)
+    requires read.requires((67_108_865u64,)),
+    ensures match out {
+        Ok(bytes) => bytes.len() <= 67_108_864 && read.ensures((67_108_865u64,),Ok(bytes)),
+        Err(e) => read.ensures((67_108_865u64,),Err(e)) ||
+            (e@ == "tool-version-v1 input exceeds 64 MiB"@ &&
+                exists|bytes:Vec<u8>| #[trigger] read.ensures((67_108_865u64,),Ok(bytes))
+                    && bytes.len() > 67_108_864),
+    },
+{
+    let limit: usize = 64 * 1024 * 1024;
+    let bytes = read(limit as u64 + 1)?;
+    assert(read.ensures((67_108_865u64,),Ok::<Vec<u8>,String>(bytes)));
+    if bytes.len() > limit {
+        return Err("tool-version-v1 input exceeds 64 MiB".to_string());
+    }
+    Ok(bytes)
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -333,13 +354,16 @@ mod adapter {
         evaluate(&requirements(tool)?, &[consumer], stdout)
     }
 
-    // verus-boundary 0e50380b389eb8559c091a06d5c8d654b87f7eafe6c07c61920f0af47f7ed638 Decode the bounded CLI request and write success only after evaluating its selected consumers and original stdout.
+    // verus-boundary 5daa19a8bd41c2f36f785a695f257cdcd2fa4a68894b45b14b43aef02ddd4f51 Bind Read::take to read_query, decode the admitted bytes and write success after evaluating the selected consumers and original stdout.
     pub(crate) fn serve(input: impl Read, output: impl Write) -> Result<(), String> {
-        let mut bytes = Vec::new();
-        input
-            .take(64 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
+        let bytes = super::read_query(|limit| {
+            let mut bytes = Vec::new();
+            input
+                .take(limit)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())?;
+            Ok(bytes)
+        })?;
         let query: Query = crate::decode(&bytes)?;
         let consumers = query
             .consumers
