@@ -1116,6 +1116,145 @@ fn fixed_target_matches_every_byte(candidate:&str, bytes:Vec<u8>, expected:&[u8]
 }
 
 #[cfg(verus_keep_ghost)]
+fn platform_iteration_returns_the_first_failure() {
+    use policy::unit::{check_platforms,platforms_prefix};
+    let check = |cursor:u8| -> (r:(u8,Result<(),String>))
+        ensures match cursor {
+            0 => r == (1u8, Ok::<(),String>(())),
+            1 => r.1 matches Err(e) && e@ == "bad second platform"@,
+            _ => r.1 matches Err(e) && e@ == "late"@,
+        },
+    {
+        match cursor {
+            0 => (1,Ok(())),
+            1 => (2,Err("bad second platform".to_string())),
+            _ => (3,Err("late".to_string())),
+        }
+    };
+    let result = check_platforms(0u8,3usize,check);
+    proof {
+        let states = choose|s:Seq<u8>| #[trigger] platforms_prefix(0u8,s,check) && match result {
+            Ok(()) => s.len() == 4,
+            Err(e) => s.len() <= 3 && (exists|next:u8|
+                #[trigger] check.ensures((s.last(),),(next,Err::<(),String>(e)))),
+        };
+        assert(platforms_prefix(0u8,states,check));
+        assert(states.len() > 0 && states[0] == 0);
+        assert forall|j:int| 0 <= j < states.len()-1 implies
+            #[trigger] check.ensures((states[j],),(states[j+1],Ok::<(),String>(()))) by {}
+        assert forall|j:int| 0 <= j < states.len()-1 implies
+            #[trigger] states[j] == 0u8 && states[j+1] == 1u8 by {
+            assert(check.ensures((states[j],),(states[j+1],Ok::<(),String>(()))));
+        }
+        if states.len() > 1 {
+            assert(states[0] == 0 && states[1] == 1);
+            if states.len() > 2 { assert(states[1] == 0); }
+        }
+        assert(result matches Err(e) && e@ == "bad second platform"@);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn invalid_platform_prevents_identity_reads<'a>(path:&'a str) {
+    use policy::unit::platform_paths;
+    let stop = |_:bool| -> Result<Vec<&'a str>,String> requires false, { panic!(); };
+    proof { reveal_strlit(""); reveal_strlit("os"); }
+    let invalid = platform_paths("","",Some(path),true,true,stop);
+    assert(invalid matches Err(e) && e@ == "Git config selector platform must be nonempty and literal"@);
+    let plain = platform_paths("os","os",Some(path),false,false,stop);
+    assert(plain matches Ok(rows) && rows.len() == 1 && rows@[0] == path);
+    let historical = platform_paths("os","os",None,true,true,|v3:bool| -> (r:Result<Vec<&'a str>,String>)
+        requires v3, ensures r matches Err(e) && e@ == "undeclared"@, { Err("undeclared".to_string()) });
+    assert(historical matches Err(e) && e@ == "undeclared"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn direct_policy_never_calls_the_endpoint(entry:&str, bytes:Vec<u8>, config:u8) {
+    use policy::{GitConfigSchema, unit::resolve_document};
+    let stop = |_:&str,_:Vec<u8>,_:u8,_:bool,_:bool| -> Result<(String,Vec<u8>,u8,Option<u8>),String>
+        requires false, { panic!(); };
+    let unsupported = resolve_document(entry,Vec::new(),config,GitConfigSchema::Unsupported,stop);
+    assert(unsupported matches Err(e) && e@ == "unsupported Git config selector schema"@);
+    let direct = resolve_document(entry,bytes,config,GitConfigSchema::Direct,stop);
+    assert(direct matches Ok((p,b,v,None)) && p@ == entry@ && b == bytes && v == config);
+}
+
+#[cfg(verus_keep_ghost)]
+fn selector_mode_and_native_platform_are_independent<'a>(local:&'a str, foreign:&'a str, path:&'a str) {
+    use policy::unit::{select_host, bound_policy};
+    let found = select_host(local,None,|p:&'a str| -> (r:Option<u8>)
+        requires p == local, ensures r == Some(6u8), { Some(6) });
+    assert(found == Ok::<_,String>((local,6u8)));
+    let missing = select_host(local,Some(foreign),|p:&'a str| -> (r:Option<u8>)
+        requires p == foreign, ensures r.is_none(), { None });
+    assert(missing matches Err(e) && e@ == "Git config selector has no registered platform "@ + foreign@);
+    let never = |_:&'a str| -> Option<(&'a str,Option<&'a str>)> requires false, { panic!(); };
+    let plain = bound_policy(foreign,false,false,Some(path),None,None,never);
+    assert(plain matches Ok(t) && t.path == path && t.binding.is_none() && t.registry.is_none());
+    let retired = bound_policy(local,true,false,None,Some("git"),None,never);
+    assert(retired matches Err(e)
+        && e@ == "migrate active Git selector to chrono-git-configs/v1 (platform paths)"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn policy_path_is_bound_before_open<'a>(platform:&str, path:&'a str, registry:&'a str, digest:&'a str) {
+    use policy::unit::bound_policy;
+    let lookup = |p:&'a str| -> (row:Option<(&'a str,Option<&'a str>)>)
+        requires p == path, ensures row == Some((digest,Some(registry))), { Some((digest,Some(registry))) };
+    let v2 = bound_policy(platform,true,false,None,Some("git"),Some(path),lookup);
+    assert(v2 matches Ok(t) && t.path == path && t.binding == Some(("git",digest)) && t.registry.is_none());
+    let v3 = bound_policy(platform,true,true,None,Some("git"),Some(path),lookup);
+    assert(v3 matches Ok(t) && t.path == path && t.binding == Some(("git",digest)) && t.registry == Some(registry));
+    let mismatch = bound_policy(platform,true,true,None,Some("git"),Some(path),
+        |p:&'a str| -> (row:Option<(&'a str,Option<&'a str>)>)
+            requires p == path, ensures row.is_none(), { None });
+    assert(mismatch matches Err(e)
+        && e@ == "Git config selector has no bound registry policy path for "@ + platform@ + ": "@ + path@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn selector_reader_and_binding_stop_on_the_first_error(path:&str, body:Vec<u8>, cause:String) {
+    use policy::unit::{read_policy,validate_policy};
+    let first = read_policy(path,|p:&str| -> (r:Result<Vec<u8>,String>)
+        requires p == path, ensures r == Err::<Vec<u8>,String>(cause), { Err(cause) },
+        |_:&Vec<u8>| -> Result<u8,String> requires false, { panic!(); });
+    assert(first == Err::<(Vec<u8>,u8),String>(cause));
+    let success = read_policy(path,|p:&str| -> (r:Result<Vec<u8>,String>)
+        requires p == path, ensures r == Ok::<_,String>(body), { Ok(body) },
+        |raw:&Vec<u8>| -> (r:Result<u8,String>) requires *raw == body,
+            ensures r == Ok::<u8,String>(42), { Ok(42) });
+    assert(success == Ok::<_,String>((body,42u8)));
+    let stop = |_:&str,_:&str| -> Result<(),String> requires false, { panic!(); };
+    let nested = validate_policy(Some(5),true,Some(("git","digest")),stop);
+    assert(nested matches Err(e)
+        && e@ == "Git config selector requires a direct v5 policy or historical v3/v4 data, never another selector"@);
+    let unbound = validate_policy(Some(3),false,None,stop);
+    assert(unbound.is_ok());
+    let check = validate_policy(Some(4),false,Some(("git","sha")),
+        |p:&str,d:&str| -> (r:Result<(),String>) requires p == "git" && d == "sha",
+            ensures r matches Err(e) && e@ == "bad input"@, { Err("bad input".to_string()) });
+    assert(check matches Err(e) && e@ == "bad input"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn policy_delivery_distinguishes_original_and_selected<'a>(
+    entry:&str, original:Vec<u8>, selected:&'a str, data:Vec<u8>, registry:&'a str,
+) {
+    use policy::unit::delivery;
+    let plain = delivery(entry,original.clone(),selected,None,data.clone(),1u8,2u8,
+        |_:u8,_:&str,_:&'a str| -> u8 requires false, { panic!(); });
+    assert(plain.0@ == selected@ && plain.1@ == data@ && plain.2 == 1);
+    assert(plain.3 matches Some(s) && s.registry_path@ == selected@ && s.observation == 2
+        && s.bytes@ == original@ && s.path@ == entry@);
+    let bound = delivery(entry,original,selected,Some(registry),data,1u8,2u8,
+        |v:u8,key:&str,r:&'a str| -> (out:u8) requires v == 2 && key == "registry_path" && r == registry,
+            ensures out == 3, { 3 });
+    assert(bound.0@ == selected@ && bound.1 == data && bound.2 == 1);
+    assert(bound.3 matches Some(s) && s.registry_path@ == registry@ && s.observation == 3
+        && s.bytes == original && s.path@ == entry@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn local_entry_passes_only_resolved_values(entry:&str, data:Vec<u8>, read_error:String, bad:bool) {
     let never = |_:&str,_:Vec<u8>| -> Result<u8,String> requires false, { panic!() };
     let unread = policy::resolve_local(entry,Err(read_error.clone()),never);
@@ -2951,5 +3090,154 @@ fn local_profile_preserves_the_entry_and_selected_policy_errors() {
             "{entry}: symlink path is not allowed: {}",
             root.join(selected).display()
         ))
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn fixed_selector_validates_the_entire_map_before_one_target_read() {
+    use chrono_harness::facts::selected_config_with;
+    use serde_json::{Value, json};
+    use std::env::consts;
+
+    let entry = ".chrono-harness/entry.json";
+    let selected = ".chrono-harness/policy λ.json";
+    let platform = format!("{}-{}", consts::OS, consts::ARCH);
+    let selector =
+        json!({"schema":"chrono-git-configs/v1","platforms":{(platform.clone()):selected}});
+    let check = |document: &Value, next: Option<Result<Vec<u8>, String>>, want| {
+        let mut reads = vec![(entry, Ok(serde_json::to_vec(document).unwrap()))];
+        if let Some(result) = next {
+            reads.push((selected, result));
+        }
+        let mut pending = reads.into_iter();
+        let result = selected_config_with(entry, |path| {
+            let (expected, value) = pending.next().expect("unexpected policy read");
+            assert_eq!(path, expected);
+            value
+        });
+        assert_eq!(result, want);
+        assert!(pending.next().is_none());
+    };
+    let direct = json!({"schema_version":5, "original":1});
+    check(&direct, None, Ok(direct.clone()));
+    check(
+        &json!({"schema":"chrono-git-configs/v40"}),
+        None,
+        Err("unsupported Git config selector schema".into()),
+    );
+    let mut malformed = selector.clone();
+    malformed["platforms"]["zz-unused"] = json!(entry);
+    check(
+        &malformed,
+        None,
+        Err("Git config selector cannot select itself".into()),
+    );
+    malformed["platforms"]["zz-unused"] = json!(false);
+    check(
+        &malformed,
+        None,
+        Err("Git config selector path required".into()),
+    );
+    malformed["platforms"] = json!({"foreign":selected});
+    check(
+        &malformed,
+        None,
+        Err(format!(
+            "Git config selector has no registered platform {platform}"
+        )),
+    );
+    check(
+        &selector,
+        Some(Err("fixed reader λ".into())),
+        Err("fixed reader λ".into()),
+    );
+    for version in [3, 4, 5] {
+        let policy = json!({"schema_version":version,"retained":true});
+        check(
+            &selector,
+            Some(Ok(serde_json::to_vec(&policy).unwrap())),
+            Ok(policy),
+        );
+    }
+    let reject = "Git config selector requires a direct v5 policy or historical v3/v4 data, never another selector";
+    for invalid in [
+        json!({"schema_version":4,"schema":null}),
+        json!({"schema_version":5,"schema":"chrono-git-configs/v1"}),
+        json!({"schema_version":6}),
+    ] {
+        check(
+            &selector,
+            Some(Ok(serde_json::to_vec(&invalid).unwrap())),
+            Err(reject.into()),
+        );
+    }
+    let historical = json!({"schema":"chrono-git-configs/v2","platforms":{(platform):{
+        "program":"/retired/git","configurations":[{"sha256":"a".repeat(64),"path":selected}]
+    }}});
+    check(
+        &historical,
+        None,
+        Err("migrate active Git selector to chrono-git-configs/v1 (platform paths)".into()),
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn historical_policy_uses_the_bound_row_and_checks_its_original_identity() {
+    use chrono_harness::facts::registry_identity;
+    use serde_json::json;
+    use std::{collections::BTreeMap, env::consts};
+
+    let entry = ".chrono-harness/selector";
+    let selected = ".chrono-harness/selected λ";
+    let other = ".chrono-harness/registry";
+    let platform = format!("{}-{}", consts::OS, consts::ARCH);
+    let program = "/retired/bin/git";
+    let digest = "a".repeat(64);
+    let selector = json!({"schema":"chrono-git-configs/v3","platforms":{(platform.clone()):{
+    "program":program, "configurations":[
+        {"path":other,"sha256":"b".repeat(64),"registry_path":selected},
+        {"path":selected,"sha256":digest,"registry_path":other}
+    ]}}});
+    let original = json!({"schema_version":4,"facts_git":{"tool":"tool","input":"file"},
+        "tools":[{"id":"tool","program":program}],
+        "environment":{"inputs":[{"id":"file","location":program,"sha256":digest}]}});
+    let identify = |policy| {
+        registry_identity(
+            &BTreeMap::from([
+                (entry.to_owned(), selector.clone()),
+                (selected.to_owned(), policy),
+            ]),
+            entry,
+        )
+    };
+    let id = identify(original.clone()).unwrap();
+    assert_eq!(id.entry_path, entry);
+    assert_eq!(id.effective_path, selected);
+    assert_eq!(
+        id.selection,
+        Some(json!({"schema":"chrono-registry-selection/v1",
+        "path":entry,"platform":platform,"config_path":selected,"registry_path":other}))
+    );
+    for field in ["location", "sha256"] {
+        let mut changed = original.clone();
+        changed["environment"]["inputs"][0][field] = json!("different");
+        assert_eq!(
+            identify(changed).unwrap_err(),
+            "Git config selector identity differs from selected policy binding"
+        );
+    }
+    let mut bad = original;
+    bad["tools"] = json!([{"id":"tool"},{"id":"tool"}]);
+    bad["environment"] = json!(null);
+    assert_eq!(
+        identify(bad.clone()).unwrap_err(),
+        "ambiguous historical reference"
+    );
+    bad["schema"] = json!(null);
+    assert_eq!(
+        identify(bad).unwrap_err(),
+        "Git config selector requires a direct v5 policy or historical v3/v4 data, never another selector"
     );
 }

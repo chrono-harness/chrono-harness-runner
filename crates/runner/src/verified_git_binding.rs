@@ -669,6 +669,288 @@ pub(crate) mod unit {
         pub platform: Option<&'a str>,
     }
 
+    /// Direct policies preserve the entry untouched. Only recognized selectors
+    /// may open another file, and only v3 carries a separate registry path.
+    pub(crate) fn resolve_document<T,S,F>(
+        entry: &str, bytes: Vec<u8>, document: T, schema: GitConfigSchema, select: F,
+    ) -> (out: Result<(String,Vec<u8>,T,Option<S>),String>)
+        where F: FnOnce(&str,Vec<u8>,T,bool,bool) -> Result<(String,Vec<u8>,T,Option<S>),String>,
+        requires (schema is V1 || schema is V2 || schema is V3) ==>
+            select.requires((entry,bytes,document,schema is V2 || schema is V3,schema is V3)),
+        ensures match schema {
+            GitConfigSchema::Direct => out matches Ok((path,data,value,None))
+                && path@ == entry@ && data == bytes && value == document,
+            GitConfigSchema::Unsupported => out matches Err(e) && e@ == "unsupported Git config selector schema"@,
+            _ => select.ensures((entry,bytes,document,schema is V2 || schema is V3,schema is V3),out),
+        },
+    {
+        match schema.admit_selector() {
+            Err(e) => Err(e.to_string()),
+            Ok(false) => Ok((entry.to_string(),bytes,document,None)),
+            Ok(true) => select(entry,bytes,document,schema.has_identity(),schema.has_registry_path()),
+        }
+    }
+
+    /// A supplied platform is authoritative, even when there is no such host.
+    pub(crate) fn select_host<'a,H,F>(local: &'a str, source: Option<&'a str>, lookup: F)
+        -> (out: Result<(&'a str,H),String>)
+        where F: FnOnce(&'a str) -> Option<H>,
+        requires lookup.requires((match source { Some(p) => p, None => local },)),
+        ensures ({
+            let name = match source { Some(p) => p, None => local };
+            match out {
+                Ok((platform,host)) => platform == name && lookup.ensures((name,),Some(host)),
+                Err(e) => lookup.ensures((name,),None)
+                    && e@ == "Git config selector has no registered platform "@ + name@,
+            }
+        }),
+    {
+        let platform = match source { Some(p) => p, None => local };
+        match lookup(platform) {
+            Some(host) => Ok((platform,host)),
+            None => {
+                let mut message = "Git config selector has no registered platform ".to_string();
+                message.push_str(platform);
+                Err(message)
+            },
+        }
+    }
+
+    pub(crate) struct PolicyTarget<'a> {
+        pub path: &'a str,
+        pub binding: Option<(&'a str,&'a str)>,
+        pub registry: Option<&'a str>,
+    }
+
+    /// The reader fixes the policy path. The historical row supplies the
+    /// digest and (for v3) the independent registry path, never a fallback.
+    pub(crate) fn bound_policy<'a,F>(
+        platform: &str, identities: bool, v3: bool, plain: Option<&'a str>,
+        program: Option<&'a str>, bound: Option<&'a str>, lookup: F,
+    ) -> (out: Result<PolicyTarget<'a>,String>)
+        where F: FnOnce(&'a str) -> Option<(&'a str,Option<&'a str>)>,
+        requires identities && program is Some && bound is Some ==> lookup.requires((bound.unwrap(),)),
+        ensures if !identities {
+            match plain {
+                None => out matches Err(e) && e@ == "Git config selector path required"@,
+                Some(path) => out matches Ok(t) && t.path == path && t.binding == None && t.registry == None,
+            }
+        } else {
+            match (program,bound) {
+                (None,_) => out matches Err(e) && e@ == "Git selector program required"@,
+                (_,None) => out matches Err(e)
+                    && e@ == "migrate active Git selector to chrono-git-configs/v1 (platform paths)"@,
+                (Some(exe),Some(path)) => match out {
+                    Err(e) => lookup.ensures((path,),None)
+                        && e@ == "Git config selector has no bound registry policy path for "@
+                            + platform@ + ": "@ + path@,
+                    Ok(t) => t.path == path && (exists|digest:&str, registry:Option<&str>|
+                        #[trigger] lookup.ensures((path,),Some((digest,registry)))
+                            && t.binding == Some((exe,digest))
+                            && t.registry == (if v3 { registry } else { None })),
+                },
+            }
+        },
+    {
+        if !identities {
+            let Some(path) = plain else { return Err("Git config selector path required".to_string()); };
+            return Ok(PolicyTarget { path, binding:None, registry:None });
+        }
+        let Some(exe) = program else { return Err("Git selector program required".to_string()); };
+        let Some(path) = bound else {
+            return Err("migrate active Git selector to chrono-git-configs/v1 (platform paths)".to_string());
+        };
+        let Some((digest,registry)) = lookup(path) else {
+            let mut message = "Git config selector has no bound registry policy path for ".to_string();
+            message.push_str(platform);
+            message.push_str(": ");
+            message.push_str(path);
+            return Err(message);
+        };
+        assert(lookup.ensures((path,),Some((digest,registry))));
+        Ok(PolicyTarget { path, binding:Some((exe,digest)), registry:if v3 { registry } else { None } })
+    }
+
+    /// The single reader owns the endpoint. Parsing must consume precisely
+    /// the bytes it returned, and the caller retains the same original.
+    pub(crate) fn read_policy<T,R,D>(path: &str, read: R, decode: D)
+        -> (out: Result<(Vec<u8>,T),String>)
+        where R: FnOnce(&str) -> Result<Vec<u8>,String>, D: FnOnce(&Vec<u8>) -> Result<T,String>,
+        requires read.requires((path,)),
+            forall|data:Vec<u8>| #[trigger] read.ensures((path,),Ok(data)) ==> decode.requires((&data,)),
+        ensures match out {
+            Ok((bytes,value)) => read.ensures((path,),Ok(bytes)) && decode.ensures((&bytes,),Ok(value)),
+            Err(e) => read.ensures((path,),Err(e)) || (exists|data:Vec<u8>|
+                #[trigger] read.ensures((path,),Ok(data)) && decode.ensures((&data,),Err(e))),
+        },
+    {
+        let bytes = read(path)?;
+        assert(read.ensures((path,),Ok(bytes)));
+        let value = decode(&bytes)?;
+        Ok((bytes,value))
+    }
+
+    /// A nested or unsupported document is rejected before inspecting any
+    /// historical links. A plain platform path has no executable identity.
+    pub(crate) fn validate_policy<'a,F>(
+        version: Option<u64>, has_schema: bool, binding: Option<(&'a str,&'a str)>, verify: F,
+    ) -> (out: Result<(),String>)
+        where F: FnOnce(&'a str,&'a str) -> Result<(),String>,
+        requires !has_schema && (version == Some(3u64) || version == Some(4u64) || version == Some(5u64))
+            && binding is Some ==> verify.requires(binding.unwrap()),
+        ensures if has_schema || (version != Some(3u64) && version != Some(4u64) && version != Some(5u64)) {
+            out matches Err(e) && e@ == "Git config selector requires a direct v5 policy or historical v3/v4 data, never another selector"@
+        } else {
+            match binding { None => out.is_ok(), Some(pair) => verify.ensures(pair,out) }
+        },
+    {
+        if let Err(e) = super::admit_git_selector_target(version,has_schema) { return Err(e.to_string()); }
+        match binding {
+            None => Ok(()),
+            Some((program,digest)) => verify(program,digest),
+        }
+    }
+
+    /// The native iterator supplies declarations in map order. A successful
+    /// walk must consume the entire declared length, never just the local row.
+    #[verifier::prophetic]
+    pub(crate) open spec fn platforms_prefix<I,F:Fn(I)->(I,Result<(),String>)>(
+        initial:I, states:Seq<I>, check:F,
+    ) -> bool {
+        states.len() > 0 && states[0] == initial
+            && forall|j:int| 0 <= j < states.len()-1 ==>
+                #[trigger] check.ensures((states[j],),(states[j+1],Ok::<(),String>(())))
+    }
+
+    pub(crate) fn check_platforms<I,F>(initial:I, count:usize, check:F)
+        -> (out:Result<(),String>)
+        where F:Fn(I)->(I,Result<(),String>),
+        requires forall|s:I| check.requires((s,)),
+        ensures exists|states:Seq<I>| #[trigger] platforms_prefix(initial,states,check)
+            && match out {
+                Ok(()) => states.len() == count+1,
+                Err(e) => states.len() <= count && (exists|next:I|
+                    #[trigger] check.ensures((states.last(),),(next,Err::<(),String>(e)))),
+            },
+    {
+        let mut cursor = initial;
+        let ghost mut states = seq![initial];
+        let mut i = 0;
+        while i < count
+            invariant
+                i <= count, states.len() == i+1, cursor == states.last(),
+                platforms_prefix(initial,states,check),
+                forall|s:I| check.requires((s,)),
+            decreases count - i,
+        {
+            let (next,verdict) = check(cursor);
+            assert(check.ensures((cursor,),(next,verdict)));
+            if let Err(e) = verdict {
+                assert(exists|s:I| #[trigger] check.ensures((states.last(),),(s,Err::<(),String>(e))));
+                return Err(e);
+            }
+            proof {
+                let after = states.push(next);
+                assert(verdict is Ok);
+                assert(verdict->Ok_0 == ());
+                assert(verdict == Ok::<(),String>(()));
+                assert forall|j:int| 0 <= j < after.len()-1 implies
+                    #[trigger] check.ensures((after[j],),(after[j+1],Ok::<(),String>(()))) by {
+                    if j < i { assert(check.ensures((states[j],),(states[j+1],Ok::<(),String>(())))); }
+                }
+                states = after;
+            }
+            cursor = next;
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// Walk in declaration order. The validation for a later target must
+    /// never replace an earlier invalid path, including on unused platforms.
+    pub(crate) fn check_paths<'a>(entry: &str, paths: &[&'a str])
+        -> (out: Result<(),super::SelectorPathError<'a>>)
+        ensures match out {
+            Ok(()) => forall|i:int| 0 <= i < paths.len() ==>
+                super::complete_selector_host_error(#[trigger] paths@[i],Some(entry)).is_none(),
+            Err(e) => exists|i:int| 0 <= i < paths.len()
+                && super::complete_selector_host_error(#[trigger] paths@[i],Some(entry)) == Some(super::selector_path_failure(e))
+                && forall|j:int| 0 <= j < i ==>
+                    super::complete_selector_host_error(#[trigger] paths@[j],Some(entry)).is_none(),
+        },
+    {
+        let mut i = 0;
+        while i < paths.len()
+            invariant i <= paths.len(),
+                forall|j:int| 0 <= j < i ==>
+                    super::complete_selector_host_error(#[trigger] paths@[j],Some(entry)).is_none(),
+            decreases paths.len() - i,
+        {
+            if let Err(e) = super::admit_complete_selector_host_path(paths[i],Some(entry)) {
+                assert(super::complete_selector_host_error(paths@[i as int],Some(entry))
+                    == Some(super::selector_path_failure(e)));
+                return Err(e);
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn platform_paths<'a,F>(
+        name: &str, trimmed: &str, plain: Option<&'a str>, identities: bool, v3: bool, rows: F,
+    ) -> (out: Result<Vec<&'a str>,String>)
+        where F: FnOnce(bool) -> Result<Vec<&'a str>,String>,
+        requires name@.len() > 0 && name@ == trimmed@ && identities ==> rows.requires((v3,)),
+        ensures if name@.len() == 0 || name@ != trimmed@ {
+            out matches Err(e) && e@ == "Git config selector platform must be nonempty and literal"@
+        } else if identities {
+            rows.ensures((v3,),out)
+        } else {
+            match plain {
+                Some(path) => out matches Ok(v) && v.len() == 1 && v@[0] == path,
+                None => out matches Err(e) && e@ == "Git config selector path required"@,
+            }
+        },
+    {
+        if let Err(e) = super::admit_selector_platform_name(name,trimmed) { return Err(e.to_string()); }
+        if identities { return rows(v3); }
+        let Some(path) = plain else { return Err("Git config selector path required".to_string()); };
+        let mut paths = Vec::new();
+        paths.push(path);
+        Ok(paths)
+    }
+
+    pub(crate) struct Selection<T> {
+        pub path: String,
+        pub bytes: Vec<u8>,
+        pub observation: T,
+        pub registry_path: String,
+    }
+
+    /// Keep the effective document independent from the registry path. Only
+    /// a declared registry path should also be written into the observation.
+    pub(crate) fn delivery<'a,T,S,F>(
+        entry: &str, original: Vec<u8>, selected: &'a str, registry: Option<&'a str>,
+        data: Vec<u8>, config: T, observation: S, insert: F,
+    ) -> (out: (String,Vec<u8>,T,Option<Selection<S>>))
+        where F: FnOnce(S,&str,&'a str) -> S,
+        requires registry is Some ==> insert.requires((observation,"registry_path",registry.unwrap())),
+        ensures out.0@ == selected@ && out.1 == data && out.2 == config,
+            out.3 matches Some(s) && s.path@ == entry@ && s.bytes == original && match registry {
+                None => s.registry_path@ == selected@ && s.observation == observation,
+                Some(path) => s.registry_path@ == path@
+                    && insert.ensures((observation,"registry_path",path),s.observation),
+            },
+    {
+        let (registry_path,observation) = match registry {
+            Some(path) => (path,insert(observation,"registry_path",path)),
+            None => (selected,observation),
+        };
+        let selection = Selection { path:entry.to_string(), bytes:original,
+            observation, registry_path:registry_path.to_string() };
+        (selected.to_string(),data,config,Some(selection))
+    }
+
     pub(crate) fn unit_binding<'a>(
         platform: Option<&'a str>, digest: Option<&'a str>, path: Option<&'a str>, program: Option<&'a str>,
     ) -> (out: Result<UnitBinding<'a>, &'static str>)
