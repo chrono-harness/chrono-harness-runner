@@ -7,6 +7,16 @@ use vstd::prelude::*;
 verus! {
 pub enum AcquisitionError<E> { AlreadyOpen, Owner(E) }
 
+/// The first frame consumes these observations even if decoding or applying
+/// it fails. Further requests start with a fresh collection.
+pub fn take_initial_writes<T>(pending: &mut T, empty: T) -> (out: T)
+    ensures out == *old(pending), *final(pending) == empty,
+{
+    let mut result = empty;
+    core::mem::swap(pending, &mut result);
+    result
+}
+
 /// The current removal scope stays owned when a second open is rejected.
 pub fn acquire_removal<T, E, F>(already_open: bool, acquire: F)
     -> (out: Result<Option<T>, AcquisitionError<E>>)

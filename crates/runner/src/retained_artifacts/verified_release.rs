@@ -1417,6 +1417,16 @@ pub(crate) enum PathAccess {
     RemoveDirectory,
 }
 
+/// Only physical directories participate in the idle-time write protocol.
+pub(crate) fn removal_observations<T>(mode: PathAccess, created: T, empty: T) -> (out: T)
+    ensures out == if mode is RemoveDirectory { created } else { empty },
+{
+    match mode {
+        PathAccess::RemoveDirectory => created,
+        _ => empty,
+    }
+}
+
 /// Fold every target, including errors after a prior downgrade to Transfer.
 pub(crate) fn removal_access(prior: PathAccess, kind: Result<Option<bool>,String>)
     -> (out: Result<PathAccess,String>)

@@ -12433,6 +12433,8 @@ fn first_removal_accounts_for_its_own_inventory_birth() {
             let prior = replies.next().unwrap();
             if first["operation"] == "explicit-read-scopes" {
                 assert_eq!(prior, Ok(Value::Null));
+            } else if first["operation"] == "invalid" {
+                assert!(prior.unwrap_err().contains("unknown variant"));
             } else {
                 assert!(prior.unwrap_err().contains("empty or exceeds capacity"));
             }
@@ -12514,11 +12516,53 @@ fn first_removal_accounts_for_its_own_inventory_birth() {
     );
     for earlier in [
         json!({"operation":"explicit-read-scopes"}),
+        json!({"operation":"invalid"}),
         json!({"operation":"open-removal","paths":[]}),
     ] {
         let h = empty();
         verify(h.path(), &run(h.path(), Some(earlier)), vec![]);
     }
+
+    // A mixed scope retains the ordinary transfer behavior even at startup.
+    let h = empty();
+    fs::write(h.path().join("file"), b"preserved").unwrap();
+    let input = format!(
+        "{}\n{}\n",
+        json!({"operation":"open-removal","paths":["target","file"]}),
+        json!({"operation":"check-removal","observe_writes":true})
+    );
+    let mut response = Vec::new();
+    retained_artifacts::session::serve(h.path(), Cursor::new(input), &mut response).unwrap();
+    let replies: Vec<Result<Value, String>> = Cursor::new(response)
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert_eq!(replies, [Ok(json!(true)), Ok(json!([]))]);
+    assert_eq!(fs::read(h.path().join("file")).unwrap(), b"preserved");
+
+    // Replace the freshly created paths directory between startup and the
+    // first frame. An address created inside the replacement cannot renew it.
+    use std::io::{BufReader, Read};
+    struct Replace(std::path::PathBuf);
+    impl Read for Replace {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            fs::rename(&self.0, self.0.with_extension("old"))?;
+            fs::create_dir(&self.0)?;
+            Ok(0)
+        }
+    }
+    let h = empty();
+    let prefix = BufReader::new(Replace(h.path().join(metadata).join("paths")));
+    let request = json!({"operation":"open-removal","paths":["target"]});
+    let input = prefix.chain(Cursor::new(format!("{request}\n")));
+    let mut response = Vec::new();
+    retained_artifacts::session::serve(h.path(), input, &mut response).unwrap();
+    let result: Result<Value, String> = serde_json::from_slice(&response).unwrap();
+    assert_eq!(
+        result.unwrap_err(),
+        "removal metadata replaced during acquisition"
+    );
+    assert!(h.path().join("target").is_dir());
 }
 
 #[test]
