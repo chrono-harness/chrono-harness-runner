@@ -77,118 +77,432 @@ pub struct Identity {
     pub selection: Option<Value>,
 }
 
-/// Admission is checked before any configured tool can run. Registration
-/// owns the complete cross-document graph and the semantics of each locator.
+// Keep the object order supplied by serde. Only borrow the keys and rows
+// visited before the first error. Render indexed paths on failure alone.
+#[cfg(verus_keep_ghost)]
+use super::{paths, tool_version};
 #[cfg(not(verus_keep_ghost))]
-pub(crate) fn current(config: &Value) -> Result<(), String> {
-    if config["schema_version"] != 5 {
-        return Err("schema_version: migrate active config to v5".into());
+use crate::{tool_version, verified_paths as paths};
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
+
+verus! {
+pub(crate) trait KeyStream<'a> {
+    spec fn rest(&self) -> Seq<&'a str>;
+
+    fn take_key(&mut self) -> (key: Option<&'a str>)
+        ensures if old(self).rest().len() == 0 { key is None }
+            else { key == Some(old(self).rest()[0])
+                && final(self).rest() == old(self).rest().drop_first() };
+}
+
+/// Missing members are distinct from JSON null. The version declaration
+/// check belongs to tool_version and applies even to unselected tools.
+pub(crate) trait Document<'a>: Sized + 'a {
+    type Keys: KeyStream<'a>;
+    spec fn member(&self, key: &str) -> Option<&'a Self>;
+    spec fn names(&self) -> Option<Seq<&'a str>>;
+    spec fn rows(&self) -> Option<&'a [Self]>;
+    spec fn number(&self) -> Option<u64>;
+    spec fn text(&self) -> Option<&'a str>;
+    spec fn requirements(&self) -> Result<(), String>;
+    spec fn message(fault: Fault<'a>) -> String;
+
+    fn field(&'a self, key: &str) -> (out: Option<&'a Self>)
+        ensures out == self.member(key);
+    fn keys(&'a self) -> (out: Option<Self::Keys>)
+        ensures self.names() == match out { Some(it) => Some(it.rest()), None => None };
+    fn array(&'a self) -> (out: Option<&'a [Self]>)
+        ensures out == self.rows();
+    fn integer(&self) -> (out: Option<u64>)
+        ensures out == self.number();
+    fn string(&'a self) -> (out: Option<&'a str>)
+        ensures out == self.text();
+    fn validate_version(&self) -> (out: Result<(),String>)
+        ensures out == self.requirements();
+    fn render(fault: Fault<'a>) -> (out: String)
+        ensures out == Self::message(fault);
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Site {
+    Root, Runner, Tool(usize), Environment, Input(usize), Sysroot(usize),
+    Alias(usize, &'static str), Link(usize, &'static str, usize),
+}
+
+pub(crate) enum Fault<'a> {
+    Version, Object(Site), Unknown(Site, &'a str), Path, InvalidPath(&'a str),
+    Tools, Requirements(usize,String), Inputs, Links,
+}
+pub(crate) type Verdict<'a> = Result<(),Fault<'a>>;
+
+pub(crate) const ROOT_FIELDS: [&str; 14] = [
+    "schema_version", "status", "enforcement", "runner",
+    "registries", "tools", "artifacts", "facts_git",
+    "protocol", "canonical_check", "environment", "input_closure",
+    "semantic_fields", "execution_units",
+];
+pub(crate) const RUNNER_FIELDS: [&str; 1] = ["path"];
+pub(crate) const TOOL_FIELDS: [&str; 5] = [
+    "id", "program", "resolution", "version_argv",
+    "version_requirements",
+];
+pub(crate) const ENVIRONMENT_FIELDS: [&str; 4] = ["inherit", "values", "credential_environment", "inputs"];
+pub(crate) const INPUT_FIELDS: [&str; 8] = [
+    "id", "location", "presence", "relative_to_tool",
+    "relative_to_sysroot", "sdk_alias", "system_alias", "xcrun_tool",
+];
+pub(crate) const SYSROOT_FIELDS: [&str; 2] = ["tool", "target"];
+pub(crate) const ALIAS_FIELDS: [&str; 4] = ["platform", "sdk_root", "resolved", "links"];
+pub(crate) const LINK_FIELDS: [&str; 2] = ["path", "target"];
+
+pub(crate) open spec fn allowed(site: Site, key: &str) -> bool {
+    match site {
+        Site::Root => tool_version::applies_to(ROOT_FIELDS@, key),
+        Site::Runner => tool_version::applies_to(RUNNER_FIELDS@, key),
+        Site::Tool(_) => tool_version::applies_to(TOOL_FIELDS@, key),
+        Site::Environment => tool_version::applies_to(ENVIRONMENT_FIELDS@, key),
+        Site::Input(_) => tool_version::applies_to(INPUT_FIELDS@, key),
+        Site::Sysroot(_) => tool_version::applies_to(SYSROOT_FIELDS@, key),
+        Site::Alias(_,_) => tool_version::applies_to(ALIAS_FIELDS@, key),
+        Site::Link(_,_,_) => tool_version::applies_to(LINK_FIELDS@, key),
     }
-    let fields = |row: &Value, path: &str, allowed: &[&str]| -> Result<(), String> {
-        let object = row
-            .as_object()
-            .ok_or_else(|| format!("{path}: expected object"))?;
-        if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-            return Err(format!("{path}.{key}: unexpected field in v5"));
-        }
-        Ok(())
-    };
-    fields(
-        config,
-        "$",
-        &[
-            "schema_version",
-            "status",
-            "enforcement",
-            "runner",
-            "registries",
-            "tools",
-            "artifacts",
-            "facts_git",
-            "protocol",
-            "canonical_check",
-            "environment",
-            "input_closure",
-            "semantic_fields",
-            "execution_units",
-        ],
-    )?;
-    if let Some(runner) = config.get("runner") {
-        fields(runner, "runner", &["path"])?;
-        crate::relative_path(runner["path"].as_str().ok_or("runner.path")?)?;
+}
+
+pub(crate) fn permits(site: Site, key: &str) -> (ok: bool)
+    ensures ok == allowed(site, key),
+{
+    match site {
+        Site::Root => tool_version::selected(&ROOT_FIELDS, key),
+        Site::Runner => tool_version::selected(&RUNNER_FIELDS, key),
+        Site::Tool(_) => tool_version::selected(&TOOL_FIELDS, key),
+        Site::Environment => tool_version::selected(&ENVIRONMENT_FIELDS, key),
+        Site::Input(_) => tool_version::selected(&INPUT_FIELDS, key),
+        Site::Sysroot(_) => tool_version::selected(&SYSROOT_FIELDS, key),
+        Site::Alias(_,_) => tool_version::selected(&ALIAS_FIELDS, key),
+        Site::Link(_,_,_) => tool_version::selected(&LINK_FIELDS, key),
     }
-    for (i, tool) in config["tools"]
-        .as_array()
-        .ok_or("tools: expected array")?
-        .iter()
-        .enumerate()
+}
+
+spec fn key_result<'a>(site: Site, keys: Seq<&'a str>) -> Verdict<'a>
+    decreases keys.len(),
+{
+    if keys.len() == 0 { Ok(()) }
+    else if !allowed(site, keys[0]) { Err(Fault::Unknown(site, keys[0])) }
+    else { key_result(site, keys.drop_first()) }
+}
+
+spec fn shape<'a,T: Document<'a>>(row: &T, site: Site) -> Verdict<'a> {
+    match row.names() {
+        None => Err(Fault::Object(site)),
+        Some(keys) => key_result(site, keys),
+    }
+}
+
+fn fields<'a,T: Document<'a>>(row: &'a T, site: Site) -> (out: Verdict<'a>)
+    ensures out == shape(row,site),
+{
+    let Some(mut keys) = row.keys() else { return Err(Fault::Object(site)); };
+    loop
+        invariant key_result(site,keys.rest()) == shape(row,site),
+        decreases keys.rest().len(),
     {
-        let path = format!("tools[{i}]");
-        fields(
-            tool,
-            &path,
-            &[
-                "id",
-                "program",
-                "resolution",
-                "version_argv",
-                "version_requirements",
-            ],
-        )?;
-        crate::tool_version::validate(tool).map_err(|e| format!("{path}: {e}"))?;
+        let Some(key) = keys.take_key() else { return Ok(()); };
+        if !permits(site,key) { return Err(Fault::Unknown(site,key)); }
     }
-    let env = &config["environment"];
-    fields(
-        env,
-        "environment",
-        &["inherit", "values", "credential_environment", "inputs"],
-    )?;
-    if let Some(inputs) = env.get("inputs") {
-        for (i, input) in inputs
-            .as_array()
-            .ok_or("environment.inputs: expected array")?
-            .iter()
-            .enumerate()
-        {
-            let path = format!("environment.inputs[{i}]");
-            fields(
-                input,
-                &path,
-                &[
-                    "id",
-                    "location",
-                    "presence",
-                    "relative_to_tool",
-                    "relative_to_sysroot",
-                    "sdk_alias",
-                    "system_alias",
-                    "xcrun_tool",
-                ],
-            )?;
-            if let Some(sysroot) = input.get("relative_to_sysroot") {
-                fields(
-                    sysroot,
-                    &format!("{path}.relative_to_sysroot"),
-                    &["tool", "target"],
-                )?;
-            }
-            for name in ["sdk_alias", "system_alias"] {
-                if let Some(alias) = input.get(name) {
-                    let path = format!("{path}.{name}");
-                    fields(alias, &path, &["platform", "sdk_root", "resolved", "links"])?;
-                    for (index, link) in alias["links"]
-                        .as_array()
-                        .ok_or("alias.links")?
-                        .iter()
-                        .enumerate()
-                    {
-                        fields(link, &format!("{path}.links[{index}]"), &["path", "target"])?;
-                    }
-                }
-            }
+}
+
+pub(crate) open spec fn first<'a,T:'a>(rows: &'a [T], index: int, check: spec_fn(usize,&'a T) -> Verdict<'a>)
+    -> Verdict<'a>
+    decreases rows.len() - index,
+{
+    if index < 0 || index >= rows.len() { Ok(()) }
+    else {
+        match check(index as usize, &rows[index]) {
+            Err(e) => Err(e),
+            Ok(()) => first(rows,index+1,check),
         }
+    }
+}
+
+pub(crate) fn visit<'a,T:'a,F: Fn(usize,&'a T) -> Verdict<'a>>(
+    rows: &'a [T], check: F,
+    #[cfg(verus_keep_ghost)] Ghost(model): Ghost<spec_fn(usize,&'a T) -> Verdict<'a>>,
+) -> (out: Verdict<'a>)
+    requires
+        forall|i:usize, r:&'a T| check.requires((i,r)),
+        forall|i:usize, r:&'a T, v:Verdict<'a>| check.ensures((i,r),v) ==> v == model(i,r),
+    ensures out == first(rows,0,model),
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant
+            i <= rows.len(), first(rows,0,model) == first(rows,i as int,model),
+            forall|j:usize, r:&'a T| check.requires((j,r)),
+            forall|j:usize, r:&'a T, v:Verdict<'a>| check.ensures((j,r),v) ==> v == model(j,r),
+        decreases rows.len() - i,
+    {
+        check(i,&rows[i])?;
+        i += 1;
     }
     Ok(())
+}
+
+spec fn before<'a>(earlier: Verdict<'a>, later: Verdict<'a>) -> Verdict<'a> {
+    match earlier { Err(e) => Err(e), Ok(()) => later }
+}
+
+spec fn link_list<'a,T: Document<'a>>(alias: &T, i: usize, name: &'static str) -> Verdict<'a> {
+    match alias.member("links") {
+        Some(v) if v.rows() is Some => first(v.rows().unwrap(), 0,
+            |j:usize, link:&'a T| shape(link,Site::Link(i,name,j))),
+        _ => Err(Fault::Links),
+    }
+}
+
+spec fn alias_result<'a,T: Document<'a>>(input: &T, i: usize, name: &'static str) -> Verdict<'a> {
+    match input.member(name) {
+        None => Ok(()),
+        Some(v) => before(shape(v,Site::Alias(i,name)),link_list(v,i,name)),
+    }
+}
+
+fn alias<'a,T: Document<'a>>(input: &'a T, i: usize, name: &'static str) -> (out: Verdict<'a>)
+    ensures out == alias_result(input,i,name),
+{
+    let Some(v) = input.field(name) else { return Ok(()); };
+    fields(v,Site::Alias(i,name))?;
+    let Some(links) = v.field("links") else { return Err(Fault::Links); };
+    let Some(rows) = links.array() else { return Err(Fault::Links); };
+    let check = |j:usize, link:&'a T| -> (r: Verdict<'a>)
+            ensures r == shape(link,Site::Link(i,name,j)),
+        { fields(link,Site::Link(i,name,j)) };
+    #[cfg(verus_keep_ghost)]
+    let result = visit(rows,check,Ghost(|j:usize, link:&'a T| shape(link,Site::Link(i,name,j))));
+    #[cfg(not(verus_keep_ghost))]
+    let result = visit(rows,check);
+    result
+}
+
+spec fn input_result<'a,T: Document<'a>>(i: usize, row: &T) -> Verdict<'a> {
+    let sysroot = match row.member("relative_to_sysroot") {
+        Some(v) => shape(v,Site::Sysroot(i)),
+        None => Ok(()),
+    };
+    before(shape(row,Site::Input(i)),before(sysroot,
+        before(alias_result(row,i,"sdk_alias"),alias_result(row,i,"system_alias"))))
+}
+
+fn input<'a,T: Document<'a>>(i: usize, row: &'a T) -> (out: Verdict<'a>)
+    ensures out == input_result(i,row),
+{
+    fields(row,Site::Input(i))?;
+    if let Some(v) = row.field("relative_to_sysroot") {
+        fields(v,Site::Sysroot(i))?;
+    }
+    alias(row,i,"sdk_alias")?;
+    alias(row,i,"system_alias")
+}
+
+spec fn environment_result<'a,T: Document<'a>>(cfg: &T) -> Verdict<'a> {
+    match cfg.member("environment") {
+        None => Err(Fault::Object(Site::Environment)),
+        Some(env) => before(shape(env,Site::Environment),match env.member("inputs") {
+            None => Ok(()),
+            Some(v) => match v.rows() {
+                None => Err(Fault::Inputs),
+                Some(rows) => first(rows,0,|i:usize, row:&'a T| input_result(i,row)),
+            },
+        }),
+    }
+}
+
+fn environment<'a,T: Document<'a>>(cfg: &'a T) -> (out: Verdict<'a>)
+    ensures out == environment_result(cfg),
+{
+    let Some(env) = cfg.field("environment") else { return Err(Fault::Object(Site::Environment)); };
+    fields(env,Site::Environment)?;
+    let Some(v) = env.field("inputs") else { return Ok(()); };
+    let Some(rows) = v.array() else { return Err(Fault::Inputs); };
+    let check = input::<T>;
+    #[cfg(verus_keep_ghost)]
+    let result = visit(rows,check,Ghost(|i:usize, row:&'a T| input_result(i,row)));
+    #[cfg(not(verus_keep_ghost))]
+    let result = visit(rows,check);
+    result
+}
+
+spec fn tool_result<'a,T: Document<'a>>(i: usize, row: &T) -> Verdict<'a> {
+    before(shape(row,Site::Tool(i)),match row.requirements() {
+        Err(e) => Err(Fault::Requirements(i,e)),
+        Ok(()) => Ok(()),
+    })
+}
+
+fn tool<'a,T: Document<'a>>(i: usize, row: &'a T) -> (out: Verdict<'a>)
+    ensures out == tool_result(i,row),
+{
+    fields(row,Site::Tool(i))?;
+    match row.validate_version() {
+        Err(e) => Err(Fault::Requirements(i,e)),
+        Ok(()) => Ok(()),
+    }
+}
+
+spec fn tools_result<'a,T: Document<'a>>(cfg: &T) -> Verdict<'a> {
+    match cfg.member("tools") {
+        Some(v) if v.rows() is Some =>
+            first(v.rows().unwrap(),0,|i:usize, row:&'a T| tool_result(i,row)),
+        _ => Err(Fault::Tools),
+    }
+}
+
+fn tools<'a,T: Document<'a>>(cfg: &'a T) -> (out: Verdict<'a>)
+    ensures out == tools_result(cfg),
+{
+    let Some(v) = cfg.field("tools") else { return Err(Fault::Tools); };
+    let Some(rows) = v.array() else { return Err(Fault::Tools); };
+    let check = tool::<T>;
+    #[cfg(verus_keep_ghost)]
+    let result = visit(rows,check,Ghost(|i:usize, row:&'a T| tool_result(i,row)));
+    #[cfg(not(verus_keep_ghost))]
+    let result = visit(rows,check);
+    result
+}
+
+spec fn runner_result<'a,T: Document<'a>>(cfg: &T) -> Verdict<'a> {
+    match cfg.member("runner") {
+        None => Ok(()),
+        Some(row) => before(shape(row,Site::Runner),match row.member("path") {
+            Some(v) if v.text() is Some => {
+                let path = v.text().unwrap();
+                if paths::relative_path(path.spec_bytes()) { Ok(()) }
+                else { Err(Fault::InvalidPath(path)) }
+            },
+            _ => Err(Fault::Path),
+        }),
+    }
+}
+
+fn runner<'a,T: Document<'a>>(cfg: &'a T) -> (out: Verdict<'a>)
+    ensures out == runner_result(cfg),
+{
+    let Some(row) = cfg.field("runner") else { return Ok(()); };
+    fields(row,Site::Runner)?;
+    let Some(v) = row.field("path") else { return Err(Fault::Path); };
+    let Some(path) = v.string() else { return Err(Fault::Path); };
+    if !paths::valid_relative_path(path.as_bytes()) { return Err(Fault::InvalidPath(path)); }
+    Ok(())
+}
+
+/// Admission precedes every configured tool. Registration owns the full
+/// cross-document graph and the semantics of each locator.
+pub(crate) closed spec fn admission<'a,T: Document<'a>>(cfg: &T) -> Verdict<'a> {
+    match cfg.member("schema_version") {
+        Some(v) if v.number() == Some(5u64) =>
+            before(shape(cfg,Site::Root),before(runner_result(cfg),
+                before(tools_result(cfg),environment_result(cfg)))),
+        _ => Err(Fault::Version),
+    }
+}
+
+fn admit<'a,T: Document<'a>>(cfg: &'a T) -> (out: Verdict<'a>)
+    ensures out == admission(cfg),
+{
+    let Some(v) = cfg.field("schema_version") else { return Err(Fault::Version); };
+    if !matches!(v.integer(),Some(5)) { return Err(Fault::Version); }
+    fields(cfg,Site::Root)?;
+    runner(cfg)?;
+    tools(cfg)?;
+    environment(cfg)
+}
+
+pub(crate) fn current<'a,T: Document<'a>>(config: &'a T) -> (out: Result<(), String>)
+    ensures out == match admission(config) {
+        Ok(()) => Ok::<(), String>(()),
+        Err(e) => Err::<(), String>(T::message(e)),
+    },
+{
+    match admit(config) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(T::render(e)),
+    }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl<'a> KeyStream<'a> for serde_json::map::Keys<'a> {
+    // verus-boundary c146b4237310fef3ca5ef405f2c44e169c8118bb95e470def2d79933960b9ea9 Bind the next borrowed name to the map's original iteration order.
+    fn take_key(&mut self) -> Option<&'a str> {
+        self.next().map(String::as_str)
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl<'a> Document<'a> for Value {
+    type Keys = serde_json::map::Keys<'a>;
+
+    // verus-boundary da9b64901bcba297ca668226defef1c7ad1001c471d5789f1ee25b1c4af0e93e Borrow exactly the requested JSON member without treating null as absent.
+    fn field(&'a self, key: &str) -> Option<&'a Self> {
+        self.get(key)
+    }
+
+    // verus-boundary f95e2f284a8a44492371080cf340abb1be8303750f9cdcf37e6eb2147454afc8 Borrow a JSON object iterator without copying or sorting keys.
+    fn keys(&'a self) -> Option<Self::Keys> {
+        self.as_object().map(serde_json::Map::keys)
+    }
+
+    // verus-boundary 503d8ec91a744c736daa7461b4d03999b570ed1868a0e9661e4fccbf8175bc11 Borrow the JSON array in its original order.
+    fn array(&'a self) -> Option<&'a [Self]> {
+        self.as_array().map(Vec::as_slice)
+    }
+
+    // verus-boundary 68297e8471bdd959d48d062367becdca36b8e64fbb588bb5cef964b278c15b7a Project the unsigned JSON integer without parsing floats or strings.
+    fn integer(&self) -> Option<u64> {
+        self.as_u64()
+    }
+
+    // verus-boundary 8ea2be3193c86d0007d7a11c60216a2d1be548ac148017ea05fcc132a34508d9 Borrow a JSON string without conversion.
+    fn string(&'a self) -> Option<&'a str> {
+        self.as_str()
+    }
+
+    // verus-boundary 43ebf00c0a02c5d05550da3775a1fac18fc94e18ff9a30179d233ef7dc2600f7 Pass the original tool row to the shared version declaration validator.
+    fn validate_version(&self) -> Result<(), String> {
+        tool_version::validate(self)
+    }
+
+    // verus-boundary b3fd8de1a23806d9173d7ca49b277b643be824c3661056b6c1858bb6c08017f8 Render the first typed failure with its original key, index or version diagnostic.
+    fn render(fault: Fault<'a>) -> String {
+        match fault {
+            Fault::Version => "schema_version: migrate active config to v5".into(),
+            Fault::Object(site) => format!("{site}: expected object"),
+            Fault::Unknown(site, key) => format!("{site}.{key}: unexpected field in v5"),
+            Fault::Path => "runner.path".into(),
+            Fault::InvalidPath(path) => format!("invalid relative path: {path:?}"),
+            Fault::Tools => "tools: expected array".into(),
+            Fault::Requirements(i, error) => format!("tools[{i}]: {error}"),
+            Fault::Inputs => "environment.inputs: expected array".into(),
+            Fault::Links => "alias.links".into(),
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl std::fmt::Display for Site {
+    // verus-boundary 4e7d9f119564bd8577e8706d63319991a7b881fcc642cb9e72c6da25d9019bf8 Format only the location selected by the verified admission check.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Root => f.write_str("$"),
+            Self::Runner => f.write_str("runner"),
+            Self::Tool(i) => write!(f, "tools[{i}]"),
+            Self::Environment => f.write_str("environment"),
+            Self::Input(i) => write!(f, "environment.inputs[{i}]"),
+            Self::Sysroot(i) => write!(f, "environment.inputs[{i}].relative_to_sysroot"),
+            Self::Alias(i, name) => write!(f, "environment.inputs[{i}].{name}"),
+            Self::Link(i, name, j) => write!(f, "environment.inputs[{i}].{name}.links[{j}]"),
+        }
+    }
 }
 
 /// A direct policy keeps its original semantics. A selector has one level only;

@@ -3241,3 +3241,190 @@ fn historical_policy_uses_the_bound_row_and_checks_its_original_identity() {
         "Git config selector requires a direct v5 policy or historical v3/v4 data, never another selector"
     );
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn active_config_reports_the_same_first_fault_before_any_consumer_runs() {
+    use chrono_harness::{facts::git_declaration, load_selected_config, prepared::declaration};
+    use serde_json::{Value, json};
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let entry = "active.json";
+    let load = |cfg: &Value| {
+        fs::write(root.join(entry), serde_json::to_vec(cfg).unwrap()).unwrap();
+        load_selected_config(&root, entry)
+    };
+    let reject = |cfg: &Value, reason: &str| {
+        let actual = (
+            load(cfg).err(),
+            git_declaration(cfg).err(),
+            declaration(cfg).err(),
+        );
+        assert_eq!(
+            actual,
+            (
+                Some(format!("{entry}: {reason}")),
+                Some(reason.into()),
+                Some(reason.into())
+            )
+        );
+    };
+
+    let mut cfg = json!({
+        "schema_version": "5", "extra": null,
+        "runner": {"path": "../bad", "extra": true},
+        "canonical_check": {
+            "operation": "validate.delta", "argv": ["runner","check"],
+            "profile": ".chrono-harness/check.json",
+            "inputs": {"local":{"operation":"prepare.local","tool":"producer","argv":["run"]}}
+        },
+        "facts_git": {"tool":"git"},
+        "tools": [
+            {"id":"git","program":"git","resolution":"PATH-once","version_argv":["--version"],
+             "extra":null,"version_requirements":[]},
+            {"id":"producer","extra":null}
+        ],
+        "environment": {"inherit":["CHRONO_CHECK_SOURCE"], "extra":null, "inputs":[
+            {"relative_to_sysroot":{"tool":"git","target":"a","sdk_root":null},
+             "sdk_alias":{"links":[{"path":"a","target":"b"},{"tool":null}]},
+             "system_alias":{}},
+            {"extra":null}
+        ]},
+        "artifacts":[{"path":".chrono-harness/state/","tracked":false}]
+    });
+    reject(&cfg, "schema_version: migrate active config to v5");
+    cfg["schema_version"] = json!(5.0);
+    reject(&cfg, "schema_version: migrate active config to v5");
+    cfg["schema_version"] = json!(5);
+    reject(&cfg, "$.extra: unexpected field in v5");
+    cfg.as_object_mut().unwrap().remove("extra");
+    reject(&cfg, "runner.extra: unexpected field in v5");
+    cfg["runner"].as_object_mut().unwrap().remove("extra");
+    reject(&cfg, "invalid relative path: \"../bad\"");
+    cfg["runner"]["path"] = Value::Null;
+    reject(&cfg, "runner.path");
+    cfg["runner"]["path"] = json!("runner");
+    reject(&cfg, "tools[0].extra: unexpected field in v5");
+    cfg["tools"][0].as_object_mut().unwrap().remove("extra");
+    reject(
+        &cfg,
+        "tools[0]: version_requirements must be nonempty when declared",
+    );
+    cfg["tools"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("version_requirements");
+    reject(&cfg, "tools[1].extra: unexpected field in v5");
+    cfg["tools"][1].as_object_mut().unwrap().remove("extra");
+    reject(&cfg, "environment.extra: unexpected field in v5");
+    cfg["environment"].as_object_mut().unwrap().remove("extra");
+    reject(
+        &cfg,
+        "environment.inputs[0].relative_to_sysroot.sdk_root: unexpected field in v5",
+    );
+    cfg["environment"]["inputs"][0]["relative_to_sysroot"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sdk_root");
+    // A single bad link isolates field membership from alias precedence.
+    let mut single = cfg.clone();
+    single["environment"]["inputs"][0]["system_alias"]["links"] = json!([]);
+    single["environment"]["inputs"][1] = json!({});
+    reject(
+        &single,
+        "environment.inputs[0].sdk_alias.links[1].tool: unexpected field in v5",
+    );
+    reject(
+        &cfg,
+        "environment.inputs[0].sdk_alias.links[1].tool: unexpected field in v5",
+    );
+    cfg["environment"]["inputs"][0]["sdk_alias"]["links"][1] = Value::Null;
+    reject(
+        &cfg,
+        "environment.inputs[0].sdk_alias.links[1]: expected object",
+    );
+    cfg["environment"]["inputs"][0]["sdk_alias"]["links"][1] = json!({});
+    reject(&cfg, "alias.links");
+    cfg["environment"]["inputs"][0]["system_alias"]["links"] = Value::Null;
+    reject(&cfg, "alias.links");
+    cfg["environment"]["inputs"][0]["system_alias"]["links"] = json!([]);
+    reject(&cfg, "environment.inputs[1].extra: unexpected field in v5");
+    cfg["environment"]["inputs"][1] = json!({"system_alias":{"links":[{"unknown":1}]}});
+    reject(
+        &cfg,
+        "environment.inputs[1].system_alias.links[0].unknown: unexpected field in v5",
+    );
+    cfg["environment"]["inputs"][1] = json!({});
+    assert_eq!(load(&cfg).unwrap(), cfg);
+    assert!(std::ptr::eq(
+        git_declaration(&cfg).unwrap().tool,
+        &cfg["tools"][0]
+    ));
+    assert_eq!(declaration(&cfg).unwrap().argv, ["runner", "check"]);
+    let mut ordered = cfg.clone();
+    ordered["runner"] = json!({"z": true, "path":"../bad", "a":null});
+    reject(&ordered, "runner.a: unexpected field in v5");
+
+    // Reject names legal only in a different object, even with no later error.
+    let mut scoped = cfg.clone();
+    scoped["environment"]["inputs"][0]["sdk_alias"]["target"] = json!("wrong scope");
+    reject(
+        &scoped,
+        "environment.inputs[0].sdk_alias.target: unexpected field in v5",
+    );
+    let mut absent = cfg.clone();
+    absent.as_object_mut().unwrap().remove("schema_version");
+    reject(&absent, "schema_version: migrate active config to v5");
+    absent["schema_version"] = Value::Null;
+    reject(&absent, "schema_version: migrate active config to v5");
+
+    cfg["environment"]["inputs"] = Value::Null;
+    reject(&cfg, "environment.inputs: expected array");
+    cfg["environment"].as_object_mut().unwrap().remove("inputs");
+    assert_eq!(load(&cfg).unwrap(), cfg);
+    cfg["environment"] = Value::Null;
+    reject(&cfg, "environment: expected object");
+    cfg["tools"] = json!({});
+    reject(&cfg, "tools: expected array");
+    cfg["runner"] = Value::Null;
+    reject(&cfg, "runner: expected object");
+}
+
+verus! {
+#[cfg(verus_keep_ghost)]
+fn v5_sysroot_and_link_have_different_fields(key: &str, index: usize) {
+    use policy::selector_admission::{permits, Site, SYSROOT_FIELDS, LINK_FIELDS};
+    let root = permits(Site::Sysroot(index), key);
+    let link = permits(Site::Link(index, "sdk_alias", 0), key);
+    proof {
+        assert(SYSROOT_FIELDS@[0] == "tool" && SYSROOT_FIELDS@[1] == "target");
+        assert(LINK_FIELDS@[0] == "path" && LINK_FIELDS@[1] == "target");
+        assert forall|j:int| 0 <= j < 2 implies
+            (#[trigger] SYSROOT_FIELDS@[j]@ == "tool"@ || SYSROOT_FIELDS@[j]@ == "target"@)
+            && (#[trigger] LINK_FIELDS@[j]@ == "path"@ || LINK_FIELDS@[j]@ == "target"@) by {
+            assert(j == 0 || j == 1);
+        }
+        assert(root == (key@ == "tool"@ || key@ == "target"@));
+        assert(link == (key@ == "path"@ || key@ == "target"@));
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn v5_stops_at_the_first_invalid_row() {
+    use policy::selector_admission::{Fault, Site, Verdict, visit, first};
+    let rows = [true, false, false];
+    let check = |i:usize, valid:&bool| -> (r: Verdict)
+        ensures r == if *valid { Ok::<(),Fault>(()) } else { Err::<(),Fault>(Fault::Object(Site::Input(i))) },
+    {
+        if *valid { Ok(()) } else { Err(Fault::Object(Site::Input(i))) }
+    };
+    let result = visit(&rows, check, Ghost(|i:usize, valid:&bool|
+        if *valid { Ok(()) } else { Err(Fault::Object(Site::Input(i))) }));
+    proof {
+        reveal_with_fuel(first, 3);
+        assert(result == Err::<(),Fault>(Fault::Object(Site::Input(1))));
+    }
+}
+}
