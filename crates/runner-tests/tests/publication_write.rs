@@ -92,6 +92,103 @@ fn only_lifecycle_outputs_enter_recovery_and_only_callers_get_ids() {
     assert(none is None);
 }
 
+fn consumer_name_is_decided_before_persistence(exact:&str, over:&str)
+    requires exact.len() == 247, over.len() == 248,
+{
+    let never = || -> Result<u8,String> requires false, { panic!(); };
+    let stored = || -> (r:Result<u8,String>) ensures r == Ok::<u8,String>(7),
+        { Ok(7) };
+    let failed = || -> (r:Result<u8,String>) ensures r is Err && r->Err_0@ == "save"@,
+        { Err("save".to_string()) };
+    let rejected = save_creation(Some(over),never);
+    let limit = save_creation(Some(exact),stored);
+    let anonymous = save_creation(None,stored);
+    let error = save_creation(Some(exact),failed);
+    assert(rejected is Err && rejected->Err_0@ == "invalid retention consumer identity"@);
+    assert(limit == Ok::<u8,String>(7) && anonymous == limit);
+    assert(error is Err && error->Err_0@ == "save"@);
+}
+
+fn materialization_locks_only_the_claimed_roles() {
+    let ordinary = creation_roles(None,None);
+    let consumer = creation_roles(Some("consumer:x"),None);
+    let owner = creation_roles(None,Some("owner"));
+    let both = creation_roles(Some("consumer:x"),Some("owner"));
+    assert(ordinary.len() == 0);
+    assert(consumer.len() == 1 && consumer@[0]@ == "consumer:x"@);
+    assert(owner.len() == 1 && owner@[0]@ == "owner"@);
+    assert(both.len() == 2 && both@[0]@ == "consumer:x"@ && both@[1]@ == "owner"@);
+}
+
+fn no_destination_reuse_without_a_known_matching_identity() {
+    let never = || -> Result<bool,String> requires false, { panic!(); };
+    let yes = || -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(true), { Ok(true) };
+    let no = || -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(false), { Ok(false) };
+    let error = || -> (r:Result<bool,String>) ensures r is Err && r->Err_0@ == "stat"@,
+        { Err("stat".to_string()) };
+    let unbound = creation_destination(false,never);
+    let replaced = creation_destination(true,no);
+    let same = creation_destination(true,yes);
+    let failed = creation_destination(true,error);
+    assert(unbound is Err && replaced is Err && unbound->Err_0@ == replaced->Err_0@);
+    assert(same is Ok && failed is Err && failed->Err_0@ == "stat"@);
+}
+
+fn stage_type_and_emptiness_precede_identity() {
+    let never = || -> Result<bool,String> requires false, { panic!(); };
+    let yes = || -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(true), { Ok(true) };
+    let no = || -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(false), { Ok(false) };
+    let error = || -> (r:Result<bool,String>) ensures r is Err && r->Err_0@ == "io"@,
+        { Err("io".to_string()) };
+    let file = empty_stage(false,false,true,0,never);
+    let bytes = empty_stage(false,false,true,1,never);
+    let special = empty_stage(false,false,false,0,never);
+    let wrong_file = empty_stage(true,false,true,0,never);
+    let wrong_dir = empty_stage(false,true,false,0,never);
+    let dir = empty_stage(true,true,false,512,yes);
+    let entries = empty_stage(true,true,false,0,no);
+    let unreadable = empty_stage(true,true,false,0,error);
+    assert(special == Ok::<bool,String>(false) && wrong_file == special && wrong_dir == special);
+    let free = creation_stage(file,false,never);
+    let reused = creation_stage(dir,true,yes);
+    let content = creation_stage(bytes,true,never);
+    let nonempty = creation_stage(entries,false,never);
+    let changed = creation_stage(Ok(true),true,no);
+    let read_error = creation_stage(unreadable,true,never);
+    let stat_error = creation_stage(Ok(true),true,error);
+    assert(free is Ok && reused is Ok);
+    assert(content is Err && nonempty is Err && changed is Err);
+    assert(read_error is Err && read_error->Err_0@ == "io"@);
+    assert(stat_error is Err && stat_error->Err_0@ == "io"@);
+}
+
+fn only_unfinished_directories_can_be_resumed() {
+    let single = vec!["one".to_string()];
+    let many = vec!["one".to_string(),"two".to_string()];
+    let exact = recovery_id(&single,true);
+    let duplicate = recovery_id(&many,true);
+    let empty = recovery_id(&[],false);
+    assert(exact is Ok && exact->Ok_0@ == "one"@);
+    assert(duplicate is Err && duplicate->Err_0@ == "creation recovery requires exactly one original"@);
+    assert(empty is Err && empty->Err_0@ == "expected one rooted original"@);
+    let leased = resumable_directory(true,true,"creating");
+    let before_lease = resumable_directory(true,true,"reserving");
+    let file = resumable_directory(false,true,"creating");
+    let missing = resumable_directory(true,false,"reserving");
+    let published = resumable_directory(true,true,"publishing");
+    let other = resumable_directory(true,true," creating");
+    assert(leased is Ok && before_lease is Ok);
+    assert(file is Err && missing is Err && published is Err && other is Err);
+}
+
+fn neither_address_part_can_supply_a_parent() {
+    let head = address_parts(&[b'a',b'/'],&[]);
+    let tail = address_parts(&[],&[b'/',b'b']);
+    let flat = address_parts(&[b'a',b'-'],&[b'.',b'b']);
+    let plain = address_parts(&[],&[]);
+    assert(head is Err && tail is Err && flat is Ok && plain is Ok);
+}
+
 fn overflow_precedes_lease_and_capacity_is_inclusive() {
     let overflow = charge(u64::MAX,1,0,1,u64::MAX,
         || -> Result<(),String> requires false, { panic!(); });

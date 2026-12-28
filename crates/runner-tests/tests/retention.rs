@@ -3338,6 +3338,105 @@ fn creation_scope_binds_owner_bytes_before_any_write() {
 }
 
 #[test]
+fn creation_scope_rejects_an_overlong_consumer_without_reserving_the_path() {
+    if !isolated_capability_test(
+        "creation_scope_rejects_an_overlong_consumer_without_reserving_the_path",
+    ) {
+        return;
+    }
+    use retained_artifacts::retention::{
+        advance_output_sequence_for_test, create_adopted_for_consumer, unique_path,
+    };
+    let h = host(256, 16);
+    let root = h.path();
+    let path = root.join(".chrono-harness/state/fixtures/consumer-limit");
+    advance_output_sequence_for_test();
+    let sample = unique_path(root, "output-", "").unwrap();
+    let width = sample.file_name().unwrap().len();
+    // Hold the generated width fixed and vary just one UTF-8 byte.
+    let exact = format!("é{}", "x".repeat(247 - width - 1 - 2));
+    let over = format!("{exact}x");
+    assert!(over.len() <= 210);
+    let create = |prefix: &str| {
+        create_adopted_for_consumer(root, "fixture", &path, false, json!(null), Some(91), prefix)
+    };
+    let before = ledger(root);
+    assert_eq!(
+        create(&over).err().unwrap(),
+        "invalid retention consumer identity"
+    );
+    assert!(!path.exists());
+    assert_eq!(ledger(root), before);
+    let output = create(&exact).unwrap().unwrap();
+    assert_eq!(output.id().len(), width);
+    let role = format!("consumer:{exact}:{}", output.id());
+    assert_eq!(role.len(), 256);
+    assert_eq!(ledger(root)["roots"], json!({(role): [output.id()]}));
+    assert_eq!(output.byte_limit(), 91);
+    output.complete(json!({"exit":0})).unwrap();
+}
+
+#[test]
+fn creation_scope_recovery_requires_the_exact_role_producer_and_pending_phase() {
+    if !isolated_capability_test(
+        "creation_scope_recovery_requires_the_exact_role_producer_and_pending_phase",
+    ) {
+        return;
+    }
+    use retained_artifacts::retention::unique_path;
+    let h = host(256, 16);
+    let root = h.path();
+    let dir = root.join(".chrono-harness/state/fixtures");
+    for (prefix, suffix) in [("p/", ""), ("", "/s")] {
+        assert_eq!(
+            unique_path(&dir, prefix, suffix).unwrap_err(),
+            "output address prefix/suffix"
+        );
+    }
+    let unique = unique_path(&dir, "p-", ".s").unwrap();
+    let name = unique.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("p-") && name.ends_with(".s"));
+    assert!(!unique.exists());
+    let path = ".chrono-harness/state/fixtures/planned";
+    let inv = inventory(root);
+    let role = "domain-recovery";
+    assert!(inv.rooted_original("fixture", role).unwrap().is_none());
+    assert_eq!(
+        inv.materialize_rooted("fixture", role).unwrap_err(),
+        "creation recovery root missing"
+    );
+    let outcome = json!({"recovery_role":role,"operation":"create"});
+    let pending = inventory(root)
+        .plan_rooted("fixture", path, outcome.clone(), role)
+        .unwrap();
+    let id = pending.id().to_owned();
+    let before = ledger(root);
+    assert_eq!(
+        inv.rooted_original("other", role).unwrap_err(),
+        "rooted original has no matching producer"
+    );
+    assert_eq!(
+        inv.materialize_rooted("other", role).unwrap_err(),
+        "creation recovery producer mismatch"
+    );
+    assert_eq!(ledger(root), before);
+    assert!(!root.join(path).exists());
+    drop(pending);
+    inv.materialize_rooted("fixture", role).unwrap();
+    let published = ledger(root);
+    assert!(root.join(path).is_dir());
+    assert_eq!(
+        inv.rooted_original("fixture", role).unwrap(),
+        Some((id, path.into(), "publishing".into(), outcome))
+    );
+    assert_eq!(
+        inv.materialize_rooted("fixture", role).unwrap_err(),
+        "original is not an interrupted directory creation"
+    );
+    assert_eq!(ledger(root), published);
+}
+
+#[test]
 fn creation_scope_denies_invalid_requests_before_touching_the_target() {
     if !isolated_capability_test(
         "creation_scope_denies_invalid_requests_before_touching_the_target",

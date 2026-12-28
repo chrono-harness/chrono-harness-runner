@@ -294,6 +294,129 @@ pub(crate) fn creation_consumer(prefix:Option<&str>, id:&str) -> (out:Option<Str
     Some(name)
 }
 
+/// A generated name contains a literal colon, so it cannot be all whitespace.
+/// Check the actual UTF-8 bytes consumed by accounting before either ledger write.
+pub(crate) fn save_creation<T,F>(name:Option<&str>, persist:F) -> (out:Result<T,String>)
+    where F:FnOnce() -> Result<T,String>,
+    requires (name is None || name->Some_0.len() <= 247) ==> persist.requires(()),
+    ensures if name is Some && name->Some_0.len() > 247 {
+        out is Err && out->Err_0@ == "invalid retention consumer identity"@
+    } else { persist.ensures((),out) },
+{
+    if let Some(name) = name {
+        accounting::role_name(name, false)?;
+    }
+    persist()
+}
+
+pub(crate) fn creation_roles(role:Option<&str>, reference:Option<&str>) -> (roles:Vec<String>)
+    ensures roles.len() == (if role is Some { 1int } else { 0int })
+                         + (if reference is Some { 1int } else { 0int }),
+        role is Some ==> roles@[0]@ == role->Some_0@,
+        reference is Some ==> roles@.last()@ == reference->Some_0@,
+{
+    let mut roles = Vec::new();
+    if let Some(name) = role { roles.push(name.to_string()); }
+    if let Some(name) = reference { roles.push(name.to_string()); }
+    roles
+}
+
+/// An existing destination must belong to the exact previously bound inode.
+pub(crate) fn creation_destination<I>(bound:bool, same:I) -> (out:Result<(),String>)
+    where I:FnOnce() -> Result<bool,String>,
+    requires bound ==> same.requires(()),
+    ensures if bound {
+        exists|r:Result<bool,String>| #[trigger] same.ensures((),r) && match r {
+            Err(e) => out == Err::<(),String>(e),
+            Ok(true) => out is Ok,
+            Ok(false) => out is Err && out->Err_0@ ==
+                "creation destination identity changed; preserve replacement"@,
+        }
+    } else { out is Err && out->Err_0@ ==
+        "creation destination identity changed; preserve replacement"@ },
+{
+    if bound {
+        let r = same();
+        assert(same.ensures((),r));
+        if r? { return Ok(()); }
+    }
+    Err("creation destination identity changed; preserve replacement".to_string())
+}
+
+/// Both resumption and ordinary recovery accept only an empty slot of the
+/// intended type. Reading a directory can fail and must precede identity I/O.
+pub(crate) fn empty_stage<D>(tree:bool, dir:bool, file:bool, size:u64, read:D)
+    -> (out:Result<bool,String>)
+    where D:FnOnce() -> Result<bool,String>,
+    requires tree && dir ==> read.requires(()),
+    ensures if tree && dir { read.ensures((),out) }
+        else { out == Ok::<bool,String>(!tree && file && size == 0) },
+{
+    if tree && dir { read() } else { Ok(!tree && file && size == 0) }
+}
+
+pub(crate) fn creation_stage<I>(empty:Result<bool,String>, bound:bool, same:I)
+    -> (out:Result<(),String>)
+    where I:FnOnce() -> Result<bool,String>,
+    requires empty == Ok::<bool,String>(true) && bound ==> same.requires(()),
+    ensures match empty {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(false) => out is Err && out->Err_0@ ==
+            "creation staging identity/content changed; preserve original"@,
+        Ok(true) => if bound {
+            exists|r:Result<bool,String>| #[trigger] same.ensures((),r) && match r {
+                Err(e) => out == Err::<(),String>(e),
+                Ok(true) => out is Ok,
+                Ok(false) => out is Err && out->Err_0@ ==
+                    "creation staging identity/content changed; preserve original"@,
+            }
+        } else { out is Ok },
+    },
+{
+    if empty? {
+        if !bound { return Ok(()); }
+        let r = same();
+        assert(same.ensures((),r));
+        if r? { return Ok(()); }
+    }
+    Err("creation staging identity/content changed; preserve original".to_string())
+}
+
+/// A lookup may report absence. A resumption always needs one exact ID.
+pub(crate) fn recovery_id(ids:&[String], resume:bool) -> (out:Result<&String,String>)
+    ensures if ids.len() == 1 { out == Ok::<&String,String>(&ids@[0]) }
+        else { out is Err && out->Err_0@ == if resume {
+            "creation recovery requires exactly one original"@
+        } else { "expected one rooted original"@ } },
+{
+    if ids.len() == 1 { return Ok(&ids[0]); }
+    Err(if resume { "creation recovery requires exactly one original" }
+        else { "expected one rooted original" }.to_string())
+}
+
+/// Only the original domain can resume its own unfinished directory.
+pub(crate) fn resumable_directory(tree:bool, intent:bool, phase:&str) -> (out:Result<(),String>)
+    ensures out.is_ok() == (tree && intent &&
+        (phase@ == "reserving"@ || phase@ == "creating"@)),
+        out is Err ==> out->Err_0@ == "original is not an interrupted directory creation"@,
+{
+    if !tree || !intent || (phase != "reserving" && phase != "creating") {
+        return Err("original is not an interrupted directory creation".to_string());
+    }
+    Ok(())
+}
+
+/// Reject a path separator before consulting the clock or allocating a sequence number.
+pub(crate) fn address_parts(prefix:&[u8], suffix:&[u8]) -> (out:Result<(),String>)
+    ensures out.is_ok() == (!prefix@.contains(b'/') && !suffix@.contains(b'/')),
+        out is Err ==> out->Err_0@ == "output address prefix/suffix"@,
+{
+    if prefix.contains(&b'/') || suffix.contains(&b'/') {
+        return Err("output address prefix/suffix".to_string());
+    }
+    Ok(())
+}
+
 pub(crate) fn creation_roots(producer:&str, path:&str) -> (roots:Vec<String>)
     ensures if producer@ == "lifecycle-original"@ {
         roots.len() == 1 && roots@[0]@ == "recovery:"@ + path@
