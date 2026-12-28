@@ -2606,7 +2606,7 @@ impl Inventory {
         }
         Ok(directory)
     }
-    // verus-boundary ad260abf711c69b87b3dd1cc46c1ef1f9b76646fe9ed631b8559a2c3160bcc53 Bind the created entry and its direct parent to check_rows and the native sealed-entry observer.
+    // verus-boundary 4c7a4942abde98b52fa618d3f417dcbf83852d70b0eca1eebe00cf5097e8cb80 Bind the created entry and its direct parent to check_rows and the native sealed-entry observer.
     fn record_removal_write(
         &self,
         writes: &mut BTreeMap<String, manifest::Entry>,
@@ -2620,6 +2620,18 @@ impl Inventory {
                 .to_str()
                 .ok_or("non UTF-8 removal metadata path")?;
             let observed = manifest::observe(&self.root, path)?;
+            if let Some(previous) = entries.get(path) {
+                if !manifest::sealed_member_matches(
+                    previous.identity.as_bytes(),
+                    observed.identity.as_bytes(),
+                    previous.directory,
+                    previous.stamp.as_bytes(),
+                    observed.stamp.as_bytes(),
+                    false,
+                ) {
+                    return Err("removal metadata replaced during acquisition".to_string());
+                }
+            }
             entries.insert(path.to_owned(), observed);
             Ok(entries)
         })

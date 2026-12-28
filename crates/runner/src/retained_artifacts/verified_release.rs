@@ -1387,7 +1387,7 @@ pub(crate) fn removal_birth<R,W>(created:Result<(),(bool,String)>, read:R, obser
         Err((true,e)) => {
             let physical=read();
             assert(read.ensures((),physical));
-            if physical? == Some(true) { Ok(()) } else { Err(e) }
+            if let Some(true) = physical? { Ok(()) } else { Err(e) }
         },
     }
 }

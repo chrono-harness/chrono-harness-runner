@@ -12189,6 +12189,10 @@ fn maintenance_session_emits_each_observation_before_the_summary() {
 
 #[test]
 fn removal_reports_only_its_own_new_path_entries_and_their_parents() {
+    if !isolated_capability_test("removal_reports_only_its_own_new_path_entries_and_their_parents")
+    {
+        return;
+    }
     use std::io::{BufRead, Cursor};
     use std::os::unix::fs::MetadataExt;
     let h = host(512, 16);

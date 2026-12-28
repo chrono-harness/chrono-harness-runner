@@ -1877,7 +1877,9 @@ fn removal_observations_require_an_actual_birth(error: String) {
     let kept = policy::removal_birth(Err((true,error.clone())),present,no_write);
     let refused = policy::removal_birth(Err((true,error.clone())),linked,no_write);
     let failed = policy::removal_birth(Err((false,error.clone())),no_read,no_write);
-    assert(born is Err && kept is Ok && refused==Err::<(),String>(error) && failed==refused);
+    assert(born is Err && kept is Ok);
+    assert(refused is Err && refused->Err_0@ == error@);
+    assert(failed is Err && failed->Err_0@ == error@);
 }
 
 #[cfg(verus_keep_ghost)]
