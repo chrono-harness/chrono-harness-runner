@@ -1,4 +1,6 @@
 //! Addressed short preparation originals and the selected native upload contract.
+#[cfg(verus_keep_ghost)]
+use super::identifiers;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
@@ -12,6 +14,222 @@ pub fn bounded_original<F>(length: usize, digest_matches: F) -> (valid: bool)
     ensures if length > 67108864 { !valid } else { digest_matches.ensures((), valid) },
 {
     length <= 67108864 && digest_matches()
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn read_prefix<'a, S, I, R>(
+    rows: &'a [Original], count: nat, initial: S, state: S, insert: I, read: R,
+) -> bool
+    where I: Fn(S, &'a String) -> (S, bool), R: Fn(S, &'a Original) -> Result<S, String>,
+    decreases count,
+{
+    if count == 0 {
+        initial == state
+    } else {
+        let row = &rows[count - 1];
+        exists|before: S, marked: S|
+            #[trigger] insert.ensures((before, &row.path), (marked, true))
+            && #[trigger] read.ensures((marked, row), Ok(state))
+            && read_prefix(rows, (count - 1) as nat, initial, before, insert, read)
+    }
+}
+
+/// Record each complete path before reading that row. Preserve the first failing operation.
+pub(crate) fn read_declared<'a, S, I, R>(rows: &'a [Original], initial: S, insert: I, read: R)
+    -> (out: Result<(), String>)
+    where I: Fn(S, &'a String) -> (S, bool), R: Fn(S, &'a Original) -> Result<S, String>,
+    requires forall|s: S, path: &'a String| insert.requires((s, path)),
+        forall|s: S, row: &'a Original| read.requires((s, row)),
+    ensures match out {
+        Ok(()) => exists|s: S| #[trigger] read_prefix(rows, rows.len() as nat, initial, s, insert, read),
+        Err(e) => exists|i: nat, s: S|
+            i < rows.len() && #[trigger] read_prefix(rows, i, initial, s, insert, read)
+            && (exists|marked: S, fresh: bool|
+                #[trigger] insert.ensures((s, &rows[i as int].path), (marked, fresh))
+                && if fresh { read.ensures((marked, &rows[i as int]), Err(e)) }
+                    else { e@ == "duplicate original evidence path"@ }),
+    },
+{
+    let mut i = 0;
+    let mut state = initial;
+    assert(read_prefix(rows, 0, initial, state, insert, read));
+    while i < rows.len()
+        invariant i <= rows.len(), read_prefix(rows, i as nat, initial, state, insert, read),
+            forall|s: S, path: &'a String| insert.requires((s, path)),
+            forall|s: S, row: &'a Original| read.requires((s, row)),
+        decreases rows.len() - i,
+    {
+        let row = &rows[i];
+        let (marked, fresh) = insert(state, &row.path);
+        assert(insert.ensures((state, &row.path), (marked, fresh)));
+        if !fresh { return Err("duplicate original evidence path".to_string()); }
+        let next = read(marked, row)?;
+        assert(read.ensures((marked, row), Ok(next)));
+        assert(read_prefix(rows, (i + 1) as nat, initial, next, insert, read)) by {
+            reveal_with_fuel(read_prefix, 2);
+        }
+        state = next;
+        i += 1;
+    }
+    Ok(())
+}
+
+pub(crate) open spec fn listed(rows: Seq<Original>, path: Seq<char>, hash: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < rows.len() && (#[trigger] rows[i]).path@ == path && rows[i].sha256@ == hash
+}
+
+/// A declaration must bind both fields of one original.
+pub(crate) fn declared_original(rows: &[Original], wanted: &Original) -> (found: bool)
+    ensures found == listed(rows@, wanted.path@, wanted.sha256@),
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            forall|j: int| 0 <= j < i ==> (#[trigger] rows@[j]).path@ != wanted.path@
+                || rows@[j].sha256@ != wanted.sha256@,
+        decreases rows.len() - i,
+    {
+        if identifiers::equal_text(rows[i].path.as_str(), wanted.path.as_str())
+            && identifiers::equal_text(rows[i].sha256.as_str(), wanted.sha256.as_str()) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Missing or unlisted reports stop validation before any context decoding.
+pub(crate) fn required_report(rows: &[Original], path: Option<&str>, digest: Option<&str>)
+    -> (out: Result<Original, String>)
+    ensures match path {
+        None => out matches Err(e) && e@ == "original producer report missing"@,
+        Some(p) => match digest {
+            None => out matches Err(e) && e@ == "original producer report digest missing"@,
+            Some(h) => if listed(rows@, p@, h@) {
+                out matches Ok(row) && row.path@ == p@ && row.sha256@ == h@
+            } else {
+                out matches Err(e) && e@ == "producer report missing from original evidence closure"@
+            },
+        },
+    },
+{
+    let Some(p) = path else { return Err("original producer report missing".to_string()); };
+    let Some(h) = digest else { return Err("original producer report digest missing".to_string()); };
+    let row = Original { path: p.to_string(), sha256: h.to_string() };
+    if declared_original(rows, &row) { Ok(row) }
+    else { Err("producer report missing from original evidence closure".to_string()) }
+}
+
+/// All references must match complete declared originals, including the final reference.
+pub(crate) fn check_references(rows: &[Original], refs: &[Original]) -> (out: Result<(), String>)
+    ensures out.is_ok() == (forall|i: int| 0 <= i < refs.len() ==>
+        listed(rows@, (#[trigger] refs@[i]).path@, refs@[i].sha256@)),
+        out matches Err(e) ==> e@ == "producer original evidence closure incomplete"@,
+{
+    let mut i = 0;
+    while i < refs.len()
+        invariant i <= refs.len(), forall|j: int| 0 <= j < i ==>
+            listed(rows@, (#[trigger] refs@[j]).path@, refs@[j].sha256@),
+        decreases refs.len() - i,
+    {
+        if !declared_original(rows, &refs[i]) {
+            return Err("producer original evidence closure incomplete".to_string());
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Read only a declared original. Check raw identity before decoding the document.
+pub(crate) fn check_context<'a, R, H, D>(
+    listed: bool, original: &'a Original, raw: &'a [u8], semantic: &str, read: R, hash: H, digest: D,
+) -> (out: Result<(), String>)
+    where R: FnOnce(&'a Original) -> Result<Vec<u8>, String>,
+        H: FnOnce(&'a [u8]) -> String, D: FnOnce(&'a [u8]) -> Result<String, String>,
+    requires listed ==> read.requires((original,)),
+        forall|v: Vec<u8>| listed && #[trigger] read.ensures((original,), Ok(v)) && v@ == raw@
+            ==> hash.requires((raw,)),
+        forall|v: Vec<u8>, h: String| listed && #[trigger] read.ensures((original,), Ok(v)) && v@ == raw@
+            && #[trigger] hash.ensures((raw,), h) && h@ == original.sha256@ ==> digest.requires((raw,)),
+    ensures ({
+        let wrong = out matches Err(e) && e@ == "prepared context raw/semantic identity mismatch"@;
+        if !listed { wrong } else {
+            (out matches Err(e) && read.ensures((original,), Err(e))) ||
+            exists|v: Vec<u8>| #[trigger] read.ensures((original,), Ok(v)) && (
+                if v@ != raw@ { wrong } else {
+                    exists|h: String| #[trigger] hash.ensures((raw,), h) && (
+                        if h@ != original.sha256@ { wrong } else {
+                            (out matches Err(e) && digest.ensures((raw,), Err(e))) ||
+                            (exists|id: String| #[trigger] digest.ensures((raw,), Ok(id))
+                                && if id@ == semantic@ { out is Ok } else { wrong })
+                        })
+                })
+        }
+    }),
+{
+    if listed {
+        let bytes = read(original)?;
+        assert(read.ensures((original,), Ok(bytes)));
+        if identifiers::equal_bytes(bytes.as_slice(), raw) {
+            let h = hash(raw);
+            assert(hash.ensures((raw,), h));
+            if identifiers::equal_text(h.as_str(), original.sha256.as_str()) {
+                let id = digest(raw)?;
+                assert(digest.ensures((raw,), Ok(id)));
+                if identifiers::equal_text(id.as_str(), semantic) { return Ok(()); }
+            }
+        }
+    }
+    Err("prepared context raw/semantic identity mismatch".to_string())
+}
+
+/// No later read can replace an earlier error. Advance the same reader through
+/// the optional context before decoding the producer's report.
+pub(crate) fn verify_originals<S, C, P, V, F>(
+    reads: Result<(), String>, report: P, context: Option<C>, reader: S, verify: V, finish: F,
+) -> (out: Result<(), String>)
+    where P: FnOnce() -> Result<Original, String>,
+        V: FnOnce(S, C) -> Result<S, String>, F: FnOnce(S, Original) -> Result<(), String>,
+    requires reads is Ok ==> report.requires(()),
+        forall|c: C, r: Original| reads is Ok && #[trigger] report.ensures((), Ok(r)) && context == Some(c)
+            ==> #[trigger] verify.requires((reader, c)),
+        forall|r: Original| reads is Ok && #[trigger] report.ensures((), Ok(r)) && context is None
+            ==> finish.requires((reader, r)),
+        forall|c: C, s: S, r: Original| reads is Ok && #[trigger] report.ensures((), Ok(r))
+            && context == Some(c) && #[trigger] verify.ensures((reader, c), Ok(s))
+            ==> finish.requires((s, r)),
+    ensures match reads {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(()) => (out matches Err(e) && report.ensures((), Err(e)))
+            || exists|r: Original| #[trigger] report.ensures((), Ok(r)) && match context {
+                None => finish.ensures((reader, r), out),
+                Some(c) => (out matches Err(e) && verify.ensures((reader, c), Err(e)))
+                    || exists|s: S| #[trigger] verify.ensures((reader, c), Ok(s))
+                        && finish.ensures((s, r), out),
+            },
+    },
+{
+    reads?;
+    let r = report()?;
+    assert(report.ensures((), Ok(r)));
+    if let Some(c) = context {
+        let next = verify(reader, c)?;
+        assert(verify.ensures((reader, c), Ok(next)));
+        finish(next, r)
+    } else {
+        finish(reader, r)
+    }
+}
+
+/// The observation mismatch has priority over deserializing the reference list.
+pub(crate) fn check_observation<F>(same: bool, references: F) -> (out: Result<(), String>)
+    where F: FnOnce() -> Result<(), String>,
+    requires same ==> references.requires(()),
+    ensures if same { references.ensures((), out) }
+        else { out matches Err(e) && e@ == "current observation differs from original producer report"@ },
+{
+    if !same { return Err("current observation differs from original producer report".to_string()); }
+    references()
 }
 }
 #[cfg(not(verus_keep_ghost))]
@@ -27,12 +245,13 @@ pub struct NativeArtifacts {
     pub config_sha256: String,
     pub directory: String,
 }
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
 pub struct Original {
     pub path: String,
     pub sha256: String,
+}
 }
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -346,76 +565,76 @@ fn read_binding_original(
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f110d239453e145620adb5094ffddf9ddde2bebbb1af4a79cd98d9d452a9c321 Bind the host root and optional transport to the filesystem reader shared by the preparation consumers.
 pub fn validate_originals(
     root: &Path,
     p: &PreparedCheck,
     transport: Option<&ArtifactTransport>,
 ) -> Result<(), String> {
-    validate_originals_with_artifacts(root, p, transport, None)
-}
-#[cfg(not(verus_keep_ghost))]
-fn validate_originals_with_artifacts(
-    root: &Path,
-    p: &PreparedCheck,
-    transport: Option<&ArtifactTransport>,
-    artifacts: Option<&Value>,
-) -> Result<(), String> {
-    validate_originals_with_reader(p, &mut |o| {
-        read_binding_original(root, o, transport, artifacts)
-    })
+    validate_originals_with_reader(p, &mut |o| read_original(root, o, transport))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 138f1610a58b40df5aa26225e0f43be2647369dbc56bb8ae4e118dec25fd5c88 Supply BTreeSet freshness, original reads, hashes and serde JSON projections to the ordered checks. Missing reference lists decode as empty, malformed lists propagate their decoder error.
 fn validate_originals_with_reader(
     p: &PreparedCheck,
     read: &mut impl FnMut(&Original) -> Result<Vec<u8>, String>,
 ) -> Result<(), String> {
-    let mut paths = BTreeSet::new();
-    for o in &p.originals {
-        if !paths.insert(&o.path) {
-            return Err("duplicate original evidence path".into());
-        }
-        read(o)?;
-    }
-    let report = Original {
-        path: p.evidence["report_path"]
-            .as_str()
-            .ok_or("original producer report missing")?
-            .into(),
-        sha256: p.evidence["report_sha256"]
-            .as_str()
-            .ok_or("original producer report digest missing")?
-            .into(),
-    };
-    if !p.originals.contains(&report) {
-        return Err("producer report missing from original evidence closure".into());
-    }
-    if let Some(c) = &p.context {
-        let o = Original {
-            path: c.path.clone(),
-            sha256: c.sha256.clone(),
-        };
-        if !p.originals.contains(&o)
-            || read(&o)? != c.raw
-            || sha256(&c.raw) != c.sha256
-            || wire::digest(&crate::json(&c.raw)?)? != c.semantic_digest
-        {
-            return Err("prepared context raw/semantic identity mismatch".into());
-        }
-    }
-    // The retained producer explicitly addresses its other originals; omissions cannot be hidden in a report.
-    let evidence = crate::json(&read(&report)?)?;
-    if evidence.get("current_observation") != p.evidence.get("current_observation") {
-        return Err("current observation differs from original producer report".into());
-    }
-    if let Some(refs) = evidence.get("originals") {
-        let refs: Vec<Original> =
-            serde_json::from_value(refs.clone()).map_err(|e| e.to_string())?;
-        if refs.iter().any(|o| !p.originals.contains(o)) {
-            return Err("producer original evidence closure incomplete".into());
-        }
-    }
-    Ok(())
+    let reads = read_declared(
+        &p.originals,
+        (BTreeSet::new(), &mut *read),
+        |(mut paths, reader), path| {
+            let fresh = paths.insert(path);
+            ((paths, reader), fresh)
+        },
+        |(paths, reader), row| {
+            reader(row)?;
+            Ok((paths, reader))
+        },
+    );
+    verify_originals(
+        reads,
+        || {
+            required_report(
+                &p.originals,
+                p.evidence["report_path"].as_str(),
+                p.evidence["report_sha256"].as_str(),
+            )
+        },
+        p.context.as_ref(),
+        read,
+        |read, c| {
+            let o = Original {
+                path: c.path.clone(),
+                sha256: c.sha256.clone(),
+            };
+            check_context(
+                declared_original(&p.originals, &o),
+                &o,
+                &c.raw,
+                &c.semantic_digest,
+                &mut *read,
+                sha256,
+                |raw| wire::digest(&crate::json(raw)?),
+            )?;
+            Ok(read)
+        },
+        |read, report| {
+            let evidence = crate::json(&read(&report)?)?;
+            check_observation(
+                evidence.get("current_observation") == p.evidence.get("current_observation"),
+                || {
+                    let refs: Vec<Original> = evidence
+                        .get("originals")
+                        .map(|v| serde_json::from_value(v.clone()))
+                        .transpose()
+                        .map_err(|e| e.to_string())?
+                        .unwrap_or_default();
+                    check_references(&p.originals, &refs)
+                },
+            )
+        },
+    )
 }
 /// Offline native consumers retain original observation identities and resolve only addressed artifact paths.
 #[cfg(not(verus_keep_ghost))]
