@@ -54,7 +54,7 @@ pub use crate::tool_version::at_least;
 pub use tool_version::at_least;
 #[cfg(verus_keep_ghost)]
 #[path = "facts_configs.rs"]
-mod selector_admission;
+pub(crate) mod selector_admission;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::invocation_query::validate_local_preparation;
 #[cfg(verus_keep_ghost)]
