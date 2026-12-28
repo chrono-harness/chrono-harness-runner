@@ -161,10 +161,17 @@ fn isolation_forwards_exactly_one_requested_original_after_success() {
     const NAME: &str = "isolation_forwards_exactly_one_requested_original_after_success";
     const MODE: &str = "CHRONO_MOCK_OBSERVATION_MODE";
     const MARKER: &str = "CHRONO_MOCK_OBSERVATION_TEST";
+    const PRIVATE: &str = "CHRONO_MOCK_PRIVATE_INPUT";
     const RECORD: &[u8] = b"CHRONO_TEST_OBSERVATION \xffpayload\r\n";
     if let Ok(mode) = env::var(MODE) {
         assert_ne!(mode, "unexpected-reentry");
-        if env::var(MARKER).as_deref() == Ok(NAME) {
+        if env::var(PRIVATE).is_ok() || env::var(MARKER).as_deref() == Ok(NAME) {
+            assert_eq!(env::var(MARKER).as_deref(), Ok(NAME));
+            assert_eq!(env::var(PRIVATE).as_deref(), Ok("child only"));
+            assert_eq!(
+                env::args().skip(1).collect::<Vec<_>>(),
+                ["--exact", NAME, "--nocapture"]
+            );
             assert!(isolation::run_isolated_test(
                 NAME,
                 MARKER,
@@ -182,7 +189,7 @@ fn isolation_forwards_exactly_one_requested_original_after_success() {
                 })
                 .unwrap();
             }
-            if mode == "duplicate" || mode == "disabled" {
+            if matches!(mode.as_str(), "duplicate" | "disabled" | "relay") {
                 log.write_all(RECORD).unwrap();
             }
             if mode == "failed" {
@@ -193,12 +200,19 @@ fn isolation_forwards_exactly_one_requested_original_after_success() {
             }
             return;
         }
-        assert!(!isolation::run_isolated_test(
-            NAME,
-            MARKER,
-            &[(MODE, mode.clone().into())],
-            mode != "disabled",
-        ));
+        let overlay = [(PRIVATE, "child only".into())];
+        if mode == "relay" {
+            assert!(!isolation::isolated_test(NAME, MARKER, &overlay));
+        } else {
+            assert!(!isolation::run_isolated_test(
+                NAME,
+                MARKER,
+                &overlay,
+                mode != "disabled",
+            ));
+        }
+        assert_eq!(env::var(MARKER).as_deref(), Ok("different"));
+        assert!(env::var_os(PRIVATE).is_none());
         return;
     }
 
@@ -206,6 +220,7 @@ fn isolation_forwards_exactly_one_requested_original_after_success() {
         ("one", RECORD, None),
         ("unterminated", &RECORD[..RECORD.len() - 2], None),
         ("disabled", &[][..], None),
+        ("relay", &[][..], None),
         (
             "missing",
             &[][..],
