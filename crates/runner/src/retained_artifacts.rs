@@ -5,7 +5,7 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-use super::identifiers;
+use super::{identifiers, units};
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
 verus! {
@@ -20,7 +20,7 @@ pub fn blob_matches(expected: &str, length: u64, observed: &str, measured: u64) 
 use crate::{
     copy_hashed, file_identity, no_symlink_parents,
     prepared::{ArtifactTransport, Original, original_path},
-    units, wire,
+    units,
 };
 #[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize};
@@ -43,26 +43,117 @@ pub mod retention_command;
 #[path = "retained_artifacts/session.rs"]
 pub mod session;
 
-#[cfg(not(verus_keep_ghost))]
-pub const SCHEMA: &str = "chrono-retained-blob/v1";
-#[cfg(not(verus_keep_ghost))]
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Blob {
-    schema: String,
-    storage: String,
-    sha256: String,
-    length: u64,
+verus! {
+pub const SCHEMA: &'static str = "chrono-retained-blob/v1";
+
+#[cfg_attr(not(verus_keep_ghost), derive(Serialize, Deserialize), serde(deny_unknown_fields))]
+pub(crate) struct Blob {
+    pub schema: String,
+    pub storage: String,
+    pub sha256: String,
+    pub length: u64,
 }
-#[cfg(not(verus_keep_ghost))]
-fn descriptor(value: &Value) -> Result<Blob, String> {
-    let b: Blob = serde_json::from_value(value.clone())
-        .map_err(|e| format!("external artifact descriptor: {e}"))?;
-    if b.schema != SCHEMA || !wire::is_digest(&b.sha256) {
-        return Err("external artifact schema/digest".into());
+
+/// Decode errors precede the wire checks. Only a supported descriptor may supply a path.
+pub(crate) fn admit_blob<R>(decoded: Result<Blob, String>, relative: R)
+    -> (out: Result<Blob, String>)
+    where R: FnOnce(&str) -> Result<(), String>,
+    requires decoded is Ok && decoded->Ok_0.schema@ == "chrono-retained-blob/v1"@
+        && identifiers::digest_format(vstd::utf8::encode_utf8(decoded->Ok_0.sha256@)) ==>
+        (forall|path: &str| path@ == decoded->Ok_0.storage@ ==> relative.requires((path,))),
+    ensures match decoded {
+        Err(error) => out == Err::<Blob, String>(error),
+        Ok(b) => if b.schema@ != "chrono-retained-blob/v1"@
+            || !identifiers::digest_format(vstd::utf8::encode_utf8(b.sha256@))
+        {
+            out is Err && out->Err_0@ == "external artifact schema/digest"@
+        } else {
+            exists|path: &str, r: Result<(), String>, checked: Result<(), String>|
+                path@ == b.storage@ && #[trigger] relative.ensures((path,), r)
+                && #[trigger] units::artifact_result(path, r, checked)
+                && match checked {
+                    Ok(()) => out == Ok::<Blob, String>(b),
+                    Err(error) => out == Err::<Blob, String>(error),
+                }
+        }
+    },
+{
+    let b = decoded?;
+    if !identifiers::equal_text(&b.schema, SCHEMA) || !identifiers::valid_digest_text(&b.sha256) {
+        return Err("external artifact schema/digest".to_string());
     }
-    units::artifact_path(&b.storage)?;
+    let path = b.storage.as_str();
+    let r = relative(path);
+    assert(relative.ensures((path,), r));
+    let checked = units::admit_artifact(path, r);
+    checked?;
     Ok(b)
+}
+
+/// Return the original entry or the exact enclosing entry with the same byte identity.
+pub(crate) fn resolve_entry<'a, V, D, L>(
+    value: &'a V, external: bool, closure: Option<&'a V>, read: D, lookup: L,
+) -> (out: Result<&'a V, String>)
+    where D: Fn(&'a V) -> Result<Blob, String>, L: FnOnce(&'a V, &str) -> Option<&'a V>,
+    requires external ==> read.requires((value,)),
+        external && closure is Some ==> (forall|v: &'a V| read.requires((v,))),
+        external && closure is Some ==> (forall|b: Blob, path: &str|
+            #[trigger] read.ensures((value,), Ok(b)) && path@ == b.storage@ ==>
+            #[trigger] lookup.requires((closure->Some_0, path))),
+    ensures if !external { out == Ok::<&V, String>(value) }
+        else { exists|source: Result<Blob, String>| #[trigger] read.ensures((value,), source)
+            && match source {
+                Err(error) => out == Err::<&V, String>(error),
+                Ok(b) => match closure {
+                    None => out == Ok::<&V, String>(value),
+                    Some(map) => exists|path: &str, selected: Option<&'a V>|
+                        path@ == b.storage@ && #[trigger] lookup.ensures((map, path), selected)
+                        && match selected {
+                            None => out is Err && out->Err_0@ ==
+                                "missing nested original artifact "@ + b.storage@,
+                            Some(mapped) => exists|next: Result<Blob, String>|
+                                #[trigger] read.ensures((mapped,), next) && match next {
+                                    Err(error) => out == Err::<&V, String>(error),
+                                    Ok(replacement) => if replacement.length == b.length
+                                        && replacement.sha256@ == b.sha256@
+                                    { out == Ok::<&V, String>(mapped) }
+                                    else { out is Err && out->Err_0@ ==
+                                        "nested original artifact identity differs"@ }
+                                },
+                        },
+                },
+            }
+        },
+{
+    if !external { return Ok(value); }
+    let source = read(value);
+    assert(read.ensures((value,), source));
+    let b = source?;
+    let Some(map) = closure else { return Ok(value); };
+    let path = b.storage.as_str();
+    let selected = lookup(map, path);
+    assert(lookup.ensures((map, path), selected));
+    let Some(mapped) = selected else {
+        let mut message = "missing nested original artifact ".to_string();
+        message.push_str(path);
+        return Err(message);
+    };
+    let next = read(mapped);
+    assert(read.ensures((mapped,), next));
+    let replacement = next?;
+    if !blob_matches(&b.sha256, b.length, &replacement.sha256, replacement.length) {
+        return Err("nested original artifact identity differs".to_string());
+    }
+    Ok(mapped)
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary b9d4c1ef6e02b1945c20ba8aa208c8ae627ae8ece066e4a9ab35092f994b75fa Decode the JSON descriptor and supply the existing relative-path diagnostic to admit_blob.
+fn descriptor(value: &Value) -> Result<Blob, String> {
+    let decoded =
+        Blob::deserialize(value).map_err(|e| format!("external artifact descriptor: {e}"));
+    admit_blob(decoded, crate::relative_path)
 }
 #[cfg(not(verus_keep_ghost))]
 fn target(root: &Path, b: &Blob, transport: Option<&ArtifactTransport>) -> Result<PathBuf, String> {
@@ -223,28 +314,24 @@ pub fn stage(root: &Path, input: &Path, directory: &str) -> Result<Value, String
 /// Resolve nested originals using the enclosing report's explicitly retained storage-address map.
 /// This is a projection for reading, not a rewrite of the original report.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f9ccbbb822a98e6a7cf885c67196e6bc848ad21382f8b5f6d72863fdbc271fac Adapt JSON map iteration, schema presence and storage lookup to resolve_entry, copying each selected value at its original key.
 pub fn resolve_map(artifacts: &Value, closure: Option<&Value>) -> Result<Value, String> {
-    let mut out = artifacts
+    artifacts
         .as_object()
         .ok_or("original artifact map missing")?
-        .clone();
-    for value in out.values_mut() {
-        if value.get("schema").is_none() {
-            continue;
-        }
-        let b = descriptor(value)?;
-        if let Some(closure) = closure {
-            let mapped = closure
-                .get(&b.storage)
-                .ok_or_else(|| format!("missing nested original artifact {}", b.storage))?;
-            let replacement = descriptor(mapped)?;
-            if !blob_matches(&b.sha256, b.length, &replacement.sha256, replacement.length) {
-                return Err("nested original artifact identity differs".into());
-            }
-            *value = mapped.clone();
-        }
-    }
-    Ok(Value::Object(out))
+        .iter()
+        .map(|(key, value)| {
+            let selected = resolve_entry(
+                value,
+                value.get("schema").is_some(),
+                closure,
+                descriptor,
+                |map, path| map.get(path),
+            )?;
+            Ok((key.clone(), selected.clone()))
+        })
+        .collect::<Result<_, _>>()
+        .map(Value::Object)
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn identity(

@@ -75,7 +75,7 @@ pub use prepared_binding::{prepared_endpoints, receipt_producer, source_selector
 
 #[cfg(verus_keep_ghost)]
 #[path = "../retained_artifacts.rs"]
-mod blobs;
+pub(crate) mod blobs;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::retained_artifacts::blob_matches;
 #[cfg(verus_keep_ghost)]
