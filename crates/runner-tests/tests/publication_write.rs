@@ -7,6 +7,192 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 
+fn creation_returns_only_the_bound_lease(token:u64) {
+    let never = || -> Result<Option<u64>,String> requires false, { panic!(); };
+    let no_save = |_:&u64| -> Result<(),String> requires false, { panic!(); };
+    let unavailable = || -> (r:Result<Option<u64>,String>) ensures r is Err && r->Err_0@ == "open"@,
+        { Err("open".to_string()) };
+    let busy = || -> (r:Result<Option<u64>,String>) ensures r == Ok::<Option<u64>,String>(None),
+        { Ok(None) };
+    let lock = || -> (r:Result<Option<u64>,String>) ensures r == Ok::<Option<u64>,String>(Some(token)),
+        { Ok(Some(token)) };
+    let denied = |id:&u64| -> (r:Result<(),String>) requires *id == token,
+        ensures r is Err && r->Err_0@ == "bind"@, { Err("bind".to_string()) };
+    let persist = |id:&u64| -> (r:Result<(),String>) requires *id == token,
+        ensures r is Ok, { Ok(()) };
+    let intent = acquire_creation(Err("intent".to_string()),never,no_save);
+    let failed = acquire_creation(Ok(()),unavailable,no_save);
+    let taken = acquire_creation(Ok(()),busy,no_save);
+    let lost = acquire_creation(Ok(()),lock,denied);
+    let durable = acquire_creation(Ok(()),lock,persist);
+    assert(intent is Err && intent->Err_0@ == "intent"@);
+    assert(failed is Err && failed->Err_0@ == "open"@);
+    assert(taken is Err && taken->Err_0@ == "output publication busy"@);
+    assert(lost is Err && lost->Err_0@ == "bind"@);
+    assert(durable == Ok::<u64,String>(token));
+}
+
+fn metadata_limit_precedes_encoding_and_exact_identity_precedes_overlap(
+    state:&[u8], path:&[u8], large:&[u8], child:&[u8], sibling:&[u8])
+    requires state.len() > 0, path.len() == 4096, large.len() == 4097,
+        path@[0] != state@[0],
+        child@ == state@ + seq![b'/', b'x'],
+        sibling@ == state@ + seq![b'x'],
+{
+    let never = || -> Result<usize,String> requires false, { panic!(); };
+    let exact = || -> (r:Result<usize,String>) ensures r == Ok::<usize,String>(16384), { Ok(16384) };
+    let over = || -> (r:Result<usize,String>) ensures r == Ok::<usize,String>(16385), { Ok(16385) };
+    let bad = || -> (r:Result<usize,String>) ensures r is Err && r->Err_0@ == "encode"@,
+        { Err("encode".to_string()) };
+    assert(child@.take(state.len() as int) =~= state@);
+    assert(sibling@.take(state.len() as int) =~= state@);
+    assert(path@ != state@);
+    if state.len() < path.len() { assert(path@.take(state.len() as int) != state@); }
+    let root = reservation_metadata(state,state,never);
+    let nested = reservation_metadata(state,child,never);
+    let huge = reservation_metadata(state,large,never);
+    let last = reservation_metadata(state,path,exact);
+    let excess = reservation_metadata(state,path,over);
+    let failed = reservation_metadata(state,path,bad);
+    assert(root is Err && root->Err_0@ == "retention metadata is never a producer output"@);
+    assert(nested is Err && nested->Err_0@ == root->Err_0@);
+    assert(huge is Err && last is Ok);
+    assert(excess is Err && excess->Err_0@ == "output identity/outcome metadata bound"@);
+    assert(failed is Err && failed->Err_0@ == "encode"@);
+    let parent = reservation_conflict(state,child);
+    let descendant = reservation_conflict(child,state);
+    let equal = reservation_conflict(state,state);
+    let adjacent = reservation_conflict(state,sibling);
+    let reverse = reservation_conflict(sibling,state);
+    assert(parent && descendant && equal && !adjacent && !reverse);
+}
+
+fn filesystem_extent_is_exact_or_is_not_requested(n:u64)
+    requires 0 < n <= i64::MAX,
+{
+    let never = |_:i64| -> Result<(),String> requires false, { panic!(); };
+    let ok = |size:i64| -> (r:Result<(),String>) requires size == n, ensures r is Ok, { Ok(()) };
+    let fail = |size:i64| -> (r:Result<(),String>) requires size == i64::MAX,
+        ensures r is Err && r->Err_0@ == "allocate"@, { Err("allocate".to_string()) };
+    let zero = reserve_extent(0,never);
+    let positive = reserve_extent(n,ok);
+    let last = reserve_extent(i64::MAX as u64,fail);
+    let first_bad = reserve_extent(i64::MAX as u64 + 1,never);
+    let max = reserve_extent(u64::MAX,never);
+    assert(zero is Ok && positive is Ok && last is Err && last->Err_0@ == "allocate"@);
+    assert(first_bad is Err && first_bad->Err_0@ == "original length exceeds filesystem offset range"@);
+    assert(max is Err && max->Err_0@ == first_bad->Err_0@);
+}
+
+fn cloned_content_skips_all_writes_and_allocation_failure_blocks_the_writer() {
+    let no_reserve = |_:&u8| -> Result<(),String> requires false, { panic!(); };
+    let no_write = |_:u8| -> Result<(),String> requires false, { panic!(); };
+    let full = |f:&u8| -> (r:Result<(),String>) requires *f == 9,
+        ensures r is Err && r->Err_0@ == "full"@, { Err("full".to_string()) };
+    let ok = |f:&u8| -> (r:Result<(),String>) requires *f == 9, ensures r is Ok, { Ok(()) };
+    let copy = |f:u8| -> (r:Result<(),String>) requires f == 9,
+        ensures r is Ok, { Ok(()) };
+    let error = |_:u8| -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "write"@,
+        { Err("write".to_string()) };
+    let cloned = fill_original(9u8,true,no_reserve,no_write);
+    let refused = fill_original(9u8,false,full,no_write);
+    let copied = fill_original(9u8,false,ok,copy);
+    let failed = fill_original(9u8,false,ok,error);
+    assert(cloned is Ok && copied is Ok);
+    assert(refused is Err && refused->Err_0@ == "full"@);
+    assert(failed is Err && failed->Err_0@ == "write"@);
+}
+
+fn digest_length_and_end_of_input_are_independent(good:&str, wrong:&str)
+    requires good@ != wrong@,
+{
+    let never = || -> Result<usize,String> requires false, { panic!(); };
+    let done = || -> (r:Result<usize,String>) ensures r == Ok::<usize,String>(0), { Ok(0) };
+    let more = || -> (r:Result<usize,String>) ensures r == Ok::<usize,String>(1), { Ok(1) };
+    let io = || -> (r:Result<usize,String>) ensures r is Err && r->Err_0@ == "read"@,
+        { Err("read".to_string()) };
+    let a = original_content(good,1,good,1,done);
+    let b = original_content(good,1,good,1,more);
+    let c = original_content(good,1,good,1,io);
+    let d = original_content(wrong,1,good,1,never);
+    let e = original_content(good,0,good,1,never);
+    assert(a is Ok && b is Err && d is Err && e is Err);
+    assert(c is Err && c->Err_0@ == "read"@);
+    let same = reuse_original(good,1,good,1);
+    let mismatch = reuse_original(wrong,1,good,1);
+    let short = reuse_original(good,0,good,1);
+    assert(same is Ok && mismatch is Err && short is Err);
+    let source = original_source(true,0,0);
+    let nonfile = original_source(false,0,0);
+    let bad_size = original_source(true,0,1);
+    assert(source is Ok && nonfile is Err && bad_size is Err);
+    let success = report_consumer(true);
+    let failure = report_consumer(false);
+    assert(success@ == "publication-recheck"@ && failure@ == "report-recheck"@);
+}
+
+fn snapshot_fallback_preserves_unknown_and_storage_errors() {
+    let codes = [18i32,95,38,25,95];
+    let absent = copy_instead(None,codes,true,22);
+    let full = copy_instead(Some(28),codes,true,22);
+    let invalid = copy_instead(Some(22),codes,false,22);
+    let unsupported = copy_instead(Some(22),codes,true,22);
+    let cross_volume = copy_instead(Some(18),codes,false,22);
+    let alias = copy_instead(Some(95),codes,true,22);
+    let distinct = copy_instead(Some(102),[18,45,78,25,102],false,22);
+    assert(!absent && !full && !invalid);
+    assert(unsupported && cross_volume && alias && distinct);
+}
+
+fn snapshot_rechecks_the_observed_bytes(good:&str, wrong:&str)
+    requires good@ != wrong@,
+{
+    let never = || -> Result<(String,u64),String> requires false, { panic!(); };
+    let ok = || -> (r:Result<(String,u64),String>) ensures r is Ok
+        && r->Ok_0.0@ == good@ && r->Ok_0.1 == 5, { Ok((good.to_string(),5)) };
+    let failed = || -> (r:Result<(String,u64),String>) ensures r is Err && r->Err_0@ == "hash"@,
+        { Err("hash".to_string()) };
+    let size = snapshot_content(5,6,good,never);
+    let mismatch = snapshot_content(5,5,wrong,ok);
+    let short = snapshot_content(6,6,good,ok);
+    let exact = snapshot_content(5,5,good,ok);
+    let error = snapshot_content(5,5,good,failed);
+    assert(size is Err && mismatch is Err && short is Err && exact is Ok);
+    assert(error is Err && error->Err_0@ == "hash"@);
+}
+
+fn only_a_missing_destination_can_enter_stage_recovery(old:&str, new:&str)
+    requires old@ != new@,
+{
+    let replaced = creation_parent(new,old);
+    let original = creation_parent(old,old);
+    assert(original is Ok && replaced is Err && replaced->Err_0@ ==
+        "creation parent identity changed; preserve output"@);
+    let no_file = |_:u8| -> Result<(),String> requires false, { panic!(); };
+    let no_fallback = || -> Result<(),String> requires false, { panic!(); };
+    let ready = |id:u8| -> (r:Result<(),String>) requires id == 4, ensures r is Ok, { Ok(()) };
+    let cleanup = || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "staged"@,
+        { Err("staged".to_string()) };
+    let present = at_destination(Ok(Some(4u8)),ready,no_fallback);
+    let denied = at_destination(Err("io".to_string()),no_file,no_fallback);
+    let missing = at_destination(Ok(None),no_file,cleanup);
+    assert(present is Ok && denied is Err && denied->Err_0@ == "io"@);
+    assert(missing is Err && missing->Err_0@ == "staged"@);
+}
+
+fn failed_recovery_preserves_the_entire_creation(token:u64) {
+    let mut value = 7u8;
+    let mut phase = "creating".to_string();
+    let mut intent = Some(token);
+    let never = |_:&u8| -> u8 requires false, { panic!(); };
+    let failed = finish_creation(Err("cleanup".to_string()),&mut value,&mut phase,&mut intent,never);
+    assert(failed is Err && failed->Err_0@ == "cleanup"@);
+    assert(value == 7 && phase@ == "creating"@ && intent == Some(token));
+    let record = |old:&u8| -> (v:u8) requires *old == 7, ensures v == 8, { *old + 1 };
+    let ok = finish_creation(Ok(()),&mut value,&mut phase,&mut intent,record);
+    assert(ok is Ok && value == 8 && phase@ == "sealing"@ && intent is None);
+}
+
 fn handoff_claim_must_be_single_listed_and_identical<'a>(claim:&'a [&'a str],name:&'a str, other:&'a str)
     requires claim.len() == 1, claim@[0] == name, name@ != other@,
 {
