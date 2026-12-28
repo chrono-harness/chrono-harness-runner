@@ -1349,15 +1349,14 @@ impl Inventory {
     }
     /// A newly allocated business batch owns its directory entries through expiry.
     /// Other batches may add or release names for the same compiled inputs.
+    // verus-boundary 4837065f2d3a1de7e52889359250b6415f58110711b1da599db9f57f82317427 Supply the configured lifetime, native reservation and materialization to batch_window and held.
     pub fn create_batch(
         self,
         producer: &str,
         path: &str,
         outcome: Value,
     ) -> Result<Publication, String> {
-        if self.policy.max_lifetime_seconds.is_none() {
-            return Err("batch directory requires a finite creation window".into());
-        }
+        publication_write::batch_window(self.policy.max_lifetime_seconds)?;
         let publication = self.reserve(
             producer,
             path,
@@ -1365,9 +1364,8 @@ impl Inventory {
             &[],
             Some(NewOutput::BatchDirectory),
             None,
-        )?;
-        publication.materialize()?;
-        Ok(publication)
+        );
+        publication_write::held(publication, Publication::materialize)
     }
 
     /// Declare both a pending output and its existing domain recovery root.
@@ -1496,6 +1494,8 @@ impl Inventory {
         self.save(&ledger, &gate)
     }
 
+    // Reservation persists intent and capability identity under addressed
+    // exclusion before the producer can create or change original content.
     fn reserve(
         self,
         producer: &str,
@@ -1505,25 +1505,8 @@ impl Inventory {
         create: Option<NewOutput>,
         requested_limit: Option<u64>,
     ) -> Result<Publication, String> {
-        let (publication, _gate, _ledger) =
-            self.reserve_excluded(producer, path, outcome, roots, create, requested_limit)?;
-        Ok(publication)
-    }
-    // Reservation persists intent and capability identity under addressed
-    // exclusion before the producer can create or change original content.
-    fn reserve_excluded(
-        self,
-        producer: &str,
-        path: &str,
-        outcome: Value,
-        roots: &[String],
-        create: Option<NewOutput>,
-        requested_limit: Option<u64>,
-    ) -> Result<(Publication, Gate, Ledger), String> {
-        let byte_limit = requested_limit.unwrap_or(self.policy.max_output_bytes);
-        if byte_limit == 0 || byte_limit > self.policy.max_output_bytes {
-            return Err("declared output reservation exceeds policy ceiling".into());
-        }
+        let byte_limit =
+            publication_write::reservation_limit(requested_limit, self.policy.max_output_bytes)?;
         crate::relative_path(path)?;
         if path == STATE || path.starts_with(&format!("{STATE}/")) {
             return Err("retention metadata is never a producer output".into());
@@ -1651,13 +1634,12 @@ impl Inventory {
         };
         object.admit(now()?)?;
         for role in roots {
-            if role.is_empty()
-                || role.len() > 256
-                || l.roots.contains_key(role)
-                || l.roots.len() >= self.policy.max_related_outputs
-            {
-                return Err("historical/current role identity collision or capacity".into());
-            }
+            publication_write::admit_creation_root(
+                role.len(),
+                || l.roots.contains_key(role),
+                l.roots.len(),
+                self.policy.max_related_outputs,
+            )?;
             l.roots.insert(role.clone(), vec![id.clone()]);
         }
         l.outputs.push(object.into());
@@ -1678,28 +1660,24 @@ impl Inventory {
         }
         .into();
         self.save(&l, &gate)?;
-        Ok((
-            Publication {
-                inventory: self,
-                id,
-                lease,
-                initial: Arc::clone(&l.outputs.last().ok_or("publication missing")?.value),
-                byte_limit,
-                path: path.into(),
-                identity: RefCell::new(
-                    l.outputs
-                        .last()
-                        .ok_or("publication missing")?
-                        .identity
-                        .clone(),
-                ),
-                tree,
-                written: Cell::new(0),
-                written_nodes: Cell::new(1),
-            },
-            gate,
-            l,
-        ))
+        Ok(Publication {
+            inventory: self,
+            id,
+            lease,
+            initial: Arc::clone(&l.outputs.last().ok_or("publication missing")?.value),
+            byte_limit,
+            path: path.into(),
+            identity: RefCell::new(
+                l.outputs
+                    .last()
+                    .ok_or("publication missing")?
+                    .identity
+                    .clone(),
+            ),
+            tree,
+            written: Cell::new(0),
+            written_nodes: Cell::new(1),
+        })
     }
     /// Continue the same explicitly staged directory under its original EX
     /// capability. Completed originals are immutable; recovery accounting alone
@@ -2182,7 +2160,7 @@ impl Inventory {
     pub fn transfer_consumer(&self, consumer: &Consumer, destination: &str) -> Result<(), String> {
         self.transfer_consumer_to(consumer, destination, None)
     }
-    // verus-boundary 09730c80b79e69f3d0188a44e461ac03114c8adfab5d5b11b447045d6d5ce837 Projects live leases, root iterators and file identity to protected_destination and persists the reference set before finish_handoff records each input.
+    // verus-boundary 8bdbe70465039daf9ad29c70f8b28dd8e1119fa8b0135e2fc21b93e959de61f4 Bind live leases and exact roots to protected_destination and finish_handoff. Map a saved lease to its original for handoff_input.
     fn transfer_consumer_to(
         &self,
         consumer: &Consumer,
@@ -2263,9 +2241,10 @@ impl Inventory {
                 Ok(l)
             },
             |saved, lease| {
-                let input = locate(&saved.outputs, lease.id(), |o| o.lease_id.as_str())
-                    .ok_or("consumer handoff input capability has no original")?;
-                self.remember_capability(lease, Member::Input(&input.id))?;
+                let input = locate(&saved.outputs, lease.id(), |o| o.lease_id.as_str());
+                read_access::handoff_input(input.map(|o| o.id.as_str()), |member| {
+                    self.remember_capability(lease, member)
+                })?;
                 Ok(saved)
             },
         )
@@ -4187,19 +4166,16 @@ fn domain_recovery_rooted(ledger: &Ledger, output: &Output) -> bool {
 #[cfg(not(verus_keep_ghost))]
 impl Publication {
     /// Attach the empty inode durably before publishing its exact destination.
+    // verus-boundary 7c78d0aa29eef61ce8d9280018670453b6dd8faf79f40b25f0c3f47132402d04 Request native materialization of a reserved inode without an external consumer, reference or snapshot.
     pub fn materialize(&self) -> Result<(), String> {
-        self.materialize_for_consumer(None)
-    }
-    fn materialize_for_consumer(&self, consumer: Option<&str>) -> Result<(), String> {
-        self.materialize_with_reference(consumer, None, None)
+        self.materialize_with_reference(None, None, None)
     }
     /// The owning domain holds its own metadata exclusion and supplies one
     /// durable reference shared by its originals. Attach before exposing bytes;
     /// that owner later narrows the reference from its published domain state.
+    // verus-boundary 8451c13570e50587ce411960da55f46ea94f666fc8aafa26d89c1259c9867310 Pass only the exact reference accepted by owner_reference to the native materialization gate.
     pub fn materialize_for_reference(&self, reference: &str) -> Result<(), String> {
-        if reference.is_empty() || reference.len() > 256 {
-            return Err("invalid original owner reference".into());
-        }
+        let reference = publication_write::owner_reference(reference)?;
         self.materialize_with_reference(None, Some(reference), None)
     }
     fn materialize_with_reference(
@@ -4340,36 +4316,33 @@ impl Publication {
 }
 /// Enroll a real producer output in the adopted owner, recovering prior released work first.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c226b23d2bd3a58eb207bdd2424d2e68e95c8be9dd2a5e9d13dcdc1185f820ef Project canonical filesystem names and the registered producer selection into if_enrolled and creation_roots before native enrollment.
 pub fn begin_adopted(
     root: &Path,
     producer: &str,
     path: &Path,
     outcome: Value,
 ) -> Result<Option<Publication>, String> {
-    let Some(inventory) = Inventory::adopted(root)? else {
-        return Ok(None);
-    };
-    let physical_path = fs::canonicalize(path).map_err(|e| e.to_string())?;
-    let relative = physical_path
-        .strip_prefix(&inventory.root)
-        .map_err(|_| "output is outside adopted host")?
-        .to_str()
-        .ok_or("output UTF8")?;
-    if !inventory.accepts(producer, relative) {
-        return Ok(None);
-    }
-    let roots = if producer == "lifecycle-original" {
-        vec![format!("recovery:{relative}")]
-    } else {
-        Vec::new()
-    };
-    inventory
-        .begin_rooted(producer, relative, outcome, &roots)
-        .map(Some)
+    read_access::if_enrolled(Inventory::adopted(root)?, |inventory| {
+        let physical_path = fs::canonicalize(path).map_err(|e| e.to_string())?;
+        let relative = physical_path
+            .strip_prefix(&inventory.root)
+            .map_err(|_| "output is outside adopted host")?
+            .to_str()
+            .ok_or("output UTF8")?;
+        let selected = inventory.accepts(producer, relative);
+        read_access::if_enrolled(selected.then_some(inventory), |inventory| {
+            let roots = publication_write::creation_roots(producer, relative);
+            inventory
+                .begin_rooted(producer, relative, outcome, &roots)
+                .map(Some)
+        })
+    })
 }
 /// Create only after admission and a recoverable owner intent. Unadopted hosts
 /// keep their existing output semantics, without enrolling unknown paths.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2d7dc68fde0e6f3d6d31741a048030c04a588c97ce1dd0f18df75a370a3f8168 Use the native adopted creation entry with the host reservation ceiling and no initial consumer.
 pub fn create_adopted(
     root: &Path,
     producer: &str,
@@ -4382,6 +4355,7 @@ pub fn create_adopted(
 /// The producer declares a finite reservation within the host ceiling. Unknown
 /// external writers keep the default ceiling; this is not a physical quota.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 12fc96374fb4dee1844c9de46eb0214ced8afac7894c987ae3452011678e8cad Forward the caller's tree flag and byte request to create_with_consumer without a caller prefix.
 pub fn create_adopted_with_limit(
     root: &Path,
     producer: &str,
@@ -4396,6 +4370,7 @@ pub fn create_adopted_with_limit(
 /// content write. The producer supplies the role prefix; the owner mints its
 /// independent output identity. No extra inventory transaction is required.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary cceb5d0d8310a509ddcf1f7559885dd1ccb368f38d437acbfad5b94976a49373 Supply Unicode whitespace classification to creation_prefix and pass its exact accepted bytes to create_with_consumer.
 pub fn create_adopted_for_consumer(
     root: &Path,
     producer: &str,
@@ -4405,9 +4380,8 @@ pub fn create_adopted_for_consumer(
     byte_limit: Option<u64>,
     consumer_prefix: &str,
 ) -> Result<Option<Publication>, String> {
-    if consumer_prefix.trim().is_empty() || consumer_prefix.len() > 210 {
-        return Err("invalid bounded creation consumer prefix".into());
-    }
+    let consumer_prefix =
+        publication_write::creation_prefix(consumer_prefix, consumer_prefix.trim().is_empty())?;
     create_with_consumer(
         root,
         producer,
@@ -4419,6 +4393,7 @@ pub fn create_adopted_for_consumer(
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5343af60f27e25af07500ddba6ad0b0a7338077950e14d81d02243151a39c198 Supply physical path resolution, registered scope, native reservation and exclusive OS creation to adopted, creation_roots, held and creation_consumer.
 fn create_with_consumer(
     root: &Path,
     producer: &str,
@@ -4438,37 +4413,38 @@ fn create_with_consumer(
         .to_str()
         .ok_or("output path UTF8")?;
     crate::relative_path(relative)?;
-    if let Some(inventory) = Inventory::adopted(root)? {
-        if inventory.accepts(producer, relative) {
-            let roots = if producer == "lifecycle-original" {
-                vec![format!("recovery:{relative}")]
-            } else {
-                vec![]
-            };
-            let (publication, gate, ledger) = inventory.reserve_excluded(
+    let inventory = Inventory::adopted(root)?.filter(|i| i.accepts(producer, relative));
+    publication_write::adopted(
+        inventory,
+        |inventory| {
+            let roots = publication_write::creation_roots(producer, relative);
+            let reserved = inventory.reserve(
                 producer,
                 relative,
                 outcome,
                 &roots,
                 Some(NewOutput::Original { tree }),
                 byte_limit,
-            )?;
-            let consumer = consumer_prefix.map(|prefix| format!("{prefix}:{}", publication.id()));
-            drop((gate, ledger));
-            publication.materialize_for_consumer(consumer.as_deref())?;
-            return Ok(Some(publication));
-        }
-    }
-    if tree {
-        fs::create_dir(path).map_err(|e| e.to_string())?;
-    } else {
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(None)
+            );
+            publication_write::held(reserved, |output| {
+                let consumer = publication_write::creation_consumer(consumer_prefix, output.id());
+                output.materialize_with_reference(consumer.as_deref(), None, None)
+            })
+            .map(Some)
+        },
+        || {
+            if tree {
+                fs::create_dir(path).map_err(|e| e.to_string())?;
+            } else {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(None)
+        },
+    )
 }
 /// Choose an address without creating it; creation belongs to the same publisher.
 #[cfg(not(verus_keep_ghost))]
@@ -4497,7 +4473,7 @@ pub use publication_write::{
     write_adopted,
 };
 #[cfg(not(verus_keep_ghost))]
-pub(crate) use publication_write::{reference_report_held, report_slot};
+pub(crate) use publication_write::{reference_report_held, report_input, report_slot};
 
 /// Only a finished producer tree can supply portable originals. A reader of
 /// the member takes the owning tree's capability before checking its bytes.

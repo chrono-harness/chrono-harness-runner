@@ -9,6 +9,24 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 
+fn handoff_keeps_the_consumed_identity_and_first_error() {
+    let absent = handoff_input(None,
+        |_:Member| -> Result<(),String> requires false, { panic!(); });
+    assert(absent is Err && absent->Err_0@ == "consumer handoff input capability has no original"@);
+    let result = handoff_input(Some("prepared"),
+        |item:Member| -> (v:Result<(),String>)
+            requires item == Member::Input("prepared"),
+            ensures v is Err && v->Err_0@ == "lease"@,
+        { Err("lease".to_string()) });
+    assert(result is Err && result->Err_0@ == "lease"@);
+    let kept = handoff_input(Some("second"),
+        |item:Member| -> (v:Result<(),String>)
+            requires item == Member::Input("second"),
+            ensures v is Ok,
+        { Ok(()) });
+    assert(kept is Ok);
+}
+
 fn unknown_or_disposing_never_reads() {
     let none = if_enrolled(None::<u8>,
         |_:u8| -> Result<Option<u8>,String> requires false, { panic!() });

@@ -250,6 +250,20 @@ pub(crate) fn forward_scope<'a,D,H>(same_root:bool, retain_inputs:bool, produced
 #[derive(Clone, Copy)]
 pub enum Member<'a> { Input(&'a str), Output(&'a str) }
 
+pub(crate) fn handoff_input<'a,F>(id:Option<&'a str>, remember:F) -> (out:Result<(),String>)
+    where F:FnOnce(Member<'a>) -> Result<(),String>,
+    requires id is Some ==> remember.requires((Member::Input(id->Some_0),)),
+    ensures match id {
+        None => out is Err && out->Err_0@ == "consumer handoff input capability has no original"@,
+        Some(name) => remember.ensures((Member::Input(name),),out),
+    },
+{
+    match id {
+        None => Err("consumer handoff input capability has no original".to_string()),
+        Some(name) => remember(Member::Input(name)),
+    }
+}
+
 pub open spec fn member_id<'a>(member:Member<'a>) -> &'a str {
     match member { Member::Input(id) => id, Member::Output(id) => id }
 }

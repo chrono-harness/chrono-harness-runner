@@ -193,9 +193,124 @@ pub(crate) fn ensure_directory<F>(probe: Result<bool,(bool,String)>, create: F)
     }
 }
 
-pub(crate) fn adopted<T,A,L>(publication: Option<T>, bounded: A, legacy: L)
-    -> (out: Result<(),String>)
-    where A: FnOnce(T) -> Result<(),String>, L: FnOnce() -> Result<(),String>,
+/// The producer may hand off one declared original, identified by the report path.
+/// A missing path or a declaration with the wrong cardinality cannot transfer custody.
+pub(crate) fn report_input<'a,T,P,L>(claims:&'a [T], path:P, listed:L, report:Option<&str>)
+    -> (out:Result<(),String>)
+    where P:FnOnce(&'a T) -> &'a str, L:FnOnce(&'a str) -> bool,
+    requires claims.len() == 1 ==> path.requires((&claims@[0],)),
+        forall|s:&'a str| claims.len() == 1 && #[trigger] path.ensures((&claims@[0],),s)
+            ==> listed.requires((s,)),
+    ensures if claims.len() != 1 { out is Err } else {
+        exists|s:&'a str, found:bool| #[trigger] path.ensures((&claims@[0],),s)
+            && #[trigger] listed.ensures((s,),found)
+            && (out.is_ok() == (found && report is Some && report->Some_0@ == s@))
+    },
+    out is Err ==> out->Err_0@ == "input producer handoff differs from its exact original"@,
+{
+    if claims.len() == 1 {
+        let name = path(&claims[0]);
+        assert(path.ensures((&claims[0],),name));
+        let found = listed(name);
+        assert(listed.ensures((name,),found));
+        if found && matches!(report,Some(p) if p == name) { return Ok(()); }
+    }
+    Err("input producer handoff differs from its exact original".to_string())
+}
+
+pub(crate) fn reservation_limit(request:Option<u64>, maximum:u64) -> (out:Result<u64,String>)
+    ensures ({
+        let size = match request { Some(n) => n, None => maximum };
+        if 0 < size <= maximum { out == Ok::<u64,String>(size) }
+        else { out is Err && out->Err_0@ == "declared output reservation exceeds policy ceiling"@ }
+    }),
+{
+    let size = match request { Some(n) => n, None => maximum };
+    if size == 0 || size > maximum {
+        return Err("declared output reservation exceeds policy ceiling".to_string());
+    }
+    Ok(size)
+}
+
+pub(crate) fn batch_window(lifetime:Option<u64>) -> (out:Result<(),String>)
+    ensures out.is_ok() == lifetime.is_some(),
+        out is Err ==> out->Err_0@ == "batch directory requires a finite creation window"@,
+{
+    if lifetime.is_none() {
+        return Err("batch directory requires a finite creation window".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn admit_creation_root<F>(bytes:usize, lookup:F, used:usize, capacity:usize)
+    -> (out:Result<(),String>)
+    where F:FnOnce() -> bool,
+    requires 0 < bytes <= 256 ==> lookup.requires(()),
+    ensures if 0 < bytes <= 256 {
+        exists|present:bool| #[trigger] lookup.ensures((),present)
+            && out.is_ok() == (!present && used < capacity)
+    } else { out is Err },
+    out is Err ==> out->Err_0@ == "historical/current role identity collision or capacity"@,
+{
+    if bytes == 0 || bytes > 256 || lookup() || used >= capacity {
+        return Err("historical/current role identity collision or capacity".to_string());
+    }
+    Ok(())
+}
+
+/// These bounds count UTF-8 bytes. Only caller prefixes reject all-whitespace names.
+pub(crate) fn creation_prefix<'a>(prefix:&'a str, blank:bool) -> (out:Result<&'a str,String>)
+    ensures if blank || prefix.len() > 210 {
+        out is Err && out->Err_0@ == "invalid bounded creation consumer prefix"@
+    } else { out == Ok::<&str,String>(prefix) },
+{
+    if blank || prefix.len() > 210 {
+        return Err("invalid bounded creation consumer prefix".to_string());
+    }
+    Ok(prefix)
+}
+
+pub(crate) fn owner_reference<'a>(name:&'a str) -> (out:Result<&'a str,String>)
+    ensures if name.len() == 0 || name.len() > 256 {
+        out is Err && out->Err_0@ == "invalid original owner reference"@
+    } else { out == Ok::<&str,String>(name) },
+{
+    if name.len() == 0 || name.len() > 256 {
+        return Err("invalid original owner reference".to_string());
+    }
+    Ok(name)
+}
+
+pub(crate) fn creation_consumer(prefix:Option<&str>, id:&str) -> (out:Option<String>)
+    ensures match prefix {
+        None => out is None,
+        Some(p) => out is Some && out->Some_0@ == p@ + ":"@ + id@,
+    },
+{
+    let Some(prefix) = prefix else { return None; };
+    let mut name = prefix.to_string();
+    name.push_str(":");
+    name.push_str(id);
+    Some(name)
+}
+
+pub(crate) fn creation_roots(producer:&str, path:&str) -> (roots:Vec<String>)
+    ensures if producer@ == "lifecycle-original"@ {
+        roots.len() == 1 && roots@[0]@ == "recovery:"@ + path@
+    } else { roots.len() == 0 },
+{
+    let mut roots = Vec::new();
+    if producer == "lifecycle-original" {
+        let mut role = "recovery:".to_string();
+        role.push_str(path);
+        roots.push(role);
+    }
+    roots
+}
+
+pub(crate) fn adopted<T,O,A,L>(publication: Option<T>, bounded: A, legacy: L)
+    -> (out: Result<O,String>)
+    where A: FnOnce(T) -> Result<O,String>, L: FnOnce() -> Result<O,String>,
     requires publication is Some ==> bounded.requires((publication->Some_0,)),
         publication is None ==> legacy.requires(()),
     ensures match publication {
