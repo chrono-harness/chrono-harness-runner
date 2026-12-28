@@ -7,6 +7,91 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 
+fn handoff_claim_must_be_single_listed_and_identical<'a>(claim:&'a [&'a str],name:&'a str, other:&'a str)
+    requires claim.len() == 1, claim@[0] == name, name@ != other@,
+{
+    let path = |s:&&'a str| -> (p:&'a str) ensures p == *s, { *s };
+    let yes = |p:&str| -> (ok:bool) requires p@ == name@, ensures ok, { true };
+    let no = |_:&str| -> (ok:bool) ensures !ok, { false };
+    let exact = report_input(claim,path,yes,Some(name));
+    let mismatch = report_input(claim,path,yes,Some(other));
+    let unlisted = report_input(claim,path,no,Some(name));
+    let missing = report_input(claim,path,yes,None);
+    assert(exact is Ok && mismatch is Err && unlisted is Err && missing is Err);
+    let skip = |_:&u8| -> &'a str requires false, { panic!(); };
+    let uncalled = |_:&str| -> bool requires false, { panic!(); };
+    let none = report_input(&[],skip,uncalled,None);
+    let multiple = report_input(&[1u8,2u8],skip,uncalled,Some(name));
+    assert(none is Err && multiple is Err);
+}
+
+fn creation_admission_rejects_zero_excess_and_unbounded_batches() {
+    let zero = reservation_limit(Some(0u64),9);
+    let empty = reservation_limit(None,0);
+    let over = reservation_limit(Some(10u64),9);
+    let default = reservation_limit(None,9);
+    let requested = reservation_limit(Some(4u64),9);
+    let last = reservation_limit(Some(9u64),9);
+    assert(zero is Err && empty is Err && over is Err);
+    assert(default == Ok::<u64,String>(9) && last == default && requested == Ok::<u64,String>(4));
+    let missing = batch_window(None);
+    let present = batch_window(Some(1u64));
+    assert(missing is Err && present is Ok);
+}
+
+fn only_unused_roles_enter_the_last_slot() {
+    let skip = || -> bool requires false, { panic!(); };
+    let vacant = || -> (b:bool) ensures !b, { false };
+    let occupied = || -> (b:bool) ensures b, { true };
+    let empty = admit_creation_root(0,skip,0,1);
+    let over = admit_creation_root(257,skip,0,1);
+    let full = admit_creation_root(1,vacant,1,1);
+    let taken = admit_creation_root(256,occupied,0,1);
+    let last = admit_creation_root(256,vacant,0,1);
+    assert(empty is Err && over is Err && full is Err && taken is Err && last is Ok);
+}
+
+fn supplied_names_are_preserved_at_the_registration_limits(prefix:&str, owner:&str)
+    requires prefix.len() == 210, owner.len() == 256,
+{
+    proof {
+        reveal_strlit("");
+        reveal_strlit(" ");
+        vstd::string::is_ascii_spec_bytes("");
+        vstd::string::is_ascii_spec_bytes(" ");
+    }
+    let valid = creation_prefix(prefix,false);
+    let reference = owner_reference(owner);
+    assert(valid == Ok::<&str,String>(prefix));
+    assert(reference == Ok::<&str,String>(owner));
+    let blank = creation_prefix(" ",true);
+    let too_long = creation_prefix(owner,false);
+    let empty = owner_reference("");
+    assert(blank is Err && too_long is Err && empty is Err);
+    let literal = owner_reference(" ");
+    assert(literal is Ok && literal->Ok_0@ == " "@);
+}
+
+fn oversized_names_never_bind(owner:&str)
+    requires owner.len() > 256,
+{
+    let long = owner_reference(owner);
+    assert(long is Err && long->Err_0@ == "invalid original owner reference"@);
+    let bad = creation_prefix(owner,false);
+    assert(bad is Err && bad->Err_0@ == "invalid bounded creation consumer prefix"@);
+}
+
+fn only_lifecycle_outputs_enter_recovery_and_only_callers_get_ids() {
+    let roots = creation_roots("lifecycle-original","report");
+    let ordinary = creation_roots("check-original","report");
+    assert(roots.len() == 1 && roots@[0]@ == "recovery:"@ + "report"@);
+    assert(ordinary.len() == 0);
+    let named = creation_consumer(Some("caller"),"42");
+    let none = creation_consumer(None,"42");
+    assert(named is Some && named->Some_0@ == "caller"@ + ":"@ + "42"@);
+    assert(none is None);
+}
+
 fn overflow_precedes_lease_and_capacity_is_inclusive() {
     let overflow = charge(u64::MAX,1,0,1,u64::MAX,
         || -> Result<(),String> requires false, { panic!(); });

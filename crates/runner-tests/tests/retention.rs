@@ -3212,6 +3212,227 @@ fn unfinished_directory_resume_preserves_live_readers_replacements_and_completed
 }
 
 #[test]
+fn consumer_transfer_keeps_only_direct_members_of_each_parent() {
+    if !isolated_capability_test("consumer_transfer_keeps_only_direct_members_of_each_parent") {
+        return;
+    }
+    use retained_artifacts::retention::{
+        Consumer, create_adopted_for_consumer, publication_read_scope, published_output_scope,
+    };
+    for live in [true, false] {
+        for reads in [false, true] {
+            let h = host(256, 16);
+            let root = h.path();
+            let inv = inventory(root);
+            let source = tree(root, "prepared");
+            let input = inventory(root)
+                .begin("fixture", &source, json!(null))
+                .unwrap();
+            let original = input.protect_consumer("actual-caller").unwrap();
+            input.complete(json!({"exit":0})).unwrap();
+            let consumer = Consumer {
+                schema: "chrono-retention-consumer/v1".into(),
+                consumer: "actual-caller".into(),
+                purpose: "Attach the original to the acquisition".into(),
+                originals: vec![original.clone()],
+            };
+            let report = tree(root, "orchestrator");
+            let outer = inventory(root)
+                .begin("fixture", &report, json!(null))
+                .unwrap();
+            let scope = if reads {
+                publication_read_scope(&outer).unwrap()
+            } else {
+                published_output_scope(&outer).unwrap()
+            };
+            let child_scope = inv.read_scope().unwrap();
+            let target = ".chrono-harness/state/fixtures/acquisition";
+            let child = create_adopted_for_consumer(
+                root,
+                "fixture",
+                &root.join(target),
+                true,
+                json!(null),
+                None,
+                "actual-producer",
+            )
+            .unwrap()
+            .unwrap();
+            let child_id = child.id().to_owned();
+            let role = format!("consumer:actual-producer:{child_id}");
+            assert_eq!(ledger(root)["roots"][&role], json!([child_id]));
+            if live {
+                child.accept_consumer(&consumer).unwrap();
+            } else {
+                inv.transfer_consumer(&consumer, target).unwrap();
+            }
+            child.complete(json!({"exit":0})).unwrap();
+            drop(child_scope);
+            outer.complete(json!({"exit":0})).unwrap();
+
+            let snapshot = ledger(root);
+            let refs = |path: &str| {
+                snapshot["outputs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["path"] == path)
+                    .unwrap()["references"]
+                    .as_array()
+                    .unwrap()
+                    .clone()
+            };
+            assert_eq!(refs(target), vec![json!(original.id)]);
+            let direct = refs(&report);
+            assert!(direct.contains(&json!(child_id)));
+            assert_eq!(direct.contains(&json!(original.id)), reads, "live={live}");
+            assert_eq!(direct.len(), if reads { 2 } else { 1 });
+            assert_eq!(snapshot["roots"], json!({(role): [child_id]}));
+            drop(scope);
+        }
+    }
+}
+
+#[test]
+fn creation_scope_binds_owner_bytes_before_any_write() {
+    if !isolated_capability_test("creation_scope_binds_owner_bytes_before_any_write") {
+        return;
+    }
+    use retained_artifacts::retention::create_adopted_for_consumer;
+    let h = host(256, 16);
+    let root = h.path();
+    let path = root.join(".chrono-harness/state/fixtures/bounded");
+    let create = |prefix: &str| {
+        create_adopted_for_consumer(root, "fixture", &path, false, json!(null), Some(91), prefix)
+    };
+    let limit = "é".repeat(105);
+    for invalid in ["", "\u{2003}\t", &format!("{limit}x")] {
+        assert_eq!(
+            create(invalid).err().unwrap(),
+            "invalid bounded creation consumer prefix"
+        );
+        assert!(!path.exists());
+    }
+    let output = create(&limit).unwrap().unwrap();
+    assert_eq!(output.byte_limit(), 91);
+    let role = format!("consumer:{limit}:{}", output.id());
+    assert_eq!(ledger(root)["roots"], json!({(role): [output.id()]}));
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    output.complete(json!({"exit":0})).unwrap();
+
+    let relative = ".chrono-harness/state/fixtures/referenced";
+    let owned = inventory(root)
+        .plan("fixture", relative, false, json!(null))
+        .unwrap();
+    let maximum = "é".repeat(128);
+    for invalid in ["", &format!("{maximum}a")] {
+        assert_eq!(
+            owned.materialize_for_reference(invalid).unwrap_err(),
+            "invalid original owner reference"
+        );
+        assert!(!root.join(relative).exists());
+    }
+    owned.materialize_for_reference(&maximum).unwrap();
+    assert_eq!(ledger(root)["roots"][&maximum], json!([owned.id()]));
+    owned.complete(json!({"exit":0})).unwrap();
+}
+
+#[test]
+fn creation_scope_denies_invalid_requests_before_touching_the_target() {
+    if !isolated_capability_test(
+        "creation_scope_denies_invalid_requests_before_touching_the_target",
+    ) {
+        return;
+    }
+    use retained_artifacts::retention::{create_adopted, create_adopted_with_limit};
+    let h = host(256, 16);
+    let root = h.path();
+    let rel = ".chrono-harness/state/fixtures/unbounded-batch";
+    let path = root.join(rel);
+    assert_eq!(
+        inventory(root)
+            .create_batch("fixture", rel, json!(null))
+            .err()
+            .unwrap(),
+        "batch directory requires a finite creation window"
+    );
+    for invalid in [0, u64::MAX] {
+        assert_eq!(
+            create_adopted_with_limit(root, "fixture", &path, false, json!(null), Some(invalid))
+                .err()
+                .unwrap(),
+            "declared output reservation exceeds policy ceiling"
+        );
+        assert!(!path.exists());
+    }
+    // An unselected producer may still create the requested native object, exactly once.
+    assert!(
+        create_adopted(root, "unselected", &path, false, json!(null))
+            .unwrap()
+            .is_none()
+    );
+    fs::write(&path, b"legacy").unwrap();
+    assert!(create_adopted(root, "unselected", &path, true, json!(null)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"legacy");
+
+    let origin = inventory(root)
+        .plan_rooted(
+            "fixture",
+            ".chrono-harness/state/fixtures/first",
+            json!(null),
+            "already-held",
+        )
+        .unwrap();
+    let before = ledger(root);
+    let second = ".chrono-harness/state/fixtures/second";
+    assert_eq!(
+        inventory(root)
+            .plan_rooted("fixture", second, json!(null), "already-held")
+            .err()
+            .unwrap(),
+        "historical/current role identity collision or capacity"
+    );
+    let after = ledger(root);
+    assert_eq!(before["roots"], after["roots"]);
+    assert_eq!(before["outputs"], after["outputs"]);
+    assert_eq!(after["roots"]["already-held"], json!([origin.id()]));
+    assert!(!root.join(second).exists());
+}
+
+#[test]
+fn creation_scope_binds_lifecycle_recovery_to_the_selected_path() {
+    if !isolated_capability_test("creation_scope_binds_lifecycle_recovery_to_the_selected_path") {
+        return;
+    }
+    use retained_artifacts::retention::{begin_adopted, create_adopted};
+    let h = host(256, 16);
+    let root = h.path();
+    let config = root.join(POLICY_PATH);
+    let mut policy: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    policy["producers"]["lifecycle-original"] = json!([".chrono-harness/state/fixtures/"]);
+    fs::write(config, serde_json::to_vec(&policy).unwrap()).unwrap();
+    let existing = tree(root, "existing");
+    let planned = ".chrono-harness/state/fixtures/new";
+    let producer = "lifecycle-original";
+    let first = begin_adopted(root, producer, &root.join(&existing), json!(null))
+        .unwrap()
+        .unwrap();
+    let second = create_adopted(root, producer, &root.join(planned), true, json!(null))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ledger(root)["roots"],
+        json!({
+            (format!("recovery:{existing}")): [first.id()],
+            (format!("recovery:{planned}")): [second.id()]
+        })
+    );
+    assert!(root.join(planned).is_dir());
+    first.complete(json!({"exit":0})).unwrap();
+    second.complete(json!({"exit":0})).unwrap();
+}
+
+#[test]
 fn live_publication_accepts_exact_caller_without_leaving_a_durable_root() {
     if !isolated_capability_test(
         "live_publication_accepts_exact_caller_without_leaving_a_durable_root",
