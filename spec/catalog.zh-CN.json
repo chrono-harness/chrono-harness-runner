@@ -13,7 +13,7 @@
         "macOS 启动卷组以外的 APFS 账本在登记原件、消费者和事务时绑定当前启动会话与设备实例。缺少绑定或实例变化时保留对应原件并报告失配，即使是原卷重新连接也不自动重绑。实例相同仍须通过原有物理身份、租约、读者和到期检查。",
         "跨平台汇总复用同一上传目录内已完成并受保管的单元原件。下载后的报告按原地址映射复核字节、长度和摘要。缺失、内容变化或越界时保留原始失败。"
       ],
-      "details": "以首次产生时刻与有限窗口计算该代际截止时间。读取、复用、失败或引用不续期。保留时间不同于真正执行维护的时间。源码和必要实验由 Git 等持久所有者保管，发行资产由发行存储保管。只有登记的可重建输入能按身份和使用保护回收。现役消费者通过 --report-consumer ID 交接报告。产物地址与摘要只证明特定对象，失去原件要报告证据不足；不能用存在的引用、目录年龄或相同字节推断可删。",
+      "details": "以首次产生时刻与有限窗口计算该代际截止时间。读取、复用、失败或引用不续期。保留时间不同于真正执行维护的时间。源码和必要实验由 Git 等持久所有者保管，发行资产由发行存储保管。只有登记的可重建输入能按身份和使用保护回收。现役消费者通过 --report-consumer ID 交接报告。产物地址与摘要只证明特定对象，失去原件要报告证据不足；不能用存在的引用、目录年龄或相同字节推断可删。空闲复查可向当次删除保护请求建档观测。在原有稳定性核验通过后，仅返回本次实际新建的路径元数据和直接受影响的父目录。",
       "requires": [],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-worktree/issues/23"
@@ -562,6 +562,15 @@
         "https://github.com/chrono-harness/chrono-harness-runner/issues/593",
         "https://github.com/chrono-harness/chrono-harness-runner/issues/593#issuecomment-8117798570",
         "https://github.com/chrono-harness/chrono-harness-runner/issues/593#issuecomment-8118036557"
+      ]
+    },
+    {
+      "requirement": "runner/artifact-lifetime",
+      "tag": "v0.4.1",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/612"
       ]
     }
   ]

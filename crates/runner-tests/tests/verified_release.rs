@@ -1867,6 +1867,20 @@ fn release_requires_closed_users_and_keeps_original_size_boundary() {
 
 
 #[cfg(verus_keep_ghost)]
+fn removal_observations_require_an_actual_birth(error: String) {
+    let no_read = || -> Result<Option<bool>,String> requires false, { panic!() };
+    let no_write = || -> Result<(),String> requires false, { panic!() };
+    let lost = || -> (out:Result<(),String>) ensures out is Err, { Err("lost".to_string()) };
+    let present = || -> (out:Result<Option<bool>,String>) ensures out == Ok::<Option<bool>,String>(Some(true)), { Ok(Some(true)) };
+    let linked = || -> (out:Result<Option<bool>,String>) ensures out == Ok::<Option<bool>,String>(Some(false)), { Ok(Some(false)) };
+    let born = policy::removal_birth(Ok(()),no_read,lost);
+    let kept = policy::removal_birth(Err((true,error.clone())),present,no_write);
+    let refused = policy::removal_birth(Err((true,error.clone())),linked,no_write);
+    let failed = policy::removal_birth(Err((false,error.clone())),no_read,no_write);
+    assert(born is Err && kept is Ok && refused==Err::<(),String>(error) && failed==refused);
+}
+
+#[cfg(verus_keep_ghost)]
 fn removal_reads_continue_after_downgrade_and_preserve_the_first_failure(error:String) {
     use policy::PathAccess::{RemoveDirectory,Transfer};
     let empty = policy::removal_capacity(0,1);

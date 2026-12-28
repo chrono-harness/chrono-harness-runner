@@ -27,6 +27,21 @@ pub fn acquire_removal<T, E, F>(already_open: bool, acquire: F)
     }
 }
 
+/// A missing or unstable guard supplies no evidence. Only the caller
+/// rechecking its own writes receives the observations from that guard.
+pub fn checked_removal<T,F>(stable:Result<(),String>, observe:bool, plain:T, writes:F)
+    -> (out:Result<T,String>)
+    where F:FnOnce()->Result<T,String>,
+    requires stable.is_ok() && observe ==> writes.requires(()),
+    ensures match stable {
+        Err(error) => out == Err::<T,String>(error),
+        Ok(()) => if observe { writes.ensures((),out) } else { out == Ok(plain) },
+    },
+{
+    stable?;
+    if observe { writes() } else { Ok(plain) }
+}
+
 pub const MAX_FRAME: u64 = 128 * 1024 * 1024;
 
 pub enum Frame { End, Invalid, Ready }

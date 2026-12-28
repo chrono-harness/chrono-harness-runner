@@ -73,7 +73,10 @@ enum Operation {
     OpenRemoval {
         paths: Vec<String>,
     },
-    CheckRemoval,
+    CheckRemoval {
+        #[serde(default)]
+        observe_writes: bool,
+    },
     ScopedDescriptors {
         offset: usize,
     },
@@ -315,7 +318,7 @@ impl Drop for Session<'_> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Session<'_> {
-    // verus-boundary 2b1d1e4378e734ba9628b0bd84e0652285cb53484f5de8b05f7b13c74a0cbf12 Adapt tagged JSON requests and live inventory, directory, lease and file handles to the session protocol and retention owners.
+    // verus-boundary 38a6b492f6dac58a4da5da4b0211d8f7488fd05899d5e2d1210bbd3257692995 Adapt tagged JSON requests and live inventory, directory, lease and file handles to the session protocol and retention owners.
     fn apply(
         &mut self,
         op: Operation,
@@ -391,12 +394,11 @@ impl Session<'_> {
                 })?;
                 Ok(json!(self.removal.is_some()))
             }
-            Operation::CheckRemoval => {
-                self.removal
-                    .as_ref()
-                    .ok_or("no removal scope is open")?
-                    .stable()?;
-                Ok(Value::Null)
+            Operation::CheckRemoval { observe_writes } => {
+                let guard = self.removal.as_ref().ok_or("no removal scope is open")?;
+                protocol::checked_removal(guard.stable(), observe_writes, Value::Null, || {
+                    guard.observed_writes()
+                })
             }
             Operation::ScopedDescriptors { offset } => descriptors::send(offset).map(|n| json!(n)),
             Operation::Publication { action } => {
