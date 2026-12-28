@@ -79,6 +79,8 @@ use partition::{Gate, read_access};
 #[doc(hidden)]
 pub use read_access::consumer_read_observed;
 #[cfg(not(verus_keep_ghost))]
+use read_access::{Member, ScopeOwner};
+#[cfg(not(verus_keep_ghost))]
 pub use read_access::{consumer_read_guard, read_guard};
 
 #[cfg(not(verus_keep_ghost))]
@@ -368,50 +370,44 @@ impl Drop for ReadScope {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6ab359bfe07f07bfb7fdb3a4bc04816d7cf61585c603eb302f773b064a12b0ed Bind the caller's filesystem root to the unowned reader in enter_scope.
 pub fn read_scope(root: &Path) -> Result<ReadScope, String> {
-    caller_scope(root, true, None)
+    caller_scope(root, ScopeOwner::Reader)
 }
 /// An orchestrator whose domain owners durably protect existing inputs keeps
 /// only child-produced originals through its report handoff. Child callers
 /// retain their own actual inputs under ordinary read scopes.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8a8fae36ff9a19265a86568f5e718d65b7d138a2fd9c8bd64451ea938a08b3d0 Supply this publication and its inventory root to the outputs-only case of enter_scope.
 pub fn published_output_scope(output: &Publication) -> Result<ReadScope, String> {
-    publication_scope(output, false)
+    caller_scope(&output.inventory.root, ScopeOwner::Outputs(output))
 }
 /// A report owns its consumed originals through durable dependencies. Forward
 /// its single capability instead of one descriptor for every recovery input.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1702b44eeaf80be5e6815cf2350fb1da0be349c08dbd3bf5dc0305a73799d3e6 Supply the reporting publication and its inventory root to the input-retaining case of enter_scope.
 pub fn publication_read_scope(output: &Publication) -> Result<ReadScope, String> {
-    publication_scope(output, true)
+    caller_scope(&output.inventory.root, ScopeOwner::Report(output))
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ef2508e9776d69e3d9c7b2b138319c13711f6efef298cc318307eb2362aa6698 Create the native caller scope and bind the parent lease through confirmed.
-fn publication_scope(output: &Publication, retain_inputs: bool) -> Result<ReadScope, String> {
-    // The parent's capability must survive the Publication value.
-    read_access::confirmed(
-        caller_scope(
-            &output.inventory.root,
-            retain_inputs,
-            Some(output.id.clone()),
-        ),
-        |scope| output.inventory.remember_input_for(&scope.0, &output.lease),
+// verus-boundary ec53ab084d85fbb9ada94ce9bfb2da0dfcf18041f27ffa54e00290defba49507 Canonicalize the filesystem path and supply Rc registration, the thread-local weak list and native lease duplication to enter_scope.
+fn caller_scope(root: &Path, owner: ScopeOwner<&Publication>) -> Result<ReadScope, String> {
+    read_access::enter_scope(
+        fs::canonicalize(root).map_err(|e| e.to_string()),
+        owner,
+        |root, retain_inputs, parent| {
+            let inputs = Rc::new(ReadInputs {
+                root,
+                retain_inputs,
+                publication: parent.map(|output| output.id.clone()),
+                #[cfg(unix)]
+                capabilities: RefCell::new(BTreeMap::new()),
+            });
+            READ_SCOPES.with(|scopes| scopes.borrow_mut().push(Rc::downgrade(&inputs)));
+            ReadScope(inputs)
+        },
+        |output, scope| output.inventory.remember_input_for(&scope.0, &output.lease),
     )
-}
-#[cfg(not(verus_keep_ghost))]
-fn caller_scope(
-    root: &Path,
-    retain_inputs: bool,
-    publication: Option<String>,
-) -> Result<ReadScope, String> {
-    let inputs = Rc::new(ReadInputs {
-        root: fs::canonicalize(root).map_err(|e| e.to_string())?,
-        retain_inputs,
-        publication,
-        #[cfg(unix)]
-        capabilities: RefCell::new(BTreeMap::new()),
-    });
-    READ_SCOPES.with(|scopes| scopes.borrow_mut().push(Rc::downgrade(&inputs)));
-    Ok(ReadScope(inputs))
 }
 #[cfg(not(verus_keep_ghost))]
 fn strict_summaries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
@@ -758,28 +754,22 @@ pub(crate) fn sync_report(path: &Path) -> std::io::Result<()> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Inventory {
+    // verus-boundary 03f36d9920e61e9c9ab7952f25bd60f5a6ce2fbbb4919bdce759d088d071c812 Pass the inventory's canonical path to the same reader registration used by standalone callers.
     pub fn read_scope(&self) -> Result<ReadScope, String> {
         read_scope(&self.root)
     }
-    fn remember_input(&self, lease: &Lease, id: &str) -> Result<(), String> {
-        self.remember_capability(lease, id, false)
-    }
-    fn remember_output(&self, lease: &Lease, id: &str) -> Result<(), String> {
-        self.remember_capability(lease, id, true)
-    }
-    // verus-boundary 1f0da3626d3a3fe05e915d60b8164f23dde36e22e6be0a5b227ad35445cee777 Project live thread-local callers through check_rows, protect_known and forward_scope.
-    fn remember_capability(&self, lease: &Lease, id: &str, produced: bool) -> Result<(), String> {
+    // verus-boundary f4b92e1ebe8cd0619d64692cd37b9198e6979de8570fd4c8fc7f5cfe968d2cea Project live thread-local callers through check_rows and protect_known. Pass path equality, publication IDs and native lease callbacks to forward_member.
+    fn remember_capability(&self, lease: &Lease, member: Member<'_>) -> Result<(), String> {
         use manifest::seal_policy::{check_rows, protect_known};
         READ_SCOPES.with(|scopes| {
             check_rows(scopes.borrow().as_slice(), (), |(), weak| {
                 protect_known(weak.upgrade(), |inputs| {
-                    read_access::forward_scope(
+                    read_access::forward_member(
                         inputs.root == self.root,
                         inputs.retain_inputs,
-                        produced,
+                        member,
                         inputs.publication.as_deref(),
-                        id,
-                        |parent| self.extend_dependency(parent, id),
+                        |parent, id| self.extend_dependency(parent, id),
                         || self.remember_input_for(&inputs, lease),
                     )
                 })
@@ -2192,7 +2182,7 @@ impl Inventory {
     pub fn transfer_consumer(&self, consumer: &Consumer, destination: &str) -> Result<(), String> {
         self.transfer_consumer_to(consumer, destination, None)
     }
-    // verus-boundary ae6ffbc1f4f48f8ec2dc721924cec910a9e8c4d985c5c531db334ab1914dafae Projects live leases, root iterators and file identity to protected_destination and persists the reference set before finish_handoff records each input.
+    // verus-boundary 09730c80b79e69f3d0188a44e461ac03114c8adfab5d5b11b447045d6d5ce837 Projects live leases, root iterators and file identity to protected_destination and persists the reference set before finish_handoff records each input.
     fn transfer_consumer_to(
         &self,
         consumer: &Consumer,
@@ -2275,7 +2265,7 @@ impl Inventory {
             |saved, lease| {
                 let input = locate(&saved.outputs, lease.id(), |o| o.lease_id.as_str())
                     .ok_or("consumer handoff input capability has no original")?;
-                self.remember_input(lease, &input.id)?;
+                self.remember_capability(lease, Member::Input(&input.id))?;
                 Ok(saved)
             },
         )
@@ -4164,27 +4154,20 @@ impl Inventory {
         Ok(())
     }
     /// Actual consumers use a shared capability while reading an original.
+    // verus-boundary 257396cf6bb40108b5e7b99e19ade7440032a5f8666d4310505a8026d6d0f533 Load the addressed ledger and clock. Use active_index for the first matching non-disposing ID and acquire_reader for admission, validation and input handoff.
     pub fn consume(&self, id: &str) -> Result<Lease, String> {
+        use manifest::seal_policy::{active_index, require_object};
         let gate = self.member_gate(&[id.into()], &[])?;
         let l = self.load(&gate)?;
-        let o = l
-            .outputs
-            .iter()
-            .find(|o| o.id == id && o.phase != "disposing")
-            .ok_or("original evidence unavailable or disposed")?;
-        o.admit(now()?)?;
-        let lease = Lease::acquire(
-            &self.directory.join(&o.lease),
-            Some(&o.lease_id),
-            false,
-            false,
-            None,
-        )?
-        .ok_or("original evidence disposal busy")?;
-        self.stable(&gate)?;
-        drop(gate);
-        self.remember_input(&lease, id)?;
-        Ok(lease)
+        let index = require_object(active_index(&l.outputs, id, |o| (&o.id, &o.phase)), || {
+            "original evidence unavailable or disposed".to_string()
+        })?;
+        self.acquire_reader(
+            gate,
+            &l.outputs[index],
+            now()?,
+            "original evidence disposal busy",
+        )
     }
 }
 #[cfg(not(verus_keep_ghost))]
@@ -4563,7 +4546,7 @@ pub(super) fn completed_member_identity(
 
 #[cfg(not(verus_keep_ghost))]
 impl Inventory {
-    // verus-boundary ee92a149a2d4ca95b54bb407105e6b2f85ee7cc6c9b71b209c6c4aa9142c1825 Pass lease acquisition, gate validation and the caller handoff to guarded_lease.
+    // verus-boundary b78302aac15ca1dd13ea652c2d3d4262297b2ae3161adcb339f4acf15e368344 Pass lease acquisition, gate validation and the caller handoff to guarded_lease.
     fn acquire_reader(
         &self,
         gate: Gate,
@@ -4585,7 +4568,7 @@ impl Inventory {
                 )
             },
             |gate| self.stable(&gate),
-            |lease| self.remember_input(lease, &output.id),
+            |lease| self.remember_capability(lease, Member::Input(&output.id)),
         )
     }
 }

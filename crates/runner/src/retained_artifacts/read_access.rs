@@ -169,6 +169,55 @@ pub(crate) fn confirmed<T,V>(result:Result<T,String>, verify:V) -> (out:Result<T
     Ok(value)
 }
 
+/// Only reports have a parent capability. Outputs-only callers must still pin it.
+pub enum ScopeOwner<P> { Reader, Report(P), Outputs(P) }
+
+#[verifier::prophetic]
+pub open spec fn pinned<P,S,H>(parent:P, scope:S, pin:H, result:Result<S,String>) -> bool
+    where H: FnOnce(P,&S) -> Result<(),String>,
+{
+    match result {
+        Err(e) => pin.ensures((parent,&scope),Err(e)),
+        Ok(value) => value == scope && pin.ensures((parent,&scope),Ok(())),
+    }
+}
+
+/// Register the resolved root exactly once. An unpinned report must never escape.
+pub(crate) fn enter_scope<R,P:Copy,S,F,H>(root:Result<R,String>, owner:ScopeOwner<P>,
+    register:F, pin:H) -> (out:Result<S,String>)
+    where F: FnOnce(R,bool,Option<P>) -> S, H: FnOnce(P,&S) -> Result<(),String>,
+    requires root is Ok ==> match owner {
+        ScopeOwner::Reader => register.requires((root->Ok_0,true,None)),
+        ScopeOwner::Report(p) => register.requires((root->Ok_0,true,Some(p)))
+            && forall|s:&S| pin.requires((p,s)),
+        ScopeOwner::Outputs(p) => register.requires((root->Ok_0,false,Some(p)))
+            && forall|s:&S| pin.requires((p,s)),
+    },
+    ensures match root {
+        Err(e) => out == Err::<S,String>(e),
+        Ok(r) => match owner {
+            ScopeOwner::Reader => out is Ok && register.ensures((r,true,None),out->Ok_0),
+            ScopeOwner::Report(p) => exists|s:S| #[trigger] register.ensures((r,true,Some(p)),s)
+                && pinned(p,s,pin,out),
+            ScopeOwner::Outputs(p) => exists|s:S| #[trigger] register.ensures((r,false,Some(p)),s)
+                && pinned(p,s,pin,out),
+        },
+    },
+{
+    let resolved = root?;
+    let (inputs, parent) = match owner {
+        ScopeOwner::Reader => return Ok(register(resolved,true,None)),
+        ScopeOwner::Report(p) => (true,p),
+        ScopeOwner::Outputs(p) => (false,p),
+    };
+    let scope = register(resolved,inputs,Some(parent));
+    assert(register.ensures((resolved,inputs,Some(parent)),scope));
+    let status = pin(parent,&scope);
+    assert(pin.ensures((parent,&scope),status));
+    status?;
+    Ok(scope)
+}
+
 pub(crate) fn active_scope(same:bool, strong:usize) -> (keep:bool)
     ensures keep == (!same && strong > 0),
 {
@@ -195,6 +244,39 @@ pub(crate) fn forward_scope<'a,D,H>(same_root:bool, retain_inputs:bool, produced
         Some(_) => Ok(()),
         None => hold(),
     }
+}
+
+/// Keep the identity attached to the operation that supplied it.
+#[derive(Clone, Copy)]
+pub enum Member<'a> { Input(&'a str), Output(&'a str) }
+
+pub open spec fn member_id<'a>(member:Member<'a>) -> &'a str {
+    match member { Member::Input(id) => id, Member::Output(id) => id }
+}
+
+pub(crate) fn forward_member<'a,'b,D,H>(same_root:bool, retain_inputs:bool, member:Member<'b>,
+    publication:Option<&'a str>, depend:D, hold:H) -> (out:Result<(),String>)
+    where D:FnOnce(&'a str,&'b str) -> Result<(),String>, H:FnOnce() -> Result<(),String>,
+    requires same_root && (retain_inputs || member is Output) && publication is Some
+            && publication->Some_0@ != member_id(member)@
+            ==> depend.requires((publication->Some_0,member_id(member))),
+        same_root && (retain_inputs || member is Output) && publication is None ==> hold.requires(()),
+    ensures if !same_root || (!retain_inputs && member is Input) { out is Ok }
+        else { match publication {
+            Some(p) => if p@ == member_id(member)@ { out is Ok }
+                else { depend.ensures((p,member_id(member)),out) },
+            None => hold.ensures((),out),
+        } },
+{
+    let (id,produced) = match member {
+        Member::Input(id) => (id,false),
+        Member::Output(id) => (id,true),
+    };
+    forward_scope(same_root,retain_inputs,produced,publication,id,
+        |parent:&'a str| -> (r:Result<(),String>)
+            requires depend.requires((parent,id)),
+            ensures depend.ensures((parent,id),r),
+        { depend(parent,id) },hold)
 }
 
 pub(crate) fn reserve_capability<T,D,I>(present:bool, used:usize, maximum:usize,

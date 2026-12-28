@@ -103,6 +103,56 @@ fn report_and_direct_reader_use_different_protection() {
     assert(child is Err && child->Err_0@ == "edge"@ && direct is Err && direct->Err_0@ == "fd"@);
 }
 
+fn scope_registration_requires_the_exact_parent_and_resolved_root() {
+    let missing = enter_scope(Err::<u8,String>("root".to_string()), ScopeOwner::Report(9u8),
+        |_:u8,_:bool,_:Option<u8>| -> u8 requires false, { panic!() },
+        |_:u8,_:&u8| -> Result<(),String> requires false, { panic!() });
+    assert(missing is Err && missing->Err_0@ == "root"@);
+
+    let caller = enter_scope(Ok(5u8), ScopeOwner::<u8>::Reader,
+        |r:u8,keep:bool,parent:Option<u8>| -> (s:u8)
+            requires r == 5 && keep && parent is None, ensures s == 7, { 7 },
+        |_:u8,_:&u8| -> Result<(),String> requires false, { panic!() });
+    assert(caller == Ok::<u8,String>(7));
+
+    let read = enter_scope(Ok(6u8), ScopeOwner::Report(8u8),
+        |r:u8,keep:bool,parent:Option<u8>| -> (s:u8)
+            requires r == 6 && keep && parent == Some(8u8), ensures s == 10, { 10 },
+        |p:u8,s:&u8| -> (v:Result<(),String>)
+            requires p == 8, ensures v.is_ok() == (*s == 10),
+            { if *s == 10 { Ok(()) } else { Err("wrong scope".to_string()) } });
+    assert(read == Ok::<u8,String>(10));
+
+    let output = enter_scope(Ok(3u8), ScopeOwner::Outputs(4u8),
+        |r:u8,keep:bool,parent:Option<u8>| -> (s:u8)
+            requires r == 3 && !keep && parent == Some(4u8), ensures s == 5, { 5 },
+        |p:u8,s:&u8| -> (v:Result<(),String>)
+            requires p == 4,
+            ensures v is Err && (*s == 5 ==> v->Err_0@ == "lease"@),
+            { Err("lease".to_string()) });
+    assert(output is Err && output->Err_0@ == "lease"@);
+}
+
+fn scope_members_forward_only_the_covered_id() {
+    let no_edge = |_:&str,_:&str| -> Result<(),String> requires false, { panic!() };
+    let no_fd = || -> Result<(),String> requires false, { panic!() };
+    let edge = |parent:&str,child:&str| -> (v:Result<(),String>)
+        requires parent@ == "parent"@ && child@ == "child"@,
+        ensures v is Err && v->Err_0@ == "dependency"@, { Err("dependency".to_string()) };
+    let skipped = forward_member(true,false,Member::Input("child"),Some("parent"),no_edge,no_fd);
+    let child = forward_member(true,false,Member::Output("child"),Some("parent"),edge,no_fd);
+    let read = forward_member(true,true,Member::Input("child"),Some("parent"),edge,no_fd);
+    let foreign = forward_member(false,true,Member::Output("child"),Some("parent"),no_edge,no_fd);
+    let own = forward_member(true,false,Member::Output("parent"),Some("parent"),no_edge,no_fd);
+    let direct = forward_member(true,true,Member::Input("child"),None,no_edge,
+        || -> (v:Result<(),String>) ensures v is Err && v->Err_0@ == "capacity"@,
+            { Err("capacity".to_string()) });
+    assert(skipped is Ok && own is Ok && foreign is Ok);
+    assert(read is Err && read->Err_0@ == "dependency"@);
+    assert(child is Err && child->Err_0@ == "dependency"@);
+    assert(direct is Err && direct->Err_0@ == "capacity"@);
+}
+
 fn inherited_descriptors_require_exact_identity() {
     let ids = vec!["1:17".to_string(),"1:12".to_string()];
     let expected = child::inherited_capability(&ids,"1:12");
