@@ -449,6 +449,157 @@ fn an_original_requires_the_complete_digest_and_declared_length() {
     expect_true(!policy::blob_matches("abc", 2, "abc0", 2));
 }
 
+#[cfg(verus_keep_ghost)]
+fn context_is_optional_but_never_follows_a_failed_report(
+    reads: Result<(), String>, report: Result<policy::prepared_artifacts::Original, String>,
+    context: Option<Result<(), String>>, reply: Result<(), String>,
+) {
+    use policy::prepared_artifacts::{verify_originals, Original};
+    let out = verify_originals(reads,
+        || -> (r: Result<Original, String>)
+            requires reads is Ok, ensures r == report,
+        { report },
+        context, (),
+        |_: (), c: Result<(), String>| -> (r: Result<(), String>)
+            requires reads is Ok, report is Ok, context == Some(c),
+            ensures r == c,
+        { c },
+        |_: (), o: Original| -> (r: Result<(), String>)
+            requires reads is Ok, report == Ok::<Original, String>(o),
+                context is None || context == Some(Ok::<(), String>(())),
+            ensures r == reply,
+        { reply });
+    proof {
+        if reads is Err { assert(out == reads); }
+        else if report is Err { assert(out == Err::<(), String>(report->Err_0)); }
+        else if context is Some && context->Some_0 is Err { assert(out == context->Some_0); }
+        else { assert(out == reply); }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn declared_read_fails_before_the_next_duplicate(
+    a: policy::prepared_artifacts::Original, b: policy::prepared_artifacts::Original, fail_read: bool,
+) {
+    use policy::prepared_artifacts::{read_declared, read_prefix, Original};
+    let rows = [a, b];
+    let register = |seen: bool, _path: &String| -> (out: (bool, bool))
+        ensures out == (true, !seen),
+    { (true, !seen) };
+    let read = |state: bool, _row: &Original| -> (out: Result<bool, String>)
+        ensures if fail_read { out matches Err(e) && e@ == "unreadable"@ } else { out == Ok::<bool, String>(state) },
+    { if fail_read { Err("unreadable".to_string()) } else { Ok(state) } };
+    let result = read_declared(&rows, false, register, read);
+    proof {
+        reveal_with_fuel(read_prefix, 3);
+        if fail_read { assert(result matches Err(e) && e@ == "unreadable"@); }
+        else { assert(result matches Err(e) && e@ == "duplicate original evidence path"@); }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn report_requires_both_address_fields(row: policy::prepared_artifacts::Original) {
+    use policy::prepared_artifacts::required_report;
+    let rows = [row];
+    let path = rows[0].path.as_str();
+    let digest = rows[0].sha256.as_str();
+    let absent = required_report(&rows, None, None);
+    assert(absent matches Err(e) && e@ == "original producer report missing"@);
+    let incomplete = required_report(&rows, Some(path), None);
+    assert(incomplete matches Err(e) && e@ == "original producer report digest missing"@);
+    let matching = required_report(&rows, Some(path), Some(digest));
+    assert(matching matches Ok(o) && o.path@ == path@ && o.sha256@ == digest@);
+    let unlisted = required_report(&[], Some(path), Some(digest));
+    assert(unlisted matches Err(e) && e@ == "producer report missing from original evidence closure"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn a_missing_last_reference_invalidates_the_report(
+    declared: policy::prepared_artifacts::Original, first: policy::prepared_artifacts::Original,
+    last: policy::prepared_artifacts::Original,
+)
+    requires declared.path@ == first.path@, declared.sha256@ == first.sha256@,
+        last.path@ == first.path@, last.sha256@ != first.sha256@,
+{
+    use policy::prepared_artifacts::check_references;
+    let rows = [declared];
+    let empty = check_references(&rows, &[]);
+    assert(empty is Ok);
+    let refs = [first, last];
+    let result = check_references(&rows, &refs);
+    assert(result matches Err(e) && e@ == "producer original evidence closure incomplete"@) by {
+        assert(refs@[1] == last);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn context_checks_short_circuit_before_decoding(
+    o: policy::prepared_artifacts::Original, raw: &[u8], present: bool, value: Vec<u8>, expected: &str,
+) {
+    use policy::prepared_artifacts::{check_context, Original};
+    let result = check_context(present, &o, raw, expected,
+        |original: &Original| -> (r: Result<Vec<u8>, String>)
+            requires present, *original == o, ensures r == Ok::<Vec<u8>, String>(value),
+        { Ok(value) },
+        |b: &[u8]| -> (r: String)
+            requires present, value@ == raw@, b@ == raw@, ensures r@ == "file"@,
+        { "file".to_string() },
+        |b: &[u8]| -> (r: Result<String, String>)
+            requires present, value@ == raw@, b@ == raw@, o.sha256@ == "file"@,
+            ensures r matches Ok(id) && id@ == "document"@,
+        { Ok("document".to_string()) });
+    proof {
+        if present && value@ == raw@ && o.sha256@ == "file"@ && expected@ == "document"@ {
+            assert(result is Ok);
+        } else {
+            assert(result matches Err(e) && e@ == "prepared context raw/semantic identity mismatch"@);
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn context_keeps_read_and_parse_errors(
+    o: policy::prepared_artifacts::Original, raw: &[u8], value: Vec<u8>, failure: String, missing: bool,
+)
+    requires raw@ == value@,
+{
+    use policy::prepared_artifacts::{check_context, Original};
+    let result = check_context(true, &o, raw, "",
+        |row: &Original| -> (r: Result<Vec<u8>, String>)
+            requires *row == o,
+            ensures if missing { r matches Err(e) && e@ == failure@ }
+                else { r == Ok::<Vec<u8>, String>(value) },
+        { if missing { Err(failure.clone()) } else { Ok(value) } },
+        |b: &[u8]| -> (r: String)
+            requires !missing, b@ == raw@, ensures r@ == o.sha256@,
+        { o.sha256.clone() },
+        |b: &[u8]| -> (r: Result<String, String>)
+            requires !missing, b@ == raw@, ensures r matches Err(e) && e@ == failure@,
+        { Err(failure.clone()) });
+    assert(result matches Err(e) && e@ == failure@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn original_membership_cannot_mix_path_and_hash(
+    first: policy::prepared_artifacts::Original, last: policy::prepared_artifacts::Original,
+    wanted: policy::prepared_artifacts::Original,
+)
+    requires first.path@ == wanted.path@, last.sha256@ == wanted.sha256@,
+{
+    use policy::prepared_artifacts::declared_original;
+    let rows = [first, last];
+    let listed = declared_original(&rows, &wanted);
+    assert(listed == (first.sha256@ == wanted.sha256@ || last.path@ == wanted.path@));
+}
+
+#[cfg(verus_keep_ghost)]
+fn changed_observation_blocks_reference_decoding(same: bool, reply: Result<(), String>) {
+    let result = policy::prepared_artifacts::check_observation(same,
+        || -> (r: Result<(), String>) requires same, ensures r == reply, { reply });
+    if same { assert(result == reply); }
+    else { assert(result matches Err(e) && e@ == "current observation differs from original producer report"@); }
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn bounded_originals_require_the_digest_up_to_and_including_64_mib() {
     let same = || -> (matches: bool) ensures matches { true };

@@ -3527,6 +3527,127 @@ fn scoped_signal_termination_reports_the_process_failure_before_empty_json() {
 }
 
 #[test]
+fn prepared_context_original_checks_the_retained_bytes_and_canonical_document() {
+    use chrono_harness::prepared::{self, Context, Original, PreparedCheck};
+    use chrono_harness::sha256;
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join(".chrono-harness/state")).unwrap();
+    let write = |name: &str, raw: &[u8]| {
+        let path = format!(".chrono-harness/state/{name}");
+        fs::write(root.join(&path), raw).unwrap();
+        Original {
+            path,
+            sha256: sha256(raw),
+        }
+    };
+    let raw = br#"{ "z": 0, "a": true }"#;
+    let semantic = sha256(br#"{"a":true,"z":0}"#);
+    let context = write("context.json", raw);
+    assert_ne!(context.sha256, semantic);
+    let report = write("report.json", br#"{"current_observation":{"stamp":"one"}}"#);
+    let mut p = PreparedCheck {
+        schema: prepared::RESPONSE.into(),
+        request_sha256: "a".repeat(64),
+        source: "local".into(),
+        profile: "profile.json".into(),
+        base: Some("b".repeat(40)),
+        candidate: "c".repeat(40),
+        initial: false,
+        context: Some(Context {
+            path: context.path.clone(),
+            raw: raw.to_vec(),
+            sha256: context.sha256.clone(),
+            semantic_digest: semantic.clone(),
+        }),
+        scope: None,
+        evidence: json!({"report_path": report.path, "report_sha256": report.sha256,
+            "current_observation": {"stamp": "one"}}),
+        originals: vec![report, context.clone()],
+    };
+    let check = |p: &PreparedCheck| prepared::validate_originals(&root, p, None);
+    check(&p).unwrap();
+    let mismatch = "prepared context raw/semantic identity mismatch";
+    p.context.as_mut().unwrap().semantic_digest = context.sha256.clone();
+    assert_eq!(check(&p).unwrap_err(), mismatch);
+    p.context.as_mut().unwrap().semantic_digest = semantic;
+    p.context.as_mut().unwrap().raw = br#"{"a":true,"z":0}"#.to_vec();
+    assert_eq!(check(&p).unwrap_err(), mismatch);
+    p.context.as_mut().unwrap().raw = raw.to_vec();
+    p.evidence["current_observation"]["stamp"] = json!("two");
+    assert_eq!(
+        check(&p).unwrap_err(),
+        "current observation differs from original producer report"
+    );
+    p.originals.pop();
+    assert_eq!(check(&p).unwrap_err(), mismatch);
+    p.originals.push(context);
+    p.evidence["current_observation"]["stamp"] = json!("one");
+    check(&p).unwrap();
+
+    // A matching report path alone cannot authorize a different original.
+    p.evidence["report_sha256"] = json!(p.originals[1].sha256);
+    assert_eq!(
+        check(&p).unwrap_err(),
+        "producer report missing from original evidence closure"
+    );
+    p.evidence["report_sha256"] = Value::Null;
+    assert_eq!(
+        check(&p).unwrap_err(),
+        "original producer report digest missing"
+    );
+    p.evidence["report_path"] = Value::Null;
+    assert_eq!(check(&p).unwrap_err(), "original producer report missing");
+
+    let mut absent = p.originals[1].clone();
+    absent.sha256 = p.originals[0].sha256.clone();
+    let report = write(
+        "report.json",
+        &serde_json::to_vec(&json!({
+            "current_observation": {"stamp":"two"},
+            "originals": [p.originals[1], absent]
+        }))
+        .unwrap(),
+    );
+    p.evidence["report_path"] = json!(report.path);
+    p.evidence["report_sha256"] = json!(report.sha256);
+    p.originals[0] = report;
+    assert_eq!(
+        check(&p).unwrap_err(),
+        "current observation differs from original producer report"
+    );
+    p.evidence["current_observation"]["stamp"] = json!("two");
+    assert_eq!(
+        check(&p).unwrap_err(),
+        "producer original evidence closure incomplete"
+    );
+    p.originals.push(absent);
+    assert_eq!(check(&p).unwrap_err(), "duplicate original evidence path");
+    p.originals[0].sha256 = "d".repeat(64);
+    assert_eq!(
+        check(&p).unwrap_err(),
+        format!("original evidence digest mismatch: {}", p.originals[0].path)
+    );
+
+    // A missing list is allowed. An explicit null cannot be decoded as a list.
+    p.context = None;
+    p.originals.clear();
+    let report = write("report.json", br#"{"current_observation":{"stamp":"two"}}"#);
+    p.evidence["report_sha256"] = json!(report.sha256);
+    p.originals.push(report);
+    check(&p).unwrap();
+    let report = write(
+        "report.json",
+        br#"{"current_observation":{"stamp":"two"},"originals":null}"#,
+    );
+    p.evidence["report_sha256"] = json!(report.sha256);
+    p.originals[0] = report;
+    let err = check(&p).unwrap_err();
+    assert!(err.contains("null") && err.contains("sequence"), "{err}");
+}
+
+#[test]
 fn prepared_initial_identity_requires_the_explicit_profile_and_standalone_scope() {
     use chrono_harness::prepared::{self, InputRequest, PreparedCheck, ProfileBinding, Selection};
     let mut request = InputRequest {

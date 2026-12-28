@@ -51,7 +51,7 @@ pub use units::{
 
 #[cfg(verus_keep_ghost)]
 #[path = "../prepared_artifacts.rs"]
-mod prepared_artifacts;
+pub(crate) mod prepared_artifacts;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::prepared::bounded_original;
 #[cfg(verus_keep_ghost)]
