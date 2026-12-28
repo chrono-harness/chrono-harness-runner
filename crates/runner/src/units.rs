@@ -624,12 +624,9 @@ pub fn artifact_path(path: &str) -> Result<(), String> {
 
 #[cfg(not(verus_keep_ghost))]
 impl Scope {
+    // verus-boundary 3915267d64e20b8a62651b6d3c81deee96fbdec9e3481a4d8922772b8d4008b2 Decode the integer schema version in the JSON profile for profile_argv.
     pub fn contract_argv(&self, profile: &serde_json::Value) -> Vec<String> {
-        if profile["schema_version"] == 5 {
-            self.short_argv()
-        } else {
-            self.argv().to_vec()
-        }
+        self.profile_argv(profile["schema_version"].as_i64())
     }
 
     pub fn report_path(&self, c: &CheckConfig) -> Result<String, String> {

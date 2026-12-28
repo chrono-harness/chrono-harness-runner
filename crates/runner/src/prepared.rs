@@ -146,30 +146,7 @@ pub struct Canonical {
     pub participation: Option<Action>,
 }
 #[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum Selection {
-    All,
-    Unit { unit: String },
-    Collect,
-}
-#[cfg(not(verus_keep_ghost))]
-impl Selection {
-    pub fn argv(&self) -> Vec<String> {
-        match self {
-            Self::All => vec![],
-            Self::Unit { unit } => vec!["--unit".into(), unit.clone()],
-            Self::Collect => vec!["--collect".into()],
-        }
-    }
-    pub fn matches(&self, scope: &Option<units::Scope>) -> bool {
-        match (self, scope) {
-            (Self::All, None) | (Self::Collect, Some(units::Scope::Collect { .. })) => true,
-            (Self::Unit { unit: a }, Some(units::Scope::Unit { unit: b })) => a == b,
-            _ => false,
-        }
-    }
-}
+pub use crate::verified_status::scopes::Selection;
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -224,12 +201,13 @@ pub struct PreparedCheck {
 }
 #[cfg(not(verus_keep_ghost))]
 impl InputRequest {
+    // verus-boundary c0bc81b1b4306610e2b5374b163403552cccadf8a19b980b55f8057141f6acb7 Project the request paths and unscoped match into select_request_profile and own its error.
     pub fn profile_for(&self, initial: bool) -> Result<&str, String> {
         crate::verified_git_binding::select_request_profile(
             &self.profile,
             self.initial_profile.as_ref().map(|p| p.path.as_str()),
             initial,
-            self.selection == Selection::All,
+            self.selection.matches(&None),
         )
         .map_err(String::from)
     }
@@ -867,7 +845,6 @@ pub fn validate_result_identity(req: &InputRequest, p: &PreparedCheck) -> Result
             p.scope.is_some(),
         )
         || !req.selection.matches(&p.scope)
-        || !p.evidence.is_object()
         || p.evidence.as_object().is_none_or(|o| o.is_empty())
     {
         return Err("prepared check identity/scope mismatch".into());
@@ -889,10 +866,6 @@ pub fn validate_result(req: &InputRequest, p: &PreparedCheck) -> Result<(), Stri
         {
             return Err("original evidence outside selected native upload root".into());
         }
-    }
-    facts::full_oid(&p.candidate)?;
-    if let Some(b) = &p.base {
-        facts::full_oid(b)?;
     }
     if p.initial {
         let reader = facts::Reader::for_config(&req.host_root, &req.host_config)?;

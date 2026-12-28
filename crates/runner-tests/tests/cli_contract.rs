@@ -2161,6 +2161,80 @@ fn prepared_request_preserves_first_policy_failure_and_both_profiles() {
 }
 
 #[test]
+fn prepared_selection_distinguishes_request_and_manifest_arguments() {
+    use chrono_harness::{prepared::Selection, units::Scope};
+    let text = " 任务\0é ";
+    let unit = Scope::Unit { unit: text.into() };
+    let collect = Scope::Collect {
+        manifest: text.into(),
+    };
+    for (wire, expected, args) in [
+        (json!({"kind":"all"}), Selection::All, vec![]),
+        (
+            json!({"kind":"unit","unit":text}),
+            Selection::Unit { unit: text.into() },
+            vec!["--unit", text],
+        ),
+        (
+            json!({"kind":"collect"}),
+            Selection::Collect,
+            vec!["--collect"],
+        ),
+    ] {
+        let request: Selection = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(request, expected);
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+        assert_eq!(request.argv(), args);
+        assert_eq!(request.matches(&None), request == Selection::All);
+        assert_eq!(request.matches(&Some(unit.clone())), args.len() == 2);
+        assert_eq!(
+            request.matches(&Some(collect.clone())),
+            request == Selection::Collect
+        );
+        assert!(!request.matches(&Some(Scope::Unit {
+            unit: " 任务\0É ".into()
+        })));
+    }
+    assert!(
+        serde_json::from_value::<Selection>(json!({"kind":"unit","unit":"a","manifest":"b"}))
+            .is_err()
+    );
+    for (profile, expected) in [
+        (json!({"schema_version":5}), vec!["--collect"]),
+        (json!({"schema_version":4}), vec!["--collect", text]),
+        (json!({"schema_version":"5"}), vec!["--collect", text]),
+        (json!({"schema_version":5.0}), vec!["--collect", text]),
+        (json!({}), vec!["--collect", text]),
+    ] {
+        assert_eq!(unit.contract_argv(&profile), ["--unit", text]);
+        assert_eq!(collect.contract_argv(&profile), expected);
+    }
+}
+
+#[test]
+fn prepared_selection_rejects_extra_arguments_before_reading_policy() {
+    let usage = "short check accepts only check, check --unit ID, or check --collect";
+    for (args, message) in [
+        (&["check", "--unit"][..], usage),
+        (&["check", "--unit", "x", "extra"], usage),
+        (&["check", "--collect", "manifest"], usage),
+        (
+            &["check", "--config", "x", "--unit", "a", "--collect", "b"],
+            "unit and collect are mutually exclusive",
+        ),
+        (
+            &["check", "--config", "x", "--config"],
+            "duplicate argument --config",
+        ),
+    ] {
+        let result = chrono_harness::dispatch_observed(args, Value::Null);
+        assert_eq!(result.exit_code, 2);
+        assert!(result.stdout.is_empty());
+        assert_eq!(result.stderr, format!("E_CHECK: {message}\n"));
+    }
+}
+
+#[test]
 fn short_scopes_read_units_from_the_selected_platform_policy() {
     let dir = tempfile::tempdir().unwrap();
     let policy_dir = dir.path().join(".chrono-harness");
@@ -3706,9 +3780,9 @@ fn prepared_initial_identity_requires_the_explicit_profile_and_standalone_scope(
     ] {
         request.selection = selection;
         result.request_sha256 = chrono_harness::sha256(&serde_json::to_vec(&request).unwrap());
-        assert!(
-            prepared::validate_result_identity(&request, &result).is_err(),
-            "initial is a standalone inventory"
+        assert_eq!(
+            prepared::validate_result_identity(&request, &result).unwrap_err(),
+            "initial inventory requires the standalone bare check"
         );
     }
     request.selection = Selection::All;
@@ -3721,6 +3795,36 @@ fn prepared_initial_identity_requires_the_explicit_profile_and_standalone_scope(
     );
     result.profile = request.profile.clone();
     prepared::validate_result_identity(&request, &result).unwrap();
+    for candidate in [true, false] {
+        let mut invalid = result.clone();
+        if candidate {
+            invalid.candidate = "0".repeat(40);
+        } else {
+            invalid.base = Some("A".repeat(40));
+        }
+        assert_eq!(
+            prepared::validate_result(&request, &invalid).unwrap_err(),
+            "expected full nonzero lowercase commit OID"
+        );
+        for evidence in [json!({}), json!([]), Value::Null] {
+            invalid.evidence = evidence;
+            assert_eq!(
+                prepared::validate_result(&request, &invalid).unwrap_err(),
+                "prepared check identity/scope mismatch"
+            );
+        }
+    }
+    let mut scoped = request.clone();
+    scoped.selection = Selection::Unit { unit: "api".into() };
+    let mut receipt = result.clone();
+    receipt.request_sha256 = chrono_harness::sha256(&serde_json::to_vec(&scoped).unwrap());
+    for name in ["api", "app"] {
+        receipt.scope = Some(chrono_harness::units::Scope::Unit { unit: name.into() });
+        assert_eq!(
+            prepared::validate_result_identity(&scoped, &receipt).is_ok(),
+            name == "api"
+        );
+    }
     request.initial_profile.as_mut().unwrap().sha256 = "4".repeat(64);
     assert!(
         prepared::validate_result_identity(&request, &result).is_err(),
