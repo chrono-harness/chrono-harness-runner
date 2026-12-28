@@ -2590,6 +2590,7 @@ fn expect_order(actual: Ordering, expected: Ordering)
 }
 
 fn scope_preserves_full_text(text: &str) {
+    use policy::scopes::Selection;
     let unit = policy::scopes::Scope::Unit { unit: text.to_owned() };
     let collect = policy::scopes::Scope::Collect { manifest: text.to_owned() };
     let cloned_unit = unit.clone();
@@ -2612,6 +2613,16 @@ fn scope_preserves_full_text(text: &str) {
     expect_status_true(scope_text::equal_text(short_collect[0].as_str(), "--collect"));
     expect_status_true(scope_text::equal_text(full_collect[0].as_str(), "--collect"));
     expect_status_true(scope_text::equal_text(full_collect[1].as_str(), text));
+    let request = Selection::Unit { unit: text.to_owned() };
+    let args = request.argv();
+    expect_status_true(args.len() == 2);
+    expect_status_text(args[0].as_str(), "--unit");
+    expect_status_text(args[1].as_str(), text);
+    expect_status_true(!request.matches(&None));
+    expect_status_true(request.matches(&Some(unit)));
+    expect_status_true(!request.matches(&Some(cloned_collect)));
+    expect_status_true(Selection::Collect.matches(&Some(collect)));
+    expect_status_true(!Selection::Collect.matches(&Some(cloned_unit)));
 }
 
 fn distinct_scope_texts(first: &str, second: &str)
@@ -2625,6 +2636,8 @@ fn distinct_scope_texts(first: &str, second: &str)
     expect_status_true(!b.eq(&a));
     expect_status_true(!c.eq(&d));
     expect_status_true(!d.eq(&c));
+    let request = policy::scopes::Selection::Unit { unit: first.to_owned() };
+    expect_status_true(!request.matches(&Some(b)));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]

@@ -2334,32 +2334,17 @@ pub fn dispatch_observed(args: &[&str], entry: Value) -> CliOutput {
 }
 #[cfg(not(verus_keep_ghost))]
 fn check(args: &[&str], entry: Value) -> Result<CliOutput, String> {
-    if args.is_empty() || args == ["--collect"] || matches!(args, ["--unit", _]) {
+    let output = |(exit_code, stdout)| CliOutput {
+        exit_code,
+        stdout,
+        stderr: String::new(),
+    };
+    if let Some(selection) = prepared::Selection::from_short_args(args) {
         let root = fs::canonicalize(std::env::current_dir().map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         if let Some(result) = prepared::participate(&root, args)? {
             return Ok(result);
         }
-    }
-    check_unmanaged(args, entry).map(|(exit_code, stdout)| CliOutput {
-        exit_code,
-        stdout,
-        stderr: String::new(),
-    })
-}
-#[cfg(not(verus_keep_ghost))]
-fn check_unmanaged(args: &[&str], entry: Value) -> Result<(u8, String), String> {
-    if args.is_empty() || args == ["--collect"] || matches!(args, ["--unit", _]) {
-        let root = fs::canonicalize(std::env::current_dir().map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        let selection = match args {
-            [] => prepared::Selection::All,
-            ["--collect"] => prepared::Selection::Collect,
-            ["--unit", unit] => prepared::Selection::Unit {
-                unit: (*unit).into(),
-            },
-            _ => unreachable!(),
-        };
         let _read_scope = retained_artifacts::retention::read_scope(&root)?;
         let (req, p, binding) = prepared::prepare(&root, selection)?;
         let retention = prepared::retention_directory(&req);
@@ -2381,7 +2366,7 @@ fn check_unmanaged(args: &[&str], entry: Value) -> Result<(u8, String), String> 
                     short_console::projection_fallback(code, &report, &projection_error)
                 }
             };
-            (code, console)
+            output((code, console))
         });
         return result.map_err(|error| {
             match prepared::retain_original(&root, &retention, "check-error", error.as_bytes()) {
@@ -2473,6 +2458,7 @@ fn check_unmanaged(args: &[&str], entry: Value) -> Result<(u8, String), String> 
         entry,
         None,
     )
+    .map(output)
 }
 #[allow(clippy::too_many_arguments)]
 #[cfg(not(verus_keep_ghost))]
