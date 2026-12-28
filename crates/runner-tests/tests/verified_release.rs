@@ -356,6 +356,87 @@ fn local_collection_alone_requires_two_ordered_producers() {
     expect_true(ordinary == 1 && ci_all == 1 && ci_collection == 1);
 }
 
+#[cfg(verus_keep_ghost)]
+fn malformed_blobs_cannot_request_a_relative_path(b: policy::blobs::Blob, error: String)
+    requires b.schema@ != "chrono-retained-blob/v1"@
+        || !identifiers::digest_format(vstd::utf8::encode_utf8(b.sha256@)),
+{
+    use policy::blobs::admit_blob;
+    let skip = |_: &str| -> (r: Result<(), String>) requires false, { Ok(()) };
+    let decoded = admit_blob(Err(error), skip);
+    assert(decoded == Err::<policy::blobs::Blob, String>(error));
+    let invalid = admit_blob(Ok(b), skip);
+    assert(invalid is Err && invalid->Err_0@ == "external artifact schema/digest"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn storage_requires_both_relative_admission_and_state_prefix(b: policy::blobs::Blob, fail: bool)
+    requires b.schema@ == "chrono-retained-blob/v1"@,
+        identifiers::digest_format(vstd::utf8::encode_utf8(b.sha256@)),
+{
+    let out = policy::blobs::admit_blob(Ok(b), |path: &str| -> (r: Result<(), String>)
+        requires path@ == b.storage@,
+        ensures if fail { r is Err && r->Err_0@ == "relative"@ } else { r is Ok },
+        { if fail { Err("relative".to_string()) } else { Ok(()) } });
+    proof {
+        if fail {
+            assert(out is Err && out->Err_0@ == "relative"@);
+        } else if policy::units::byte_prefix(vstd::utf8::encode_utf8(b.storage@),
+            vstd::utf8::encode_utf8(".chrono-harness/state/"@))
+        {
+            assert(out == Ok::<policy::blobs::Blob, String>(b));
+        } else {
+            assert(out is Err && out->Err_0@ ==
+                "unit reports and collection manifests must reside in .chrono-harness/state/"@);
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn inline_and_invalid_originals_never_consult_the_enclosing_map() {
+    use policy::blobs::{Blob, resolve_entry};
+    let skip = |_: &u8, _: &str| -> (r: Option<&u8>) requires false, { None };
+    let inline = resolve_entry(&1u8, false, Some(&2u8),
+        |_: &u8| -> (r: Result<Blob, String>) requires false, { Err(String::new()) }, skip);
+    assert(inline == Ok::<&u8, String>(&1u8));
+    let first = resolve_entry(&1u8, true, Some(&2u8), |_: &u8| -> (r: Result<Blob, String>)
+        ensures r is Err && r->Err_0@ == "bad source"@, { Err("bad source".to_string()) }, skip);
+    assert(first is Err && first->Err_0@ == "bad source"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn nested_identity_uses_the_selected_bytes(first: &str, second: &str, len: u64, size: u64,
+    found: bool, invalid: bool)
+{
+    use policy::blobs::{Blob, resolve_entry};
+    let selected = 3u8;
+    let result = resolve_entry(&1u8, true, Some(&2u8),
+        |v: &u8| -> (r: Result<Blob, String>)
+            ensures if *v == 3 && invalid { r is Err && r->Err_0@ == "bad replacement"@ }
+                else { r is Ok && r->Ok_0.storage@ == "address"@
+                    && r->Ok_0.sha256@ == (if *v == 1 { first@ } else { second@ })
+                    && r->Ok_0.length == (if *v == 1 { len } else { size }) },
+        {
+            if *v == 3 && invalid { return Err("bad replacement".to_string()); }
+            Ok(Blob { schema: String::new(), storage: "address".to_string(),
+                sha256: (if *v == 1 { first } else { second }).to_string(),
+                length: if *v == 1 { len } else { size } })
+        },
+        |map: &u8, address: &str| -> (r: Option<&u8>)
+            requires *map == 2, address@ == "address"@,
+            ensures r == (if found { Some(&selected) } else { None }),
+        { if found { Some(&selected) } else { None } });
+    if !found {
+        assert(result is Err && result->Err_0@ == "missing nested original artifact "@ + "address"@);
+    } else if invalid {
+        assert(result is Err && result->Err_0@ == "bad replacement"@);
+    } else if first == second && len == size {
+        assert(result == Ok::<&u8, String>(&selected));
+    } else {
+        assert(result is Err && result->Err_0@ == "nested original artifact identity differs"@);
+    }
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn an_original_requires_the_complete_digest_and_declared_length() {
     proof { reveal_strlit("Abc"); reveal_strlit("abc"); reveal_strlit("abc0");
@@ -1992,4 +2073,157 @@ fn replay_or_missing_observation_keeps_the_current_original() {
     expect_true(valid_state && !unknown_write);
 }
 
+}
+
+#[cfg(not(verus_keep_ghost))]
+mod originals {
+    use chrono_harness::prepared::ArtifactTransport;
+    use chrono_harness::retained_artifacts::{
+        ArtifactCollection, bytes, copy_to, identity, resolve_map, transport_map,
+    };
+    use serde_json::{Value, json};
+
+    const KEY: &str = ".chrono-harness/state/unit/result";
+    const STORED: &str = ".chrono-harness/state/unit/blob";
+    const MOVED: &str = ".chrono-harness/state/upload/blob";
+    const INVALID: &str = "external artifact schema/digest";
+
+    fn original() -> Value {
+        json!({
+            "schema": "chrono-retained-blob/v1", "storage": STORED,
+            "sha256": "0123456789abcdef".repeat(4), "length": 3
+        })
+    }
+
+    fn upload() -> ArtifactTransport {
+        ArtifactTransport {
+            source_directory: ".chrono-harness/state/unit/".into(),
+            directory: ".chrono-harness/state/upload/".into(),
+        }
+    }
+
+    #[test]
+    fn invalid_schema_precedes_bad_storage_and_io_for_all_readers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut bad = original();
+        bad["schema"] = json!("chrono-retained-blob/v2");
+        bad["storage"] = json!("../escape");
+        let map = json!({KEY: bad});
+        let mut sink = Vec::new();
+        let mut collection = ArtifactCollection::new(root, ".chrono-harness/state/upload/");
+        assert_eq!(identity(root, &map, KEY, None).unwrap_err(), INVALID);
+        assert_eq!(bytes(root, &map, KEY, None).unwrap_err(), INVALID);
+        assert_eq!(
+            copy_to(root, &map, KEY, None, &mut sink).unwrap_err(),
+            INVALID
+        );
+        assert!(sink.is_empty());
+        assert_eq!(collection.restage(&map, None).unwrap_err(), INVALID);
+        assert_eq!(collection.include(&map, &upload()).unwrap_err(), INVALID);
+        assert_eq!(transport_map(&map, Some(&upload())).unwrap_err(), INVALID);
+        assert_eq!(resolve_map(&map, Some(&json!({}))).unwrap_err(), INVALID);
+    }
+
+    #[test]
+    fn descriptor_decoding_digest_and_path_precede_nested_lookup() {
+        assert_eq!(
+            resolve_map(&Value::Null, None).unwrap_err(),
+            "original artifact map missing"
+        );
+        for field in ["missing", "extra", "length", "schema"] {
+            let mut bad = original();
+            match field {
+                "missing" => {
+                    bad.as_object_mut().unwrap().remove("storage");
+                }
+                "extra" => bad["extra"] = json!(true),
+                "length" => bad["length"] = json!(-1),
+                _ => bad["schema"] = Value::Null,
+            }
+            let error = resolve_map(&json!({KEY:bad}), None).unwrap_err();
+            assert!(
+                error.starts_with("external artifact descriptor: "),
+                "{error}"
+            );
+        }
+        for hash in [
+            "A".repeat(64),
+            "g".repeat(64),
+            "0".repeat(63),
+            "0".repeat(65),
+        ] {
+            let mut bad = original();
+            bad["sha256"] = json!(hash);
+            assert_eq!(resolve_map(&json!({KEY:bad}), None).unwrap_err(), INVALID);
+        }
+        for (path, reason) in [
+            ("../escape", "invalid relative path: \"../escape\""),
+            (
+                ".chrono-harness/state/../escape",
+                "invalid relative path: \".chrono-harness/state/../escape\"",
+            ),
+            (
+                "outside",
+                "unit reports and collection manifests must reside in .chrono-harness/state/",
+            ),
+        ] {
+            let mut bad = original();
+            bad["storage"] = json!(path);
+            assert_eq!(
+                resolve_map(&json!({KEY:bad}), Some(&json!({}))).unwrap_err(),
+                reason
+            );
+        }
+    }
+
+    #[test]
+    fn replacement_requires_the_same_digest_and_length_at_the_storage_key() {
+        let later = json!({"schema": null});
+        let mixed = json!({"a": original(), "b": later});
+        assert_eq!(
+            resolve_map(&mixed, Some(&json!({}))).unwrap_err(),
+            format!("missing nested original artifact {STORED}")
+        );
+        let map = json!({KEY:original(), "inline":{"bytes":"unchanged"}});
+        let mut moved = original();
+        moved["storage"] = json!(MOVED);
+        let expected = json!({KEY:moved, "inline":{"bytes":"unchanged"}});
+        assert_eq!(resolve_map(&map, None).unwrap(), map);
+        assert_eq!(transport_map(&map, Some(&upload())).unwrap(), expected);
+        assert_eq!(
+            resolve_map(&map, Some(&json!({STORED:moved}))).unwrap(),
+            expected
+        );
+        assert_eq!(map[KEY], original());
+        assert_eq!(
+            resolve_map(&map, Some(&json!({KEY:moved}))).unwrap_err(),
+            format!("missing nested original artifact {STORED}")
+        );
+        for (field, value, error) in [
+            (
+                "length",
+                json!(4),
+                "nested original artifact identity differs",
+            ),
+            (
+                "sha256",
+                json!("f".repeat(64)),
+                "nested original artifact identity differs",
+            ),
+            ("schema", json!("bad"), INVALID),
+            (
+                "storage",
+                json!("../escape"),
+                "invalid relative path: \"../escape\"",
+            ),
+        ] {
+            let mut wrong = moved.clone();
+            wrong[field] = value;
+            assert_eq!(
+                resolve_map(&map, Some(&json!({STORED:wrong}))).unwrap_err(),
+                error
+            );
+        }
+    }
 }
