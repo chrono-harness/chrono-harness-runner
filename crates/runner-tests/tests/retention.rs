@@ -5760,6 +5760,144 @@ fn report_host() -> tempfile::TempDir {
     h
 }
 #[test]
+fn reservation_zero_keeps_the_next_allocation_and_still_calls_the_writer() {
+    if !isolated_capability_test(
+        "reservation_zero_keeps_the_next_allocation_and_still_calls_the_writer",
+    ) {
+        return;
+    }
+    use retained_artifacts::retention::{fail_next_reservation, publish_owned_observed};
+    let h = report_host();
+    let empty = ".chrono-harness/state/preparation/empty";
+    let positive = ".chrono-harness/state/preparation/positive";
+    let mut observed = 0;
+    fail_next_reservation(std::io::Error::from_raw_os_error(libc::ENOSPC));
+    let first = publish_owned_observed(h.path(), "check-original", empty, b"", json!({}), || {
+        observed += 1
+    });
+    assert_eq!(first, Ok(true));
+    assert_eq!(observed, 1);
+    assert_eq!(fs::metadata(h.path().join(empty)).unwrap().len(), 0);
+    let next = publish_owned_observed(
+        h.path(),
+        "check-original",
+        positive,
+        b"x",
+        json!({}),
+        || panic!("writer reached despite failed allocation"),
+    );
+    assert!(
+        next.unwrap_err()
+            .starts_with("reserve 1 bytes for retained original:")
+    );
+    assert_eq!(fs::metadata(h.path().join(positive)).unwrap().len(), 0);
+}
+
+#[test]
+fn reservation_reuse_requires_matching_content_and_length_before_reading_the_source() {
+    if !isolated_capability_test(
+        "reservation_reuse_requires_matching_content_and_length_before_reading_the_source",
+    ) {
+        return;
+    }
+    use retained_artifacts::retention::{publish_owned_file, publish_owned_original};
+    let h = report_host();
+    let path = ".chrono-harness/state/preparation/reused";
+    let source = h.path().join("unavailable");
+    let bytes = b"old";
+    let actual = chrono_harness::sha256(bytes);
+    assert!(publish_owned_original(h.path(), "check-original", path, bytes, json!(1)).unwrap());
+    let reuse = |digest: &str, length| {
+        publish_owned_file(
+            h.path(),
+            "check-original",
+            path,
+            &source,
+            digest,
+            length,
+            json!(2),
+        )
+    };
+    let mismatch = Err("addressed original bytes mismatch".to_string());
+    assert_eq!(reuse(&chrono_harness::sha256(b"new"), 3), mismatch);
+    assert_eq!(reuse(&actual, 2), mismatch);
+    assert_eq!(reuse(&actual, 3), Ok(true));
+    assert_eq!(fs::read(h.path().join(path)).unwrap(), bytes);
+    assert_eq!(ledger(h.path())["outputs"][0]["outcome"], 1);
+}
+
+#[test]
+fn reservation_creation_checks_parent_before_both_materialization_and_recovery() {
+    if !isolated_capability_test(
+        "reservation_creation_checks_parent_before_both_materialization_and_recovery",
+    ) {
+        return;
+    }
+    let h = host(256, 16);
+    let relative = ".chrono-harness/state/fixtures/dir";
+    let path = format!("{relative}/item");
+    let parent = h.path().join(relative);
+    let original = h.path().join("before-replacement");
+    fs::create_dir(&parent).unwrap();
+    let publication = inventory(h.path())
+        .plan("fixture", &path, false, json!(7))
+        .unwrap();
+    let id = publication.id().to_owned();
+    fs::rename(&parent, &original).unwrap();
+    fs::create_dir(&parent).unwrap();
+    let error = "creation parent identity changed; preserve output";
+    assert_eq!(publication.materialize().unwrap_err(), error);
+    assert!(!h.path().join(&path).exists());
+    drop(publication);
+    let round = maintenance(h.path());
+    assert!(
+        round["accounting_errors"].to_string().contains(error),
+        "{round}"
+    );
+    let row = &ledger(h.path())["outputs"][0];
+    assert_eq!(row["id"], id);
+    assert_eq!(row["phase"], "creating");
+    assert_eq!(row["outcome"], 7);
+    assert!(!h.path().join(&path).exists());
+    fs::remove_dir(&parent).unwrap();
+    fs::rename(original, parent).unwrap();
+    assert_eq!(maintain_fixture_to(h.path(), 0), 0);
+    let state = ledger(h.path());
+    let outcome = &state["summaries"][0]["original_outcome"];
+    assert_eq!(outcome["original"], 7);
+    assert_eq!(outcome["completion"], "not-established");
+    assert_eq!(outcome["publication"], "interrupted-creation");
+}
+
+#[test]
+fn reservation_metadata_uses_the_encoded_size_and_preserves_first_error() {
+    if !isolated_capability_test(
+        "reservation_metadata_uses_the_encoded_size_and_preserves_first_error",
+    ) {
+        return;
+    }
+    let h = host(256, 16);
+    let root = h.path();
+    let path = ".chrono-harness/state/fixtures/metadata";
+    let payload = |n| Value::String("é".repeat(n));
+    let plan = |name: &str, value| inventory(root).plan("fixture", name, false, value);
+    // U+00E9 occupies two UTF-8 bytes. JSON adds two quotes.
+    let exceeded = plan(path, payload(8192)).err().unwrap();
+    assert_eq!(exceeded, "output identity/outcome metadata bound");
+    let state = ".chrono-harness/state/output-retention-v1";
+    for name in [state, &format!("{state}/entry")] {
+        let err = plan(name, payload(8192)).err().unwrap();
+        assert_eq!(err, "retention metadata is never a producer output");
+    }
+    let existing = plan(path, payload(8191)).unwrap();
+    assert!(!root.join(path).exists());
+    assert_eq!(ledger(root)["outputs"][0]["id"], existing.id());
+    assert!(plan(path, json!({})).is_err());
+    let neighbor = plan(&format!("{path}-sibling"), json!({})).unwrap();
+    assert_ne!(existing.id(), neighbor.id());
+}
+
+#[test]
 fn reservation_failure_stops_before_payload_and_preserves_other_writers() {
     if !isolated_capability_test(
         "reservation_failure_stops_before_payload_and_preserves_other_writers",

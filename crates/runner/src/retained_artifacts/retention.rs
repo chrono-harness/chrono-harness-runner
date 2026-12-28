@@ -1523,17 +1523,11 @@ impl Inventory {
         let byte_limit =
             publication_write::reservation_limit(requested_limit, self.policy.max_output_bytes)?;
         crate::relative_path(path)?;
-        if path == STATE || path.starts_with(&format!("{STATE}/")) {
-            return Err("retention metadata is never a producer output".into());
-        }
-        if path.len() > 4096
-            || serde_json::to_vec(&outcome)
+        publication_write::reservation_metadata(STATE.as_bytes(), path.as_bytes(), || {
+            Ok(serde_json::to_vec(&outcome)
                 .map_err(|e| e.to_string())?
-                .len()
-                > 16384
-        {
-            return Err("output identity/outcome metadata bound".into());
-        }
+                .len())
+        })?;
         if !self.accepts(producer, path) {
             return Err(format!(
                 "unregistered output producer/scope: {producer}: {path}"
@@ -1552,11 +1546,10 @@ impl Inventory {
         let gate =
             self.addressed_gate(&[], &[path.into()], roots, Some((&id, path)), false, true)?;
         let mut l = self.load(&gate)?;
-        if l.outputs.iter().any(|o| {
-            o.path == path
-                || path.starts_with(&format!("{}/", o.path))
-                || o.path.starts_with(&format!("{path}/"))
-        }) {
+        if l.outputs
+            .iter()
+            .any(|o| publication_write::reservation_conflict(o.path.as_bytes(), path.as_bytes()))
+        {
             return Err("overlapping/already enrolled output identity".into());
         }
         let physical = no_symlink_parents(&self.root, path)?;
@@ -1670,22 +1663,24 @@ impl Inventory {
             l.outputs.push(object.into());
             // Persist intent before creating the capability. Do not return it
             // until its exact identity has also been attached.
-            self.save(&l, &gate)?;
-            let lease = Lease::acquire(&lease_path, None, true, false, None)?
-                .ok_or("output publication busy")?;
-            let last = l
-                .outputs
-                .last_mut()
-                .ok_or("publication reservation missing")?;
-            last.lease_id = lease.id().into();
-            last.phase = if create.is_some() {
-                "creating"
-            } else {
-                "publishing"
-            }
-            .into();
-            self.save(&l, &gate)?;
-            Ok(lease)
+            publication_write::acquire_creation(
+                self.save(&l, &gate),
+                || Lease::acquire(&lease_path, None, true, false, None),
+                |lease| {
+                    let last = l
+                        .outputs
+                        .last_mut()
+                        .ok_or("publication reservation missing")?;
+                    last.lease_id = lease.id().into();
+                    last.phase = if create.is_some() {
+                        "creating"
+                    } else {
+                        "publishing"
+                    }
+                    .into();
+                    self.save(&l, &gate)
+                },
+            )
         })?;
         let publication = Publication {
             inventory: self,
@@ -4098,6 +4093,7 @@ impl Inventory {
         Ok(result)
     }
 
+    // verus-boundary 68c0f118a24b8036914ddd0e6f49d33a76115866acc33dca99368c76bd0e1106 Project the held leases, inode observations and NotFound into creation_parent, creation_destination and at_destination. Supply disposal status and the interrupted JSON to finish_creation.
     fn recover_creation(
         &self,
         output: &mut Output,
@@ -4106,42 +4102,63 @@ impl Inventory {
     ) -> Result<(), String> {
         let creation = output.creation.clone().ok_or("creation intent missing")?;
         let target = no_symlink_parents(&self.root, &output.path)?;
-        if identity(target.parent().ok_or("output parent")?)? != creation.parent_identity {
-            return Err("creation parent identity changed; preserve output".into());
-        }
+        publication_write::creation_parent(
+            &identity(target.parent().ok_or("output parent")?)?,
+            &creation.parent_identity,
+        )?;
         self.stable(gate)?;
         owner.stable()?;
-        match fs::symlink_metadata(&target) {
-            Ok(_) => publication_write::creation_destination(!output.identity.is_empty(), || {
-                Ok(identity(&target)? == output.identity)
-            })?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        let probe = |path: &Path| match fs::symlink_metadata(path) {
+            Ok(meta) => Ok(Some(meta)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        };
+        let checked = publication_write::at_destination(
+            probe(&target),
+            |_| {
+                publication_write::creation_destination(!output.identity.is_empty(), || {
+                    Ok(identity(&target)? == output.identity)
+                })
+            },
+            || {
                 // Only this registered empty staging slot is recoverable before
                 // inode attachment. Content writes cannot precede attachment.
                 let staged = self.directory.join(&creation.staged);
-                match fs::symlink_metadata(&staged) {
-                    Ok(m) => {
-                        check_creation_stage(output, &staged, &m)?;
-                        crate::artifact_disposal::dispose_entry(
-                            &self.directory,
-                            &creation.staged,
-                            &identity(&staged)?,
+                publication_write::at_destination(
+                    probe(&staged),
+                    |m| {
+                        publication_write::sync_after(
+                            check_creation_stage(output, &staged, &m),
                             || {
-                                self.stable(gate)?;
-                                owner.stable()
+                                crate::artifact_disposal::dispose_entry(
+                                    &self.directory,
+                                    &creation.staged,
+                                    &identity(&staged)?,
+                                    || {
+                                        self.stable(gate)?;
+                                        owner.stable()
+                                    },
+                                )
                             },
-                        )?;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(e) => return Err(e.to_string()),
-                }
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-        output.outcome = json!({"original":output.outcome,"publication":"interrupted-creation","completion":"not-established"});
-        output.phase = "sealing".into();
-        output.creation = None;
-        Ok(())
+                        )
+                    },
+                    || Ok(()),
+                )
+            },
+        );
+        publication_write::finish_creation(
+            checked,
+            &mut output.outcome,
+            &mut output.phase,
+            &mut output.creation,
+            |original| {
+                json!({
+                    "original": original,
+                    "publication": "interrupted-creation",
+                    "completion": "not-established"
+                })
+            },
+        )
     }
     /// Actual consumers use a shared capability while reading an original.
     // verus-boundary 257396cf6bb40108b5e7b99e19ade7440032a5f8666d4310505a8026d6d0f533 Load the addressed ledger and clock. Use active_index for the first matching non-disposing ID and acquire_reader for admission, validation and input handoff.
@@ -4259,9 +4276,10 @@ impl Publication {
             .ok_or("creation intent missing")?;
         let creation = o.creation.clone().ok_or("output is already materialized")?;
         let target = no_symlink_parents(&self.inventory.root, &o.path)?;
-        if identity(target.parent().ok_or("output parent")?)? != creation.parent_identity {
-            return Err("creation parent identity changed; preserve output".into());
-        }
+        publication_write::creation_parent(
+            &identity(target.parent().ok_or("output parent")?)?,
+            &creation.parent_identity,
+        )?;
         self.inventory.stable(gate)?;
         let staged = self.inventory.directory.join(&creation.staged);
         match fs::symlink_metadata(&target) {
@@ -4573,6 +4591,7 @@ impl Inventory {
 
 /// The transport supplies exactly this many bytes; the existing reservation owns all writes.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c0d79ea178b7d320af4c4b01f07f631fbca9caca5998f70e70596098fe752d49 Pass the framed reader to copy_hashed and its whole-stream digest and byte count to original_content. The transport owns framing and EOF.
 pub(super) fn publish_streamed_original(
     root: &Path,
     producer: &str,
@@ -4591,10 +4610,7 @@ pub(super) fn publish_streamed_original(
         outcome,
         |file| {
             let (actual, received) = crate::copy_hashed(source, file)?;
-            if actual != digest || received != length {
-                return Err("original input changed during bounded publication".into());
-            }
-            Ok(())
+            publication_write::original_content(&actual, received, digest, length, || Ok(0))
         },
         None,
         false,
@@ -4605,6 +4621,7 @@ pub(super) fn publish_streamed_original(
 /// Publish a newly addressed original under its opted-in natural producer.
 /// Existing unenrolled originals are verified and reused but require explicit legacy migration.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ed7a94e04c531c79e8b4b472b88f6228799ed020ac4eec7a0c05efa56cb241ce Supply the byte slice length, its native digest and a write_all callback to the reserved writer without a report role or parent creation.
 pub fn publish_owned_original(
     root: &Path,
     producer: &str,
@@ -4629,6 +4646,7 @@ pub fn publish_owned_original(
 #[cfg(feature = "retention-test")]
 #[doc(hidden)]
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c10b9a20ca99dc48719ef8c95b1356ece2d4be32452133108161196b2fbad2ee In retention-test only, observe entry to the native write_all callback after fill_original admits the same byte publication.
 pub fn publish_owned_observed(
     root: &Path,
     producer: &str,
@@ -4652,15 +4670,6 @@ pub fn publish_owned_observed(
         false,
         None,
     )
-}
-
-#[cfg(not(verus_keep_ghost))]
-fn clone_unavailable(error: &std::io::Error) -> bool {
-    matches!(
-        error.raw_os_error(),
-        Some(libc::EXDEV | libc::ENOTSUP | libc::ENOSYS | libc::ENOTTY)
-    ) || error.raw_os_error() == Some(libc::EOPNOTSUPP)
-        || (cfg!(target_os = "linux") && error.raw_os_error() == Some(libc::EINVAL))
 }
 
 #[cfg(all(not(verus_keep_ghost), target_os = "macos"))]
@@ -4727,6 +4736,7 @@ fn reflink_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0149b553e98830129e9a10221ece0d9bf01461529dbcca855c86008fc4a6b181 Create a private temporary directory and project clone errno and platform constants to copy_instead. Supply the cloned file size and whole-file hash to snapshot_content.
 fn stage_snapshot(
     source: &fs::File,
     parent: &Path,
@@ -4741,31 +4751,43 @@ fn stage_snapshot(
         .map_err(|e| e.to_string())?;
     let copy = match clone_into(source, dir.path()) {
         Ok(f) => f,
-        Err(e) if clone_unavailable(&e) => return Ok(None),
-        Err(e) => return Err(format!("clone retained input: {e}")),
+        Err(e) => {
+            if publication_write::copy_instead(
+                e.raw_os_error(),
+                [
+                    libc::EXDEV,
+                    libc::ENOTSUP,
+                    libc::ENOSYS,
+                    libc::ENOTTY,
+                    libc::EOPNOTSUPP,
+                ],
+                cfg!(target_os = "linux"),
+                libc::EINVAL,
+            ) {
+                return Ok(None);
+            }
+            return Err(format!("clone retained input: {e}"));
+        }
     };
-    if copy.metadata().map_err(|e| e.to_string())?.len() != length
-        || crate::copy_hashed(copy, std::io::sink())? != (digest.to_owned(), length)
-    {
-        return Err("original input changed during bounded publication".into());
-    }
+    publication_write::snapshot_content(
+        copy.metadata().map_err(|e| e.to_string())?.len(),
+        length,
+        digest,
+        || crate::copy_hashed(copy, std::io::sink()),
+    )?;
     Ok(Some(dir))
 }
 
 // Reserve on the actual destination. An allocation owned by this file is
 // visible to other writers on the volume without a process-local counter.
 #[cfg(not(verus_keep_ghost))]
-fn reserve_payload(file: &fs::File, length: u64) -> Result<(), String> {
+// verus-boundary 1e10e5f06134ebd3cb4a1bb0a0b992eadb704dd8e1379f9e366d43604095a482 Request the positive offset checked by reserve_extent on the actual descriptor with F_PREALLOCATE or fallocate. Propagate the native failure before any payload write.
+fn reserve_payload(file: &fs::File, size: i64) -> Result<(), String> {
     use std::os::fd::AsRawFd;
-    if length == 0 {
-        return Ok(());
-    }
-    let size =
-        i64::try_from(length).map_err(|_| "original length exceeds filesystem offset range")?;
     #[cfg(feature = "retention-test")]
     if let Some(error) = RESERVATION_ERROR.take() {
         return Err(format!(
-            "reserve {length} bytes for retained original: {error}"
+            "reserve {size} bytes for retained original: {error}"
         ));
     }
     #[cfg(target_os = "macos")]
@@ -4785,7 +4807,7 @@ fn reserve_payload(file: &fs::File, length: u64) -> Result<(), String> {
     let result = unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, size) };
     if result != 0 {
         let e = std::io::Error::last_os_error();
-        return Err(format!("reserve {length} bytes for retained original: {e}"));
+        return Err(format!("reserve {size} bytes for retained original: {e}"));
     }
     Ok(())
 }
@@ -4797,6 +4819,7 @@ fn reserve_payload(file: &fs::File, length: u64) -> Result<(), String> {
 
 #[doc(hidden)]
 #[cfg(all(feature = "retention-test", not(verus_keep_ghost)))]
+// verus-boundary 38963f7c24cd2b2075ecd26c372a07fd9605c935644a01b911663709ea5e6982 In retention-test only, set the thread-local I/O error consumed by the next positive reservation on this thread.
 pub fn fail_next_reservation(error: std::io::Error) {
     RESERVATION_ERROR.set(Some(error));
 }
@@ -4821,9 +4844,7 @@ fn publish_owned_with(
     if !inventory.accepts(producer, path) {
         return Ok(false);
     }
-    if length > inventory.policy.max_output_bytes {
-        return Err("output byte capacity exceeded before writing".into());
-    }
+    publication_write::checked_length(Ok(()), length, inventory.policy.max_output_bytes)?;
     tracing::debug!(
         event_id = "retention.original.adopted",
         producer,
@@ -4852,9 +4873,8 @@ fn publish_owned_with(
     match fs::symlink_metadata(&target) {
         Ok(_) => {
             let _input = read_guard(root, path)?;
-            if crate::file_identity(&target)? != (digest.to_owned(), length) {
-                return Err("addressed original bytes mismatch".into());
-            }
+            let (actual, count) = crate::file_identity(&target)?;
+            publication_write::reuse_original(&actual, count, digest, length)?;
             if let Some(id) = inventory.validate_original_reuse(path)? {
                 if let Some((prefix, _)) = consumer {
                     inventory.protect_path_consumer(&format!("{prefix}:{id}"), path)?;
@@ -4876,9 +4896,7 @@ fn publish_owned_with(
     let snapshot = if let Some(input) = input {
         let source = fs::File::open(input).map_err(|e| e.to_string())?;
         let metadata = source.metadata().map_err(|e| e.to_string())?;
-        if !metadata.is_file() || metadata.len() != length {
-            return Err("original input must be regular and match declared length".into());
-        }
+        publication_write::original_source(metadata.is_file(), metadata.len(), length)?;
         stage_snapshot(&source, parent, length, digest)?
     } else {
         None
@@ -4915,11 +4933,13 @@ fn publish_owned_with(
         .write(true)
         .open(&target)
         .map_err(|e| e.to_string())?;
-    if snapshot.is_none() {
-        reserve_payload(&file, length)?;
-        write_content(&mut file)?;
-    }
-    file.sync_all().map_err(|e| e.to_string())?;
+    let written = publication_write::fill_original(
+        &mut file,
+        snapshot.is_some(),
+        |f| publication_write::reserve_extent(length, |size| reserve_payload(f, size)),
+        write_content,
+    );
+    publication_write::sync_after(written, || file.sync_all().map_err(|e| e.to_string()))?;
     tracing::debug!(
         event_id = "retention.original.content_synced",
         producer,
@@ -4945,6 +4965,7 @@ fn publish_owned_with(
 /// settlement transfers its closure to the current report. A settled failure
 /// then has a finite diagnostic window rather than an invented permanent reader.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f2ca0c80f86ad9dab88cb7480e97e6d74af825a4d2f11fef792855df787a21e6 Pass the exact bytes, length and digest to the native writer with the role chosen by report_consumer. Keep the role until fixed-slot settlement.
 pub fn publish_final_original(
     root: &Path,
     producer: &str,
@@ -4961,14 +4982,7 @@ pub fn publish_final_original(
         &sha256(bytes),
         outcome,
         |file| file.write_all(bytes).map_err(|e| e.to_string()),
-        Some((
-            if succeeded {
-                "publication-recheck"
-            } else {
-                "report-recheck"
-            },
-            false,
-        )),
+        Some((publication_write::report_consumer(succeeded), false)),
         true,
         None,
     )
@@ -4976,6 +4990,7 @@ pub fn publish_final_original(
 /// Inputs of an unfinished report stay rooted until the actual fixed-slot
 /// publisher hands their closure to a final original. Interruption is not release.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ebb1d4e3f271ea7697d49223d598ab7dce0cfb40183814772011a134eff317c1 Write the hashed byte slice as an unfinished report input and keep its publication-recheck role through native completion.
 pub fn publish_pending_original(
     root: &Path,
     producer: &str,
@@ -4999,6 +5014,7 @@ pub fn publish_pending_original(
 
 /// Streaming equivalent for the actual retained-blob publisher.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c766a7510310603e42a01d01891402e26c5993aa5c1480cd115c266bb8c3d185 Forward the caller's source file, digest and length with the unfinished report's publication-recheck role to publish_original_file.
 pub fn publish_pending_file(
     root: &Path,
     producer: &str,
@@ -5023,6 +5039,7 @@ pub fn publish_pending_file(
 /// Streaming publication whose actual caller keeps the returned input scope.
 /// No unfinished-report role is invented for an independent input export.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f3c2618334c877fe38fb68af24b7201c70bb923c636811ef8dae5f89973a865d Forward the independent source file, digest and length to publish_original_file without creating an unfinished report role.
 pub fn publish_owned_file(
     root: &Path,
     producer: &str,
@@ -5036,6 +5053,7 @@ pub fn publish_owned_file(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 87779c9caeb423549feea8f9a94bdb18957a36ee2e41a96d0cd1234c8ccb538c Open the native regular file and supply its bounded copy digest, count and extra read to original_content. Forward the same source for snapshot qualification.
 fn publish_original_file(
     root: &Path,
     producer: &str,
@@ -5058,14 +5076,10 @@ fn publish_original_file(
             if !source.metadata().map_err(|e| e.to_string())?.is_file() {
                 return Err("original input must be regular".into());
             }
-            let observed = crate::copy_hashed((&mut source).take(length), file)?;
-            let mut extra = [0];
-            if observed != (digest.to_owned(), length)
-                || source.read(&mut extra).map_err(|e| e.to_string())? != 0
-            {
-                return Err("original input changed during bounded publication".into());
-            }
-            Ok(())
+            let (actual, count) = crate::copy_hashed((&mut source).take(length), file)?;
+            publication_write::original_content(&actual, count, digest, length, || {
+                source.read(&mut [0]).map_err(|e| e.to_string())
+            })
         },
         consumer,
         true,

@@ -309,6 +309,34 @@ pub(crate) fn save_creation<T,F>(name:Option<&str>, persist:F) -> (out:Result<T,
     persist()
 }
 
+/// Persist intent before acquiring a lease. Return that same lease only after
+/// its identity has been durably attached by the second save.
+pub(crate) fn acquire_creation<T,A,B>(intent:Result<(),String>, acquire:A, bind:B)
+    -> (out:Result<T,String>)
+    where A:FnOnce() -> Result<Option<T>,String>, B:FnOnce(&T) -> Result<(),String>,
+    requires intent is Ok ==> acquire.requires(()),
+        forall|t:T| intent is Ok && #[trigger] acquire.ensures((),Ok::<Option<T>,String>(Some(t)))
+            ==> bind.requires((&t,)),
+    ensures match intent {
+        Err(e) => out == Err::<T,String>(e),
+        Ok(()) => exists|r:Result<Option<T>,String>| #[trigger] acquire.ensures((),r) && match r {
+            Err(e) => out == Err::<T,String>(e),
+            Ok(None) => out is Err && out->Err_0@ == "output publication busy"@,
+            Ok(Some(t)) => exists|status:Result<(),String>| #[trigger] bind.ensures((&t,),status)
+                && match status {
+                    Err(e) => out == Err::<T,String>(e),
+                    Ok(()) => out == Ok::<T,String>(t),
+                },
+        },
+    },
+{
+    intent?;
+    let acquired = acquire();
+    assert(acquire.ensures((),acquired));
+    let Some(lease) = acquired? else { return Err("output publication busy".to_string()); };
+    held(Ok(lease),bind)
+}
+
 pub(crate) fn creation_roles(role:Option<&str>, reference:Option<&str>) -> (roles:Vec<String>)
     ensures roles.len() == (if role is Some { 1int } else { 0int })
                          + (if reference is Some { 1int } else { 0int }),
@@ -341,6 +369,228 @@ pub(crate) fn creation_destination<I>(bound:bool, same:I) -> (out:Result<(),Stri
         if r? { return Ok(()); }
     }
     Err("creation destination identity changed; preserve replacement".to_string())
+}
+
+/// Preserve the first admission error without serializing an ineligible outcome.
+pub(crate) fn reservation_metadata<S>(state:&[u8], path:&[u8], serialize:S)
+    -> (out:Result<(),String>)
+    where S:FnOnce() -> Result<usize,String>,
+    requires path.len() <= 4096 && path@ != state@
+        && !(path.len() > state.len() && path@.take(state.len() as int) == state@
+            && path@[state.len() as int] == b'/') ==> serialize.requires(()),
+    ensures if path@ == state@ || (path.len() > state.len()
+        && path@.take(state.len() as int) == state@ && path@[state.len() as int] == b'/') {
+        out is Err && out->Err_0@ == "retention metadata is never a producer output"@
+    } else if path.len() > 4096 {
+        out is Err && out->Err_0@ == "output identity/outcome metadata bound"@
+    } else {
+        exists|size:Result<usize,String>| #[trigger] serialize.ensures((),size) && match size {
+            Err(e) => out == Err::<(),String>(e),
+            Ok(n) => if n > 16384 {
+                out is Err && out->Err_0@ == "output identity/outcome metadata bound"@
+            } else { out is Ok },
+        }
+    },
+{
+    if inside(true,state,path) {
+        return Err("retention metadata is never a producer output".to_string());
+    }
+    if path.len() <= 4096 {
+        let n = serialize();
+        assert(serialize.ensures((),n));
+        if n? <= 16384 { return Ok(()); }
+    }
+    Err("output identity/outcome metadata bound".to_string())
+}
+
+/// Neither direction may cross an existing output boundary. A common byte
+/// prefix without a slash is not an ancestor.
+pub(crate) fn reservation_conflict(known:&[u8], requested:&[u8]) -> (conflict:bool)
+    ensures conflict == (known@ == requested@
+        || (known.len() < requested.len() && requested@.take(known.len() as int) == known@
+            && requested@[known.len() as int] == b'/')
+        || (requested.len() < known.len() && known@.take(requested.len() as int) == requested@
+            && known@[requested.len() as int] == b'/')),
+{
+    inside(true,known,requested) || inside(true,requested,known)
+}
+
+/// Only a positive length representable by the filesystem reaches allocation.
+/// Zero still passes through the payload writer, which may validate an empty stream.
+pub(crate) fn reserve_extent<F>(length:u64, allocate:F) -> (out:Result<(),String>)
+    where F:FnOnce(i64) -> Result<(),String>,
+    requires 0 < length <= i64::MAX ==> allocate.requires((length as i64,)),
+    ensures if length == 0 { out is Ok }
+        else if length > i64::MAX {
+            out is Err && out->Err_0@ == "original length exceeds filesystem offset range"@
+        } else { allocate.ensures((length as i64,),out) },
+{
+    if length == 0 { return Ok(()); }
+    if length > i64::MAX as u64 {
+        return Err("original length exceeds filesystem offset range".to_string());
+    }
+    allocate(length as i64)
+}
+
+/// A prepared snapshot is already bound to the destination. Never replay its writer.
+pub(crate) fn fill_original<F,R,W>(file:F, prepared:bool, reserve:R, write:W)
+    -> (out:Result<(),String>)
+    where R:FnOnce(&F) -> Result<(),String>, W:FnOnce(F) -> Result<(),String>,
+    requires !prepared ==> reserve.requires((&file,)),
+        !prepared && reserve.ensures((&file,), Ok::<(),String>(())) ==> write.requires((file,)),
+    ensures if prepared { out is Ok } else {
+        exists|r:Result<(),String>| #[trigger] reserve.ensures((&file,),r)
+            && match r { Err(e) => out == Err::<(),String>(e), Ok(()) => write.ensures((file,),out) }
+    },
+{
+    if prepared { return Ok(()); }
+    let r = reserve(&file);
+    assert(reserve.ensures((&file,),r));
+    r?;
+    write(file)
+}
+
+/// Compare the bytes actually read. A bounded file copy must also establish EOF.
+/// Framed streams and snapshots hash their entire input and have no extra read.
+pub(crate) fn original_content<T>(actual:&str, count:u64, expected:&str, length:u64, tail:T)
+    -> (out:Result<(),String>)
+    where T:FnOnce() -> Result<usize,String>,
+    requires actual@ == expected@ && count == length ==> tail.requires(()),
+    ensures if actual@ != expected@ || count != length {
+        out is Err && out->Err_0@ == "original input changed during bounded publication"@
+    } else {
+        exists|r:Result<usize,String>| #[trigger] tail.ensures((),r) && match r {
+            Err(e) => out == Err::<(),String>(e),
+            Ok(bytes) => if bytes == 0 { out is Ok }
+                else { out is Err && out->Err_0@ == "original input changed during bounded publication"@ },
+        }
+    },
+{
+    if actual == expected && count == length {
+        let extra = tail();
+        assert(tail.ensures((),extra));
+        if extra? == 0 { return Ok(()); }
+    }
+    Err("original input changed during bounded publication".to_string())
+}
+
+/// Only known unsupported clone operations may fall back to a bounded copy.
+/// ENOTSUP and EOPNOTSUPP can be aliases on the selected platform.
+pub(crate) fn copy_instead(errno:Option<i32>, unsupported:[i32;5], linux:bool, invalid:i32)
+    -> (copy:bool)
+    ensures copy == (errno is Some && (unsupported@.contains(errno->Some_0)
+        || (linux && errno->Some_0 == invalid))),
+{
+    let Some(code) = errno else { return false; };
+    proof {
+        assert(unsupported@ =~= seq![unsupported[0], unsupported[1], unsupported[2],
+            unsupported[3], unsupported[4]]);
+    }
+    code == unsupported[0] || code == unsupported[1] || code == unsupported[2]
+        || code == unsupported[3] || code == unsupported[4] || (linux && code == invalid)
+}
+
+pub(crate) fn snapshot_content<H>(size:u64, length:u64, digest:&str, hash:H)
+    -> (out:Result<(),String>)
+    where H:FnOnce() -> Result<(String,u64),String>,
+    requires size == length ==> hash.requires(()),
+    ensures if size != length {
+        out is Err && out->Err_0@ == "original input changed during bounded publication"@
+    } else {
+        exists|r:Result<(String,u64),String>| #[trigger] hash.ensures((),r) && match r {
+            Err(e) => out == Err::<(),String>(e),
+            Ok(pair) => if pair.0@ == digest@ && pair.1 == length { out is Ok }
+                else { out is Err && out->Err_0@ == "original input changed during bounded publication"@ },
+        }
+    },
+{
+    if size != length {
+        return Err("original input changed during bounded publication".to_string());
+    }
+    let observed = hash();
+    assert(hash.ensures((),observed));
+    let (actual,count) = observed?;
+    original_content(&actual,count,digest,length,|| -> (n:Result<usize,String>)
+        ensures n == Ok::<usize,String>(0), { Ok(0) })
+}
+
+pub(crate) fn reuse_original(actual:&str, count:u64, expected:&str, length:u64)
+    -> (out:Result<(),String>)
+    ensures out.is_ok() == (actual@ == expected@ && count == length),
+        out is Err ==> out->Err_0@ == "addressed original bytes mismatch"@,
+{
+    if actual != expected || count != length {
+        return Err("addressed original bytes mismatch".to_string());
+    }
+    Ok(())
+}
+
+/// Keep a pending report rooted until the fixed-slot owner settles it.
+pub(crate) fn report_consumer(succeeded:bool) -> (prefix:&'static str)
+    ensures prefix@ == if succeeded { "publication-recheck"@ } else { "report-recheck"@ },
+{
+    if succeeded { "publication-recheck" } else { "report-recheck" }
+}
+
+pub(crate) fn original_source(file:bool, size:u64, length:u64) -> (out:Result<(),String>)
+    ensures out.is_ok() == (file && size == length),
+        out is Err ==> out->Err_0@ == "original input must be regular and match declared length"@,
+{
+    if !file || size != length {
+        return Err("original input must be regular and match declared length".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn creation_parent(actual:&str, expected:&str) -> (out:Result<(),String>)
+    ensures out.is_ok() == (actual@ == expected@),
+        out is Err ==> out->Err_0@ == "creation parent identity changed; preserve output"@,
+{
+    if actual != expected {
+        return Err("creation parent identity changed; preserve output".to_string());
+    }
+    Ok(())
+}
+
+/// Absence is the only filesystem result that permits the fallback.
+/// Permission and other I/O failures must keep the intent in place.
+pub(crate) fn at_destination<M,P,A>(observation:Result<Option<M>,String>, present:P, absent:A)
+    -> (out:Result<(),String>)
+    where P:FnOnce(M) -> Result<(),String>, A:FnOnce() -> Result<(),String>,
+    requires observation is Ok && observation->Ok_0 is Some
+            ==> present.requires((observation->Ok_0->Some_0,)),
+        observation == Ok::<Option<M>,String>(None) ==> absent.requires(()),
+    ensures match observation {
+        Ok(Some(meta)) => present.ensures((meta,),out),
+        Ok(None) => absent.ensures((),out),
+        Err(e) => out == Err::<(),String>(e),
+    },
+{
+    match observation? {
+        Some(meta) => present(meta),
+        None => absent(),
+    }
+}
+
+/// Keep all three ledger fields intact on any recovery failure.
+pub(crate) fn finish_creation<T,C,F>(checked:Result<(),String>, value:&mut T,
+    phase:&mut String, intent:&mut Option<C>, interrupted:F) -> (out:Result<(),String>)
+    where F:FnOnce(&T) -> T,
+    requires checked is Ok ==> interrupted.requires((&*old(value),)),
+    ensures out == checked,
+        if checked is Ok {
+            interrupted.ensures((&*old(value),),*final(value)) && final(phase)@ == "sealing"@
+                && *final(intent) is None
+        } else {
+            *final(value) == *old(value) && *final(phase) == *old(phase)
+                && *final(intent) == *old(intent)
+        },
+{
+    checked?;
+    let next = interrupted(value);
+    accounting::begin(value,phase,Some(next));
+    *intent = None;
+    Ok(())
 }
 
 /// Both resumption and ordinary recovery accept only an empty slot of the
