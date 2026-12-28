@@ -5648,6 +5648,71 @@ fn read_scope_and_pending_publication_preserve_interrupted_originals() {
 }
 
 #[test]
+fn read_scope_keeps_the_completed_parent_and_exact_inputs_until_release() {
+    if !isolated_capability_test(
+        "read_scope_keeps_the_completed_parent_and_exact_inputs_until_release",
+    ) {
+        return;
+    }
+    use retained_artifacts::retention::{publication_read_scope, published_output_scope};
+
+    for include_inputs in [false, true] {
+        let h = host(256, 16);
+        let root = h.path();
+        let input_path = tree(root, "input");
+        let input = inventory(root)
+            .begin("fixture", &input_path, json!(null))
+            .unwrap();
+        let input_id = input.id().to_owned();
+        input.complete(json!({"exit": 0})).unwrap();
+
+        let parent_path = tree(root, "parent");
+        let parent = inventory(root)
+            .begin("fixture", &parent_path, json!(null))
+            .unwrap();
+        let scope = if include_inputs {
+            publication_read_scope(&parent).unwrap()
+        } else {
+            published_output_scope(&parent).unwrap()
+        };
+        drop(inventory(root).consume(&input_id).unwrap());
+
+        let child_path = tree(root, "child");
+        let child = inventory(root)
+            .begin("fixture", &child_path, json!(null))
+            .unwrap();
+        let child_id = child.id().to_owned();
+        child.complete(json!({"exit": 0})).unwrap();
+        parent.complete(json!({"exit": 0})).unwrap();
+
+        // The publication is gone. Only the caller's scope still pins the report.
+        let snapshot = ledger(root);
+        let references = snapshot["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|output| output["path"] == parent_path)
+            .unwrap()["references"]
+            .as_array()
+            .unwrap();
+        assert!(references.contains(&json!(child_id)));
+        assert_eq!(references.contains(&json!(input_id)), include_inputs);
+        assert_eq!(references.len(), if include_inputs { 2 } else { 1 });
+
+        let keep = if include_inputs { 3 } else { 2 };
+        assert_eq!(maintain_fixture_to(root, keep), keep);
+        assert!(root.join(&parent_path).is_dir());
+        assert!(root.join(&child_path).is_dir());
+        assert_eq!(root.join(&input_path).is_dir(), include_inputs);
+        drop(scope);
+        assert_eq!(maintain_fixture_to(root, 0), 0);
+        for path in [parent_path, input_path, child_path] {
+            assert!(!root.join(path).exists());
+        }
+    }
+}
+
+#[test]
 fn read_scope_reuses_a_full_slot_and_preserves_the_first_reader() {
     if !isolated_capability_test("read_scope_reuses_a_full_slot_and_preserves_the_first_reader") {
         return;

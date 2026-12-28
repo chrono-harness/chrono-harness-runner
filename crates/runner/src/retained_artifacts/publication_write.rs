@@ -810,7 +810,7 @@ impl Publication {
             deadline(began.elapsed().as_millis(), millis)
         })
     }
-    // verus-boundary eea0786cd361175bf7e0ed2998a70e05c075f8dfb94ef9bbd050d58c5bfc2bd1 Inventory, capability drop and maintenance signal callbacks for handoff. account_rounds remains a separate native operation.
+    // verus-boundary 4432956560347eccb922385adbdd9d2239af10c5f2bf6d87d93d4862197cff4c Inventory, capability drop and maintenance signal callbacks for handoff. account_rounds remains a separate native operation.
     fn complete_rounds(
         self,
         outcome: Value,
@@ -823,7 +823,9 @@ impl Publication {
         // Returning a completed original hands its capability to any enclosing
         // caller before the producer closes. A nested caller may have no durable
         // root left after success, while its parent still needs its exact result.
-        let remembered = self.inventory.remember_output(&self.lease, &self.id);
+        let remembered = self
+            .inventory
+            .remember_capability(&self.lease, super::Member::Output(&self.id));
         handoff(
             self,
             remembered,
