@@ -12195,7 +12195,9 @@ fn removal_reports_only_its_own_new_path_entries_and_their_parents() {
     let root = h.path();
     let scope = tree(root, "removal");
     let sibling = tree(root, "unrelated");
-    let sibling_owner = inventory(root).begin("fixture", &sibling, json!({})).unwrap();
+    let sibling_owner = inventory(root)
+        .begin("fixture", &sibling, json!({}))
+        .unwrap();
     let run = |path: &str| {
         let requests = format!(
             "{}\n{}\n{}\n",
@@ -12205,9 +12207,9 @@ fn removal_reports_only_its_own_new_path_entries_and_their_parents() {
         );
         let mut response = Vec::new();
         retained_artifacts::session::serve(root, Cursor::new(requests), &mut response).unwrap();
-        let mut replies = Cursor::new(response).lines().map(|line| {
-            serde_json::from_str::<Result<Value, String>>(&line.unwrap()).unwrap()
-        });
+        let mut replies = Cursor::new(response)
+            .lines()
+            .map(|line| serde_json::from_str::<Result<Value, String>>(&line.unwrap()).unwrap());
         assert_eq!(replies.next().unwrap(), Ok(json!(true)));
         assert_eq!(replies.next().unwrap(), Ok(Value::Null));
         let writes = replies.next().unwrap().unwrap();
@@ -12224,11 +12226,19 @@ fn removal_reports_only_its_own_new_path_entries_and_their_parents() {
             directory.push(chrono_harness::sha256(part.as_bytes()));
         }
         let rows = run(target);
-        let marker = fs::read_dir(root.join(&directory)).unwrap().next().unwrap().unwrap();
+        let marker = fs::read_dir(root.join(&directory))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
         let marker = marker.path();
         assert_eq!(marker.is_file(), permanent);
         assert_eq!(rows.len(), 3);
-        for path in [directory.parent().unwrap(), &directory, marker.strip_prefix(root).unwrap()] {
+        for path in [
+            directory.parent().unwrap(),
+            &directory,
+            marker.strip_prefix(root).unwrap(),
+        ] {
             let name = path.to_str().unwrap();
             let row = rows.iter().find(|row| row["path"] == name).unwrap();
             let m = fs::symlink_metadata(root.join(path)).unwrap();
@@ -12236,10 +12246,20 @@ fn removal_reports_only_its_own_new_path_entries_and_their_parents() {
             assert_eq!(row["identity"], format!("{}:{}:{kind}", m.dev(), m.ino()));
             assert_eq!(
                 row["stamp"],
-                format!("{}:{}:{}:{}:{}", m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+                format!(
+                    "{}:{}:{}:{}:{}",
+                    m.len(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec()
+                )
             );
         }
-        assert!(run(target).is_empty(), "a second guard cannot claim old writes");
+        assert!(
+            run(target).is_empty(),
+            "a second guard cannot claim old writes"
+        );
     }
     drop(sibling_owner);
 }
