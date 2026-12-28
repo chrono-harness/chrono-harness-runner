@@ -350,6 +350,7 @@ use verified::PathAccess;
 #[cfg(not(verus_keep_ghost))]
 pub(super) struct Gate {
     leases: Vec<DirectoryLease>,
+    pub(super) removal_writes: BTreeMap<String, manifest::Entry>,
     objects: RefCell<BTreeMap<String, Object>>,
     roles: RefCell<BTreeMap<String, Role>>,
     paths: BTreeMap<String, PathBuf>,
@@ -2099,14 +2100,15 @@ impl Inventory {
             })?;
         self.removal_gate_wait(paths, true, access)
     }
-    // verus-boundary 51ceba2333c4f341532b3cb723eebbbef863e585a5907aeaa1f971ecd68e6038 Hold the acquired leases, index explicit targets with check_rows and supply both path_ids reads to removal_clear before constructing the native Gate.
+    // verus-boundary 7a124e8838d02bdbf3fe2c5fd9cd8518a454e236a9a40b1b8edf8d5f9b7040be Hold the acquired leases, index explicit targets with check_rows and supply both path_ids reads to removal_clear before constructing the native Gate.
     fn removal_gate_wait(
         &self,
         paths: &[String],
         wait: bool,
         access: PathAccess,
     ) -> Result<Gate, String> {
-        let (leases, directories) = self.path_gates(paths, wait, access)?;
+        let mut removal_writes = BTreeMap::new();
+        let (leases, directories) = self.path_gates(paths, wait, access, &mut removal_writes)?;
         let targets = declarations::check_rows(paths, BTreeMap::new(), |mut targets, path| {
             targets.insert(path.clone(), self.path_directory(path)?);
             Ok(targets)
@@ -2118,6 +2120,7 @@ impl Inventory {
         )?;
         Ok(Gate {
             leases,
+            removal_writes,
             objects: RefCell::new(BTreeMap::new()),
             roles: RefCell::new(BTreeMap::new()),
             paths: directories,
@@ -2603,14 +2606,48 @@ impl Inventory {
         }
         Ok(directory)
     }
+    // verus-boundary 4c7a4942abde98b52fa618d3f417dcbf83852d70b0eca1eebe00cf5097e8cb80 Bind the created entry and its direct parent to check_rows and the native sealed-entry observer.
+    fn record_removal_write(
+        &self,
+        writes: &mut BTreeMap<String, manifest::Entry>,
+        created: &Path,
+    ) -> Result<(), String> {
+        let parent = created.parent().ok_or("missing removal metadata parent")?;
+        declarations::check_rows(&[created, parent], writes, |entries, item| {
+            let path = item
+                .strip_prefix(&self.root)
+                .map_err(|e| e.to_string())?
+                .to_str()
+                .ok_or("non UTF-8 removal metadata path")?;
+            let observed = manifest::observe(&self.root, path)?;
+            if let Some(previous) = entries.get(path) {
+                if !manifest::sealed_member_matches(
+                    previous.identity.as_bytes(),
+                    observed.identity.as_bytes(),
+                    previous.directory,
+                    previous.stamp.as_bytes(),
+                    observed.stamp.as_bytes(),
+                    false,
+                ) {
+                    return Err("removal metadata replaced during acquisition".to_string());
+                }
+            }
+            entries.insert(path.to_owned(), observed);
+            Ok(entries)
+        })
+        .map(drop)
+    }
+
     // Ancestors are shared and the actual target is exclusive. Sibling outputs
     // never acquire an exclusive common ancestor. A tree effect excludes exactly
     // its declared descendants, including new concurrent registrations.
+    // verus-boundary 29700c4074c4b917d9440c83a101d1f591f1e637b54e1ebdba30333418da9b1b Bind native prefix creation to removal_birth, initial marker writes to record_removal_write, then hold the addressed kernel leases.
     fn path_gates(
         &self,
         paths: &[String],
         wait: bool,
         access: PathAccess,
+        removal_writes: &mut BTreeMap<String, manifest::Entry>,
     ) -> Result<(Vec<DirectoryLease>, BTreeMap<String, PathBuf>), String> {
         let mut requests = BTreeMap::<String, bool>::new();
         for path in paths {
@@ -2644,6 +2681,16 @@ impl Inventory {
                 {
                     continue;
                 }
+            } else if access == PathAccess::RemoveDirectory {
+                // Prefixes are visited in order. Only a successful mkdir
+                // attributes a parent timestamp to this removal.
+                verified::removal_birth(
+                    fs::create_dir(&directory).map_err(|e| {
+                        (e.kind() == std::io::ErrorKind::AlreadyExists, e.to_string())
+                    }),
+                    || Self::removal_directory(&directory),
+                    || self.record_removal_write(removal_writes, &directory),
+                )?;
             } else {
                 fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
             }
@@ -2683,6 +2730,10 @@ impl Inventory {
                         if !has_transient {
                             fs::create_dir(directory.join(&transient_name))
                                 .map_err(|e| e.to_string())?;
+                            self.record_removal_write(
+                                removal_writes,
+                                &directory.join(&transient_name),
+                            )?;
                         }
                     } else {
                         self.write_metadata(
@@ -2701,6 +2752,9 @@ impl Inventory {
                                 &id,
                                 || self.stable(&initial),
                             )?;
+                        }
+                        if access == PathAccess::RemoveDirectory {
+                            self.record_removal_write(removal_writes, &marker)?;
                         }
                     }
                 }
@@ -2784,6 +2838,7 @@ impl Inventory {
     pub(super) fn member_gate(&self, ids: &[String], paths: &[String]) -> Result<Gate, String> {
         self.addressed_gate_scope(ids, paths, &[], None, false, true, true)
     }
+    // verus-boundary 07d2e0637f0e23722aa5ff6e1c2d9dd09367438d89c7d2ba537788b99fb3c1ab Supply the native path, object and role acquisitions to gate_discovery, metadata_path_ready and path_gates and assemble the checked physical exclusion.
     pub(super) fn addressed_gate_scope(
         &self,
         ids: &[String],
@@ -2802,7 +2857,8 @@ impl Inventory {
         } else {
             PathAccess::Lookup
         };
-        let (mut leases, mut path_dirs) = self.path_gates(paths, wait, access)?;
+        let (mut leases, mut path_dirs) =
+            self.path_gates(paths, wait, access, &mut BTreeMap::new())?;
         let mut exclusive_paths: BTreeSet<String> = paths
             .iter()
             .filter(|path| path_dirs.contains_key(*path))
@@ -3050,7 +3106,8 @@ impl Inventory {
             } else {
                 PathAccess::Reserve
             };
-            let (additional, dirs) = self.path_gates(&target_paths, wait, access)?;
+            let (additional, dirs) =
+                self.path_gates(&target_paths, wait, access, &mut BTreeMap::new())?;
             leases.extend(additional);
             path_dirs.extend(dirs);
             exclusive_paths.extend(target_paths);
@@ -3074,7 +3131,12 @@ impl Inventory {
                     )
                 })
             }) {
-                match self.path_gates(&[record.path.clone()], false, PathAccess::Maintain) {
+                match self.path_gates(
+                    &[record.path.clone()],
+                    false,
+                    PathAccess::Maintain,
+                    &mut BTreeMap::new(),
+                ) {
                     Ok((additional, dirs)) => {
                         leases.extend(additional);
                         path_dirs.extend(dirs);
@@ -3219,6 +3281,7 @@ impl Inventory {
             .collect();
         Ok(Gate {
             leases,
+            removal_writes: BTreeMap::new(),
             objects: RefCell::new(records),
             roles: RefCell::new(role_records),
             paths: path_dirs,

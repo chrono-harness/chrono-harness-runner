@@ -896,6 +896,17 @@ fn removal_scope_rejects_reopening_and_preserves_acquisition_results() {
 
 verus! {
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn only_verified_removal_can_return_its_own_writes() {
+    let failed = policy::protocol::checked_removal(Err("lost".to_string()),true,0u8,
+        || -> Result<u8,String> requires false, { panic!() });
+    let ordinary = policy::protocol::checked_removal(Ok(()),false,0u8,
+        || -> Result<u8,String> requires false, { panic!() });
+    let observed = policy::protocol::checked_removal(Ok(()),true,0u8,
+        || -> (out:Result<u8,String>) ensures out == Ok::<u8,String>(2), { Ok(2) });
+    if !failed.is_err() || !matches!(ordinary,Ok(0)) || !matches!(observed,Ok(2)) { panic!() }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn stage_cleanup_requires_the_exact_unmanaged_identity() {
     let inspect = |_s: u8| -> (out: (u8, Option<((u64,u64),(u64,u64))>))
         ensures out == (1u8, Some(((7u64, 8u64), (7u64, 8u64)))),

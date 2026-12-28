@@ -1363,6 +1363,35 @@ pub(crate) fn removal_capacity(n: usize, maximum: usize) -> (out: Result<(),Stri
     Ok(())
 }
 
+/// Only the operation that created an address can attribute its writes.
+/// EEXIST still requires a physical directory, including after a race.
+pub(crate) fn removal_birth<R,W>(created:Result<(),(bool,String)>, read:R, observe:W)
+    -> (out:Result<(),String>)
+    where R:FnOnce()->Result<Option<bool>,String>, W:FnOnce()->Result<(),String>,
+    requires created.is_ok() ==> observe.requires(()),
+        created.is_err() && created->Err_0.0 ==> read.requires(()),
+    ensures match created {
+        Ok(()) => observe.ensures((),out),
+        Err((false,e)) => out==Err::<(),String>(e),
+        Err((true,e)) => exists|physical:Result<Option<bool>,String>| #[trigger] read.ensures((),physical) &&
+            out == match physical {
+                Err(error) => Err::<(),String>(error),
+                Ok(Some(true)) => Ok(()),
+                _ => Err(e),
+            },
+    },
+{
+    match created {
+        Ok(()) => observe(),
+        Err((false,e)) => Err(e),
+        Err((true,e)) => {
+            let physical=read();
+            assert(read.ensures((),physical));
+            if let Some(true) = physical? { Ok(()) } else { Err(e) }
+        },
+    }
+}
+
 /// Only NotFound means absence. A link cannot supply a directory capability.
 pub(crate) fn removal_kind(metadata: Result<(bool,bool),(bool,String)>)
     -> (out: Result<Option<bool>,String>)

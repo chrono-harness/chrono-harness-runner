@@ -5083,6 +5083,12 @@ pub struct RemovalGuard {
 }
 #[cfg(not(verus_keep_ghost))]
 impl RemovalGuard {
+    // verus-boundary 703fe07783771abe366964d9cad33dbd777d9756ca8313f27e90eadf6f483c5d Serialize the immutable set of native entry observations captured during this scope's acquisition.
+    pub(super) fn observed_writes(&self) -> Result<Value, String> {
+        serde_json::to_value(self.exclusion.removal_writes.values().collect::<Vec<_>>())
+            .map_err(|e| e.to_string())
+    }
+
     /// Recheck the final-original policy immediately before the other owner's effect.
     /// The declared paths exclude overlapping publications through this capability.
     // verus-boundary eaef23a0ba684d0d5367f341075967457258cba87a3796f6ec8718c276de8afb Pass the held exclusion to the inventory lease, volume and policy recheck in stable_read.

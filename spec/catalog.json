@@ -13,7 +13,7 @@
         "On macOS, APFS ledgers outside the startup volume group bind the boot session and device instance when registering originals, consumers and transactions. Missing or changed bindings preserve the originals and report a mismatch. Even reconnecting the same volume requires explicit rebinding. Matching instances still require physical identity, lease, reader and expiry checks.",
         "Cross-platform aggregation reuses completed unit originals under custody in the same upload directory. Verify downloaded report bytes, lengths and digests using the original path mapping. Preserve original failures for missing, changed or out-of-bounds data."
       ],
-      "details": "Each generation expires after a finite interval from first production. Reading, reuse, failure and references never renew it. Maintenance may occur later. Durable owners such as Git preserve source and necessary experiments. Release storage holds release assets. Only registered reproducible inputs are reclaimable under identity and usage protection. Active consumers use --report-consumer ID for handoff. An address and digest identify a particular object. Report insufficient evidence when originals are missing. References, directory age or identical bytes alone cannot authorize deletion.",
+      "details": "Each generation expires after a finite interval from first production. Reading, reuse, failure and references never renew it. Maintenance may occur later. Durable owners such as Git preserve source and necessary experiments. Release storage holds release assets. Only registered reproducible inputs are reclaimable under identity and usage protection. Active consumers use --report-consumer ID for handoff. An address and digest identify a particular object. Report insufficient evidence when originals are missing. References, directory age or identical bytes alone cannot authorize deletion. An idle-time recheck may request creation observations from the same removal guard. Return only actual new path metadata and its directly affected parents after the existing stability check.",
       "requires": [],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-worktree/issues/23"
@@ -564,6 +564,15 @@
         "https://github.com/chrono-harness/chrono-harness-runner/issues/593",
         "https://github.com/chrono-harness/chrono-harness-runner/issues/593#issuecomment-8117798570",
         "https://github.com/chrono-harness/chrono-harness-runner/issues/593#issuecomment-8118036557"
+      ]
+    },
+    {
+      "requirement": "runner/artifact-lifetime",
+      "tag": "v0.4.1",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/612"
       ]
     }
   ]
