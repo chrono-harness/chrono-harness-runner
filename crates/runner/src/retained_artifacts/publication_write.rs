@@ -514,6 +514,46 @@ pub(crate) fn snapshot_content<H>(size:u64, length:u64, digest:&str, hash:H)
         ensures n == Ok::<usize,String>(0), { Ok(0) })
 }
 
+/// Only enrolled originals have an identity that can protect a new reader.
+pub(crate) fn protect_reuse<P>(checked:Result<Option<String>,String>, prefix:Option<&str>, protect:P)
+    -> (out:Result<(),String>)
+    where P:FnOnce(String) -> Result<(),String>,
+    requires forall|name:String| checked is Ok && checked->Ok_0 is Some && prefix is Some
+        && name@ == prefix->Some_0@ + ":"@ + checked->Ok_0->Some_0@
+        ==> #[trigger] protect.requires((name,)),
+    ensures match checked {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(None) => out is Ok,
+        Ok(Some(id)) => match prefix {
+            None => out is Ok,
+            Some(p) => exists|name:String| #[trigger] protect.ensures((name,),out)
+                && name@ == p@ + ":"@ + id@,
+        },
+    },
+{
+    let Some(id) = checked? else { return Ok(()); };
+    let Some(name) = creation_consumer(prefix,&id) else { return Ok(()); };
+    protect(name)
+}
+
+/// Do not report completion after a failed write or sync, even for a snapshot.
+pub(crate) fn finish_original<S,C>(written:Result<(),String>, sync:S, complete:C)
+    -> (out:Result<(),String>)
+    where S:FnOnce() -> Result<(),String>, C:FnOnce() -> Result<(),String>,
+    requires written is Ok ==> sync.requires(()),
+        written is Ok && sync.ensures((),Ok::<(),String>(())) ==> complete.requires(()),
+    ensures match written {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(()) => exists|s:Result<(),String>| #[trigger] sync.ensures((),s) && match s {
+            Err(e) => out == Err::<(),String>(e),
+            Ok(()) => complete.ensures((),out),
+        },
+    },
+{
+    sync_after(written,sync)?;
+    complete()
+}
+
 pub(crate) fn reuse_original(actual:&str, count:u64, expected:&str, length:u64)
     -> (out:Result<(),String>)
     ensures out.is_ok() == (actual@ == expected@ && count == length),

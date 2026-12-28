@@ -4825,6 +4825,7 @@ pub fn fail_next_reservation(error: std::io::Error) {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3b36975b276549cae2f999b4ceb9b9910d99f2c8acd0757763bee8e7d0d2cd65 Native publication orchestration. It admits the registered output, revalidates existing identity, materializes new output, writes and syncs bytes, then completes only after the sync result is successful.
 fn publish_owned_with(
     root: &Path,
     producer: &str,
@@ -4833,7 +4834,7 @@ fn publish_owned_with(
     digest: &str,
     outcome: Value,
     write_content: impl FnOnce(&mut fs::File) -> Result<(), String>,
-    consumer: Option<(&str, bool)>,
+    consumer: Option<&str>,
     create_parent: bool,
     input: Option<&Path>,
 ) -> Result<bool, String> {
@@ -4875,11 +4876,11 @@ fn publish_owned_with(
             let _input = read_guard(root, path)?;
             let (actual, count) = crate::file_identity(&target)?;
             publication_write::reuse_original(&actual, count, digest, length)?;
-            if let Some(id) = inventory.validate_original_reuse(path)? {
-                if let Some((prefix, _)) = consumer {
-                    inventory.protect_path_consumer(&format!("{prefix}:{id}"), path)?;
-                }
-            }
+            publication_write::protect_reuse(
+                inventory.validate_original_reuse(path),
+                consumer,
+                |role| inventory.protect_path_consumer(&role, path),
+            )?;
             // Reuse leaves the first immutable operation outcome intact.
             tracing::debug!(
                 event_id = "retention.original.reused",
@@ -4908,7 +4909,7 @@ fn publish_owned_with(
         &[],
         Some(NewOutput::Original {
             tree: false,
-            consumer_prefix: consumer.map(|(prefix, _)| prefix),
+            consumer_prefix: consumer,
         }),
         None,
     )?;
@@ -4939,18 +4940,20 @@ fn publish_owned_with(
         |f| publication_write::reserve_extent(length, |size| reserve_payload(f, size)),
         write_content,
     );
-    publication_write::sync_after(written, || file.sync_all().map_err(|e| e.to_string()))?;
-    tracing::debug!(
-        event_id = "retention.original.content_synced",
-        producer,
-        path,
-        elapsed_seconds = began.elapsed().as_secs_f64(),
-        "original publication content synchronization returned"
-    );
-    match (name, consumer) {
-        (Some(role), Some((_, true))) => publication.complete_releasing_consumer(outcome, &role)?,
-        _ => publication.complete(outcome)?,
-    }
+    publication_write::finish_original(
+        written,
+        || file.sync_all().map_err(|e| e.to_string()),
+        || {
+            tracing::debug!(
+                event_id = "retention.original.content_synced",
+                producer,
+                path,
+                elapsed_seconds = began.elapsed().as_secs_f64(),
+                "original publication content synchronization returned"
+            );
+            publication.complete(outcome)
+        },
+    )?;
     tracing::debug!(
         event_id = "retention.original.completion_returned",
         producer,
@@ -4965,7 +4968,7 @@ fn publish_owned_with(
 /// settlement transfers its closure to the current report. A settled failure
 /// then has a finite diagnostic window rather than an invented permanent reader.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f2ca0c80f86ad9dab88cb7480e97e6d74af825a4d2f11fef792855df787a21e6 Pass the exact bytes, length and digest to the native writer with the role chosen by report_consumer. Keep the role until fixed-slot settlement.
+// verus-boundary 5896f3aa3e4e210425f9c0ab72c60ecf7c99df8080aeeae8db6a17b0960ee25f Pass the exact bytes, length and digest to the native writer with the role chosen by report_consumer. Keep the role until fixed-slot settlement.
 pub fn publish_final_original(
     root: &Path,
     producer: &str,
@@ -4982,7 +4985,7 @@ pub fn publish_final_original(
         &sha256(bytes),
         outcome,
         |file| file.write_all(bytes).map_err(|e| e.to_string()),
-        Some((publication_write::report_consumer(succeeded), false)),
+        Some(publication_write::report_consumer(succeeded)),
         true,
         None,
     )
@@ -4990,7 +4993,7 @@ pub fn publish_final_original(
 /// Inputs of an unfinished report stay rooted until the actual fixed-slot
 /// publisher hands their closure to a final original. Interruption is not release.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ebb1d4e3f271ea7697d49223d598ab7dce0cfb40183814772011a134eff317c1 Write the hashed byte slice as an unfinished report input and keep its publication-recheck role through native completion.
+// verus-boundary 823cee866a56680506477454c32d1d6186197f15195a4d72be577d1c4d585696 Write the hashed byte slice as an unfinished report input and keep its publication-recheck role through native completion.
 pub fn publish_pending_original(
     root: &Path,
     producer: &str,
@@ -5006,7 +5009,7 @@ pub fn publish_pending_original(
         &sha256(bytes),
         outcome,
         |file| file.write_all(bytes).map_err(|e| e.to_string()),
-        Some(("publication-recheck", false)),
+        Some("publication-recheck"),
         true,
         None,
     )
@@ -5014,7 +5017,7 @@ pub fn publish_pending_original(
 
 /// Streaming equivalent for the actual retained-blob publisher.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c766a7510310603e42a01d01891402e26c5993aa5c1480cd115c266bb8c3d185 Forward the caller's source file, digest and length with the unfinished report's publication-recheck role to publish_original_file.
+// verus-boundary e4b9a8b00efa276ab4819efd55fd55f4c4b283bccc26f19541cbe50559092ad0 Forward the caller's source file, digest and length with the unfinished report's publication-recheck role to publish_original_file.
 pub fn publish_pending_file(
     root: &Path,
     producer: &str,
@@ -5032,7 +5035,7 @@ pub fn publish_pending_file(
         digest,
         length,
         outcome,
-        Some(("publication-recheck", false)),
+        Some("publication-recheck"),
     )
 }
 
@@ -5053,7 +5056,7 @@ pub fn publish_owned_file(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 87779c9caeb423549feea8f9a94bdb18957a36ee2e41a96d0cd1234c8ccb538c Open the native regular file and supply its bounded copy digest, count and extra read to original_content. Forward the same source for snapshot qualification.
+// verus-boundary 5787e7fc379210416b0267dbf195c300a7fde52f6f7bed46bb2b7a0fbcce61ba Open the native regular file and supply its bounded copy digest, count and extra read to original_content. Forward the same source for snapshot qualification.
 fn publish_original_file(
     root: &Path,
     producer: &str,
@@ -5062,7 +5065,7 @@ fn publish_original_file(
     digest: &str,
     length: u64,
     outcome: Value,
-    consumer: Option<(&str, bool)>,
+    consumer: Option<&str>,
 ) -> Result<bool, String> {
     publish_owned_with(
         root,

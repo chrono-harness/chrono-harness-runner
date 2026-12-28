@@ -5827,6 +5827,76 @@ fn reservation_reuse_requires_matching_content_and_length_before_reading_the_sou
 }
 
 #[test]
+fn original_consumer_reuse_binds_both_roles_to_the_first_outcome() {
+    if !isolated_capability_test("original_consumer_reuse_binds_both_roles_to_the_first_outcome") {
+        return;
+    }
+    use retained_artifacts::retention::{publish_final_original, publish_owned_original};
+    let h = report_host();
+    let root = h.path();
+    let path = ".chrono-harness/state/preparation/recheck";
+    let bytes = b"first";
+    let producer = "check-original";
+    assert_eq!(
+        publish_owned_original(root, producer, path, bytes, json!(9)),
+        Ok(true)
+    );
+    let before = ledger(root);
+    let id = before["outputs"][0]["id"].as_str().unwrap();
+    let pending = format!("consumer:publication-recheck:{id}");
+    let failed = format!("consumer:report-recheck:{id}");
+    let reuse = |data: &[u8], success| {
+        publish_final_original(root, producer, path, data, json!(0), success)
+    };
+    assert_eq!(
+        reuse(b"other", false),
+        Err("addressed original bytes mismatch".into())
+    );
+    assert_eq!(ledger(root)["roots"], json!({}));
+    assert_eq!(reuse(bytes, false), Ok(true));
+    assert_eq!(ledger(root)["roots"], json!({(&failed): [id]}));
+    assert_eq!(reuse(bytes, true), Ok(true));
+    let after = ledger(root);
+    assert_eq!(after["roots"], json!({(failed): [id], (pending): [id]}));
+    assert_eq!(after["outputs"], before["outputs"]);
+    assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
+}
+
+#[test]
+fn original_consumer_pending_file_survives_completion_and_reuse_without_source() {
+    if !isolated_capability_test(
+        "original_consumer_pending_file_survives_completion_and_reuse_without_source",
+    ) {
+        return;
+    }
+    use retained_artifacts::retention::{publish_owned_file, publish_pending_file};
+    let h = report_host();
+    let root = h.path();
+    let producer = "check-original";
+    let path = ".chrono-harness/state/preparation/pending";
+    let input = root.join("input");
+    fs::write(&input, b"abc").unwrap();
+    let digest = chrono_harness::sha256(b"abc");
+    assert_eq!(
+        publish_pending_file(root, producer, path, &input, &digest, 3, json!(7)),
+        Ok(true)
+    );
+    let saved = ledger(root);
+    let id = saved["outputs"][0]["id"].as_str().unwrap();
+    let role = format!("consumer:publication-recheck:{id}");
+    assert_eq!(saved["roots"], json!({(role): [id]}));
+    let missing = root.join("missing");
+    assert_eq!(
+        publish_owned_file(root, producer, path, &missing, &digest, 3, json!(0)),
+        Ok(true)
+    );
+    let reused = ledger(root);
+    assert_eq!(reused["roots"], saved["roots"]);
+    assert_eq!(reused["outputs"], saved["outputs"]);
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"abc");
+}
+
+#[test]
 fn reservation_creation_checks_parent_before_both_materialization_and_recovery() {
     if !isolated_capability_test(
         "reservation_creation_checks_parent_before_both_materialization_and_recovery",
