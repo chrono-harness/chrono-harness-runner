@@ -7,6 +7,43 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 
+fn reuse_needs_a_live_identity_and_preserves_the_protection_error(prefix:&str,id:&str) {
+    let never = |_:String| -> Result<(),String> requires false, { panic!(); };
+    let unavailable = protect_reuse(Err("stale".to_string()),None,never);
+    let legacy = protect_reuse(Ok(None),Some(prefix),never);
+    let independent = protect_reuse(Ok(Some(id.to_string())),None,never);
+    let denied = protect_reuse(Ok(Some(id.to_string())),Some(prefix),
+        |name:String| -> (r:Result<(),String>)
+            requires name@ == prefix@ + ":"@ + id@,
+            ensures r is Err && r->Err_0@ == "busy"@,
+        { Err("busy".to_string()) });
+    let kept = protect_reuse(Ok(Some(id.to_string())),Some(prefix),
+        |name:String| -> (r:Result<(),String>)
+            requires name@ == prefix@ + ":"@ + id@,
+            ensures r is Ok,
+        { Ok(()) });
+    assert(unavailable is Err && unavailable->Err_0@ == "stale"@);
+    assert(legacy is Ok && independent is Ok && kept is Ok);
+    assert(denied is Err && denied->Err_0@ == "busy"@);
+}
+
+fn failure_prevents_completion_and_the_first_error_survives() {
+    let never = || -> Result<(),String> requires false, { panic!(); };
+    let done = || -> (r:Result<(),String>) ensures r is Ok, { Ok(()) };
+    let full = || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "disk"@,
+        { Err("disk".to_string()) };
+    let failed = || -> (r:Result<(),String>) ensures r is Err && r->Err_0@ == "save"@,
+        { Err("save".to_string()) };
+    let write = finish_original(Err("copy".to_string()),never,never);
+    let sync = finish_original(Ok(()),full,never);
+    let accounting = finish_original(Ok(()),done,failed);
+    let success = finish_original(Ok(()),done,done);
+    assert(write is Err && write->Err_0@ == "copy"@);
+    assert(sync is Err && sync->Err_0@ == "disk"@);
+    assert(accounting is Err && accounting->Err_0@ == "save"@);
+    assert(success is Ok);
+}
+
 fn creation_returns_only_the_bound_lease(token:u64) {
     let never = || -> Result<Option<u64>,String> requires false, { panic!(); };
     let no_save = |_:&u64| -> Result<(),String> requires false, { panic!(); };
