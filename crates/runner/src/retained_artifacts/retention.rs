@@ -224,8 +224,11 @@ struct Creation {
 use manifest::seal_policy::Lifetime;
 #[derive(Clone, Copy, PartialEq)]
 #[cfg(not(verus_keep_ghost))]
-enum NewOutput {
-    Original { tree: bool },
+enum NewOutput<'a> {
+    Original {
+        tree: bool,
+        consumer_prefix: Option<&'a str>,
+    },
     BatchDirectory,
 }
 
@@ -1317,9 +1320,11 @@ impl Inventory {
     }
     /// Enroll exactly the producer-owned path before writing. Caller must exclude old producers
     /// for legacy enrollment; this operation never discovers historical paths by scanning.
+    // verus-boundary d115c43a4d1fcb461dccc479557a25fca5c020bf74258cd630dde8cfa7c41e4d Forward the producer-owned existing path and native outcome to begin_rooted without any roots.
     pub fn begin(self, producer: &str, path: &str, outcome: Value) -> Result<Publication, String> {
         self.begin_rooted(producer, path, outcome, &[])
     }
+    // verus-boundary 59e48723381b7a2629d28c3a1308b09c740fce4a0033f8042292bb3fa6effb99 Pass the supplied owner roots to native reservation for an existing object. Preserve errors from reservation_limit, admit_creation_root and save_creation.
     pub fn begin_rooted(
         self,
         producer: &str,
@@ -1328,9 +1333,11 @@ impl Inventory {
         roots: &[String],
     ) -> Result<Publication, String> {
         self.reserve(producer, path, outcome, roots, None, None)
+            .map(|(output, _)| output)
     }
     /// Durable creation intent. No producer-visible output is created until its
     /// inode has been bound at the exact owner staging slot.
+    // verus-boundary 59b5a4e9f28827b5490dc3645d56fa3fc6ded306bc5b465b4eb2ad50f101911c Forward file or directory creation intent to native reservation without an initial role or a byte override. Return the reserved lease only.
     pub fn plan(
         self,
         producer: &str,
@@ -1343,13 +1350,17 @@ impl Inventory {
             path,
             outcome,
             &[],
-            Some(NewOutput::Original { tree }),
+            Some(NewOutput::Original {
+                tree,
+                consumer_prefix: None,
+            }),
             None,
         )
+        .map(|(output, _)| output)
     }
     /// A newly allocated business batch owns its directory entries through expiry.
     /// Other batches may add or release names for the same compiled inputs.
-    // verus-boundary 4837065f2d3a1de7e52889359250b6415f58110711b1da599db9f57f82317427 Supply the configured lifetime, native reservation and materialization to batch_window and held.
+    // verus-boundary fb85f8031facf5dabf7a860362158166ea62d996dfe4ea4ce81f495900e94b04 Supply the configured lifetime, native batch reservation and materialization to batch_window and held.
     pub fn create_batch(
         self,
         producer: &str,
@@ -1365,10 +1376,14 @@ impl Inventory {
             Some(NewOutput::BatchDirectory),
             None,
         );
-        publication_write::held(publication, Publication::materialize)
+        publication_write::held(
+            publication.map(|(output, _)| output),
+            Publication::materialize,
+        )
     }
 
     /// Declare both a pending output and its existing domain recovery root.
+    // verus-boundary e39f1ee7138777ba8c30ffa1e5fe5a80e7d1e297fe0ccf984f542c2767e130e6 Reserve the caller's exact directory and one domain root through the native inventory and admit_creation_root. Leave materialization to the owner.
     pub fn plan_rooted(
         self,
         producer: &str,
@@ -1381,12 +1396,17 @@ impl Inventory {
             path,
             outcome,
             &[root.into()],
-            Some(NewOutput::Original { tree: true }),
+            Some(NewOutput::Original {
+                tree: true,
+                consumer_prefix: None,
+            }),
             None,
         )
+        .map(|(output, _)| output)
     }
     /// Read the original owner's current recovery attachment, without finding
     /// operations by traversing unrelated output directories.
+    // verus-boundary 9d3a5faa50c3718f66980bf529f2fd169aba432851d328e5f990c3d49131b938 Project the locked role and native producer fields into recovery_id and first_match. Read the stored path, phase and JSON outcome for that member.
     pub fn rooted_original(
         &self,
         producer: &str,
@@ -1398,14 +1418,12 @@ impl Inventory {
         let Some(ids) = ledger.roots.get(role) else {
             return Ok(None);
         };
-        let [id] = ids.as_slice() else {
-            return Err("expected one rooted original".into());
-        };
-        let output = ledger
-            .outputs
-            .iter()
-            .find(|o| &o.id == id && o.producer == producer)
-            .ok_or("rooted original has no matching producer")?;
+        let id = publication_write::recovery_id(ids, false)?;
+        let index = manifest::seal_policy::first_match(&ledger.outputs, |o| {
+            &o.id == id && o.producer == producer
+        })
+        .ok_or("rooted original has no matching producer")?;
+        let output = &ledger.outputs[index];
         Ok(Some((
             output.id.clone(),
             output.path.clone(),
@@ -1416,6 +1434,7 @@ impl Inventory {
 
     /// Resume only the original rooted creation, before a domain can have
     /// received its materialized publication. No new attempt is enrolled.
+    // verus-boundary 0b804bb78b605c022f1b587db3fe53b1a9ba26201c5ad954baf42068578c7c4f Supply locked records to recovery_id, first_match and resumable_directory before reacquiring the saved native lease and resuming its original creation.
     pub fn materialize_rooted(&self, producer: &str, role: &str) -> Result<(), String> {
         let gate = self.addressed_gate(&[], &[], &[role.into()], None, false, true)?;
         let mut ledger = self.load(&gate)?;
@@ -1423,21 +1442,17 @@ impl Inventory {
             .roots
             .get(role)
             .ok_or("creation recovery root missing")?;
-        let [id] = ids.as_slice() else {
-            return Err("creation recovery requires exactly one original".into());
-        };
-        let id = id.clone();
-        let output = ledger
-            .outputs
-            .iter_mut()
-            .find(|o| o.id == id && o.producer == producer)
-            .ok_or("creation recovery producer mismatch")?;
-        if !output.tree
-            || output.creation.is_none()
-            || !matches!(output.phase.as_str(), "reserving" | "creating")
-        {
-            return Err("original is not an interrupted directory creation".into());
-        }
+        let id = publication_write::recovery_id(ids, true)?.clone();
+        let index = manifest::seal_policy::first_match(&ledger.outputs, |o| {
+            o.id == id && o.producer == producer
+        })
+        .ok_or("creation recovery producer mismatch")?;
+        let output = &mut ledger.outputs[index];
+        publication_write::resumable_directory(
+            output.tree,
+            output.creation.is_some(),
+            &output.phase,
+        )?;
         let lease = Lease::acquire(
             &self.directory.join(&output.lease),
             (!output.lease_id.is_empty()).then_some(output.lease_id.as_str()),
@@ -1502,9 +1517,9 @@ impl Inventory {
         path: &str,
         outcome: Value,
         roots: &[String],
-        create: Option<NewOutput>,
+        create: Option<NewOutput<'_>>,
         requested_limit: Option<u64>,
-    ) -> Result<Publication, String> {
+    ) -> Result<(Publication, Option<String>), String> {
         let byte_limit =
             publication_write::reservation_limit(requested_limit, self.policy.max_output_bytes)?;
         crate::relative_path(path)?;
@@ -1553,7 +1568,7 @@ impl Inventory {
             }
             (
                 String::new(),
-                !matches!(kind, NewOutput::Original { tree: false }),
+                !matches!(kind, NewOutput::Original { tree: false, .. }),
             )
         } else {
             let m = fs::symlink_metadata(&physical).map_err(|e| e.to_string())?;
@@ -1642,25 +1657,37 @@ impl Inventory {
             )?;
             l.roots.insert(role.clone(), vec![id.clone()]);
         }
-        l.outputs.push(object.into());
-        // Reservation is durable before the capability file is created. No producer
-        // receives a capability until its exact identity has been attached.
-        self.save(&l, &gate)?;
-        let lease = Lease::acquire(&lease_path, None, true, false, None)?
-            .ok_or("output publication busy")?;
-        let last = l
-            .outputs
-            .last_mut()
-            .ok_or("publication reservation missing")?;
-        last.lease_id = lease.id().into();
-        last.phase = if create.is_some() {
-            "creating"
-        } else {
-            "publishing"
-        }
-        .into();
-        self.save(&l, &gate)?;
-        Ok(Publication {
+        // Only the owner knows the generated ID's actual width. Reject a name
+        // that cannot be bound before recording an interrupted creation.
+        let prefix = match create {
+            Some(NewOutput::Original {
+                consumer_prefix, ..
+            }) => consumer_prefix,
+            _ => None,
+        };
+        let consumer = publication_write::creation_consumer(prefix, &id);
+        let lease = publication_write::save_creation(consumer.as_deref(), || {
+            l.outputs.push(object.into());
+            // Persist intent before creating the capability. Do not return it
+            // until its exact identity has also been attached.
+            self.save(&l, &gate)?;
+            let lease = Lease::acquire(&lease_path, None, true, false, None)?
+                .ok_or("output publication busy")?;
+            let last = l
+                .outputs
+                .last_mut()
+                .ok_or("publication reservation missing")?;
+            last.lease_id = lease.id().into();
+            last.phase = if create.is_some() {
+                "creating"
+            } else {
+                "publishing"
+            }
+            .into();
+            self.save(&l, &gate)?;
+            Ok(lease)
+        })?;
+        let publication = Publication {
             inventory: self,
             id,
             lease,
@@ -1677,7 +1704,8 @@ impl Inventory {
             tree,
             written: Cell::new(0),
             written_nodes: Cell::new(1),
-        })
+        };
+        Ok((publication, consumer))
     }
     /// Continue the same explicitly staged directory under its original EX
     /// capability. Completed originals are immutable; recovery accounting alone
@@ -4084,33 +4112,16 @@ impl Inventory {
         self.stable(gate)?;
         owner.stable()?;
         match fs::symlink_metadata(&target) {
-            Ok(_) if output.identity.is_empty() || identity(&target)? != output.identity => {
-                return Err("creation destination identity changed; preserve replacement".into());
-            }
-            Ok(_) => (),
+            Ok(_) => publication_write::creation_destination(!output.identity.is_empty(), || {
+                Ok(identity(&target)? == output.identity)
+            })?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // Only this registered empty staging slot is recoverable before
                 // inode attachment. Content writes cannot precede attachment.
                 let staged = self.directory.join(&creation.staged);
                 match fs::symlink_metadata(&staged) {
                     Ok(m) => {
-                        let empty = if output.tree && m.is_dir() {
-                            fs::read_dir(&staged)
-                                .map_err(|e| e.to_string())?
-                                .next()
-                                .is_none()
-                        } else {
-                            !output.tree && m.is_file() && m.len() == 0
-                        };
-                        if !empty
-                            || (!output.identity.is_empty()
-                                && identity(&staged)? != output.identity)
-                        {
-                            return Err(
-                                "creation staging identity/content changed; preserve original"
-                                    .into(),
-                            );
-                        }
+                        check_creation_stage(output, &staged, &m)?;
                         crate::artifact_disposal::dispose_entry(
                             &self.directory,
                             &creation.staged,
@@ -4150,6 +4161,27 @@ impl Inventory {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f027bc6fd8bdeed483d8979e06cba46b6abfda4d9123f9eb6bede777eeec92d0 Supply file metadata, directory iteration and native inode comparison to empty_stage and creation_stage for both recovery paths.
+fn check_creation_stage(output: &Output, staged: &Path, meta: &fs::Metadata) -> Result<(), String> {
+    let empty = publication_write::empty_stage(
+        output.tree,
+        meta.is_dir(),
+        meta.is_file(),
+        meta.len(),
+        || {
+            Ok(fs::read_dir(staged)
+                .map_err(|e| e.to_string())?
+                .next()
+                .is_none())
+        },
+    );
+    publication_write::creation_stage(empty, !output.identity.is_empty(), || {
+        Ok(identity(staged)? == output.identity)
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary c50015df52ce1f5f21ab108bca2e3ea48c773e95aa6df61d5393469096048fd4 Read the declared JSON role and its actual ledger members for has_id and domain_recovery.
 fn domain_recovery_rooted(ledger: &Ledger, output: &Output) -> bool {
     let role = output.outcome["recovery_role"].as_str();
     crate::verified_release::domain_recovery(
@@ -4158,7 +4190,7 @@ fn domain_recovery_rooted(ledger: &Ledger, output: &Output) -> bool {
             ledger
                 .roots
                 .get(role)
-                .is_some_and(|ids| ids.contains(&output.id))
+                .is_some_and(|ids| manifest::seal_policy::has_id(ids, &output.id))
         }),
     )
 }
@@ -4178,6 +4210,7 @@ impl Publication {
         let reference = publication_write::owner_reference(reference)?;
         self.materialize_with_reference(None, Some(reference), None)
     }
+    // verus-boundary 2ed142c182601b3b3da2a72b401c5fb4aedbb6124d28cf1a1891a519a42f1a75 Pass the validated consumer role and owner reference to creation_roles. Reuse the same names under the addressed gate for native materialization.
     fn materialize_with_reference(
         &self,
         consumer: Option<&str>,
@@ -4185,12 +4218,10 @@ impl Publication {
         snapshot: Option<&Path>,
     ) -> Result<(), String> {
         self.lease.stable()?;
-        let mut roles = consumer
+        let role = consumer
             .map(|c| self.inventory.consumer_role(c))
-            .transpose()?
-            .into_iter()
-            .collect::<Vec<_>>();
-        roles.extend(reference.map(str::to_owned));
+            .transpose()?;
+        let roles = publication_write::creation_roles(role.as_deref(), reference);
         // Materializing this producer changes its own fields and the selected
         // role's membership. Existing members keep their outward dependencies.
         let gate = self.inventory.addressed_gate_scope(
@@ -4203,13 +4234,13 @@ impl Publication {
             true,
         )?;
         let mut l = self.inventory.load(&gate)?;
-        self.materialize_excluded(&mut l, &gate, consumer, reference, snapshot)
+        self.materialize_excluded(&mut l, &gate, role.as_deref(), reference, snapshot)
     }
     fn materialize_excluded(
         &self,
         l: &mut Ledger,
         gate: &Gate,
-        consumer: Option<&str>,
+        consumer_role: Option<&str>,
         reference: Option<&str>,
         snapshot: Option<&Path>,
     ) -> Result<(), String> {
@@ -4234,31 +4265,12 @@ impl Publication {
         self.inventory.stable(gate)?;
         let staged = self.inventory.directory.join(&creation.staged);
         match fs::symlink_metadata(&target) {
-            Ok(_) => {
-                if o.identity.is_empty() || identity(&target)? != o.identity {
-                    return Err(
-                        "creation destination identity changed; preserve replacement".into(),
-                    );
-                }
-            }
+            Ok(_) => publication_write::creation_destination(!o.identity.is_empty(), || {
+                Ok(identity(&target)? == o.identity)
+            })?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 match fs::symlink_metadata(&staged) {
-                    Ok(meta) => {
-                        let empty = if o.tree && meta.is_dir() {
-                            fs::read_dir(&staged)
-                                .map_err(|e| e.to_string())?
-                                .next()
-                                .is_none()
-                        } else {
-                            !o.tree && meta.is_file() && meta.len() == 0
-                        };
-                        if !empty || (!o.identity.is_empty() && identity(&staged)? != o.identity) {
-                            return Err(
-                                "creation staging identity/content changed; preserve original"
-                                    .into(),
-                            );
-                        }
-                    }
+                    Ok(meta) => check_creation_stage(o, &staged, &meta)?,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         if !o.identity.is_empty() {
                             return Err("bound creation inode missing; preserve intent".into());
@@ -4301,13 +4313,12 @@ impl Publication {
         o.creation = None;
         o.phase = "publishing".into();
         let attached = o.identity.clone();
-        if let Some(consumer) = consumer {
-            let role = self.inventory.consumer_role(consumer)?;
-            if l.roots.contains_key(&role) {
+        if let Some(role) = consumer_role {
+            if l.roots.contains_key(role) {
                 return Err("creation consumer role already exists".into());
             }
             self.inventory
-                .reference_locked(l, &role, &[self.id.clone()])?;
+                .reference_locked(l, role, &[self.id.clone()])?;
         }
         self.inventory.save(l, gate)?;
         *self.identity.borrow_mut() = attached;
@@ -4393,7 +4404,7 @@ pub fn create_adopted_for_consumer(
     )
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 5343af60f27e25af07500ddba6ad0b0a7338077950e14d81d02243151a39c198 Supply physical path resolution, registered scope, native reservation and exclusive OS creation to adopted, creation_roots, held and creation_consumer.
+// verus-boundary e02fa764760441326bd7451ed672872d648af7a61bb2d49ae3d055cef8863b15 Pass canonical paths and the registered producer to adopted and creation_roots. Keep the exact reserved output and checked name together through held.
 fn create_with_consumer(
     root: &Path,
     producer: &str,
@@ -4423,14 +4434,16 @@ fn create_with_consumer(
                 relative,
                 outcome,
                 &roots,
-                Some(NewOutput::Original { tree }),
+                Some(NewOutput::Original {
+                    tree,
+                    consumer_prefix,
+                }),
                 byte_limit,
             );
-            publication_write::held(reserved, |output| {
-                let consumer = publication_write::creation_consumer(consumer_prefix, output.id());
-                output.materialize_with_reference(consumer.as_deref(), None, None)
-            })
-            .map(Some)
+            let (output, _) = publication_write::held(reserved, |(output, name)| {
+                output.materialize_with_reference(name.as_deref(), None, None)
+            })?;
+            Ok(Some(output))
         },
         || {
             if tree {
@@ -4446,13 +4459,22 @@ fn create_with_consumer(
         },
     )
 }
+#[cfg(not(verus_keep_ghost))]
+static OUTPUT_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Reach a long, stable decimal width without millions of filesystem lookups.
+#[doc(hidden)]
+#[cfg(all(feature = "retention-test", not(verus_keep_ghost)))]
+// verus-boundary c272652b6a602435dff37b80c9ff8a01f6bcb990a5c0224c196263e0d913772a In the isolated retention-test process only, advance the same native atomic counter to exercise long generated names without filesystem loops.
+pub fn advance_output_sequence_for_test() {
+    OUTPUT_SEQUENCE.fetch_max(10_000_000, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Choose an address without creating it; creation belongs to the same publisher.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5bf0a9b92a215325fe54b54dfed08c9a288b63df597826dd78e381f373e891cb Validate the UTF-8 address parts with address_parts before native clock, directory resolution, process ID and atomic sequence allocation.
 pub fn unique_path(directory: &Path, prefix: &str, suffix: &str) -> Result<PathBuf, String> {
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if prefix.contains('/') || suffix.contains('/') {
-        return Err("output address prefix/suffix".into());
-    }
+    publication_write::address_parts(prefix.as_bytes(), suffix.as_bytes())?;
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -4461,7 +4483,7 @@ pub fn unique_path(directory: &Path, prefix: &str, suffix: &str) -> Result<PathB
     Ok(directory.join(format!(
         "{prefix}{}-{time}-{}{suffix}",
         std::process::id(),
-        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        OUTPUT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     )))
 }
 #[cfg(not(verus_keep_ghost))]
@@ -4861,11 +4883,16 @@ fn publish_owned_with(
     } else {
         None
     };
-    let publication = inventory.plan(
+    let (publication, name) = inventory.reserve(
         producer,
         path,
-        false,
         json!({"publication":"started","outcome":"not-established"}),
+        &[],
+        Some(NewOutput::Original {
+            tree: false,
+            consumer_prefix: consumer.map(|(prefix, _)| prefix),
+        }),
+        None,
     )?;
     tracing::debug!(
         event_id = "retention.original.reserved",
@@ -4874,14 +4901,8 @@ fn publish_owned_with(
         elapsed_seconds = began.elapsed().as_secs_f64(),
         "original publication reservation returned"
     );
-    let role =
-        consumer.map(|(prefix, release)| (format!("{prefix}:{}", publication.id()), release));
     let prepared = snapshot.as_ref().map(|dir| dir.path().join("bytes"));
-    publication.materialize_with_reference(
-        role.as_ref().map(|(role, _)| role.as_str()),
-        None,
-        prepared.as_deref(),
-    )?;
+    publication.materialize_with_reference(name.as_deref(), None, prepared.as_deref())?;
     tracing::debug!(
         event_id = "retention.original.materialized",
         producer,
@@ -4906,8 +4927,8 @@ fn publish_owned_with(
         elapsed_seconds = began.elapsed().as_secs_f64(),
         "original publication content synchronization returned"
     );
-    match role {
-        Some((role, true)) => publication.complete_releasing_consumer(outcome, &role)?,
+    match (name, consumer) {
+        (Some(role), Some((_, true))) => publication.complete_releasing_consumer(outcome, &role)?,
         _ => publication.complete(outcome)?,
     }
     tracing::debug!(
