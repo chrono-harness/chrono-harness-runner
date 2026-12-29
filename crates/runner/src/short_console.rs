@@ -21,6 +21,65 @@ pub fn display_operation(status: &str) -> (show: bool)
     identifiers::equal_text(status, "failed") || identifiers::equal_text(status, "error")
         || identifiers::equal_text(status, "blocked")
 }
+
+/// Other errors may contain the entire process, including private output.
+pub(crate) fn diagnosis(error: Option<&str>) -> (out: &str)
+    ensures out@ == match error {
+        Some(s) if s@ == "E_VERUS_RESULT: process execution failed"@
+            || s@ == "E_VERUS_RESULT: nonzero process exit"@
+            || s@ == "E_VERUS_RESULT: verifier arguments rejected"@
+            || s@ == "E_VERUS_RESULT: proof errors reported"@
+            || s@ == "E_VERUS_RESULT: missing or malformed typed report"@
+            || s@ == "E_VERUS_RESULT: incomplete, failed or mismatched verification"@ => s@,
+        _ => "see original"@,
+    },
+{
+    if let Some(s) = error {
+        if s == "E_VERUS_RESULT: process execution failed"
+            || s == "E_VERUS_RESULT: nonzero process exit"
+            || s == "E_VERUS_RESULT: verifier arguments rejected"
+            || s == "E_VERUS_RESULT: proof errors reported"
+            || s == "E_VERUS_RESULT: missing or malformed typed report"
+            || s == "E_VERUS_RESULT: incomplete, failed or mismatched verification" {
+            return s;
+        }
+    }
+    "see original"
+}
+
+const LIMIT: usize = 12;
+
+/// Each row comes from a distinct entry or field in the in-memory report.
+fn take_row(total: &mut usize) -> (show: bool)
+    requires *old(total) < usize::MAX,
+    ensures *final(total) == *old(total) + 1, show == (*old(total) < LIMIT),
+{
+    *total += 1;
+    *total <= LIMIT
+}
+
+/// A compressed report needs expansion only when it supplies missing failure details.
+pub(crate) fn recover_tests(code: u8, present: bool, fields: &[String]) -> (recover: bool)
+    ensures recover == (code != 0 && !present
+        && exists|i: int| 0 <= i < fields.len() && #[trigger] fields@[i]@ == "tests"@),
+{
+    if code == 0 || present { return false; }
+    let mut i = 0usize;
+    while i < fields.len()
+        invariant i <= fields.len(), code != 0, !present,
+            forall|k: int| 0 <= k < i ==> #[trigger] fields@[k]@ != "tests"@,
+        decreases fields.len() - i,
+    {
+        if identifiers::equal_text(fields[i].as_str(), "tests") {
+            assert(exists|k: int| 0 <= k < fields.len() && #[trigger] fields@[k]@ == "tests"@) by {
+                assert(fields@[i as int]@ == "tests"@);
+            }
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -91,24 +150,6 @@ struct Original {
 }
 
 #[cfg(not(verus_keep_ghost))]
-impl Operation {
-    // Errors may embed a whole process. Only expose fixed verifier diagnostics.
-    fn diagnosis(&self) -> &str {
-        match self.error.as_deref() {
-            Some(
-                message @ ("E_VERUS_RESULT: process execution failed"
-                | "E_VERUS_RESULT: nonzero process exit"
-                | "E_VERUS_RESULT: verifier arguments rejected"
-                | "E_VERUS_RESULT: proof errors reported"
-                | "E_VERUS_RESULT: missing or malformed typed report"
-                | "E_VERUS_RESULT: incomplete, failed or mismatched verification"),
-            ) => message,
-            _ => "see original",
-        }
-    }
-}
-
-#[cfg(not(verus_keep_ghost))]
 #[derive(serde::Deserialize)]
 struct Response {
     status: Option<String>,
@@ -170,21 +211,15 @@ pub(crate) fn projection_fallback(code: u8, text: &str, error: &str) -> String {
         "check projection unavailable (exit {code}): {}\n",
         brief(error)
     );
-    match serde_json::from_str::<Locator>(text)
-        .ok()
-        .and_then(|locator| {
-            original_locator(
-                locator
-                    .retained_report
-                    .as_ref()
-                    .and_then(serde_json::Value::as_str),
-                locator
-                    .report_path
-                    .as_ref()
-                    .and_then(serde_json::Value::as_str),
-            )
-            .map(str::to_owned)
-        }) {
+    let locator = serde_json::from_str::<Locator>(text).ok();
+    match locator.as_ref().and_then(|l| {
+        original_locator(
+            l.retained_report
+                .as_ref()
+                .and_then(serde_json::Value::as_str),
+            l.report_path.as_ref().and_then(serde_json::Value::as_str),
+        )
+    }) {
         Some(path) => out.push_str(&format!("Original report: {path}\n")),
         None => out.push_str("Original report locator unavailable in serialized result.\n"),
     }
@@ -213,10 +248,8 @@ pub(crate) fn producer_cause(stderr: &str, stdout: &str) -> String {
 #[cfg(not(verus_keep_ghost))]
 pub fn completed(code: u8, text: &str) -> Result<String, String> {
     let mut report: Report = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    // Scoped publication may retain only the producer's compressed response.
-    let recover_tests =
-        code != 0 && report.tests.is_none() && report.derived_fields.iter().any(|k| k == "tests");
-    if recover_tests {
+    let expanded_tests = recover_tests(code, report.tests.is_some(), &report.derived_fields);
+    if expanded_tests {
         let mut expanded = crate::full::expand_scoped_report(crate::json(text.as_bytes())?)?;
         report.tests =
             serde_json::from_value(expanded["tests"].take()).map_err(|e| e.to_string())?;
@@ -232,27 +265,20 @@ pub fn completed(code: u8, text: &str) -> Result<String, String> {
         .or_else(|| report.response.as_ref().and_then(|r| r.status.as_deref()))
         .unwrap_or("unavailable");
     let mut out = format!("check: {} (exit {code})\n", brief(status));
-    let mut count = 0;
-    let mut omitted = 0;
+    let mut total = 0usize;
     let mut row = |parts: &[&str]| {
-        if count == 12 {
-            omitted += 1;
-        } else {
-            count += 1;
-            out.push_str(
-                &parts
-                    .iter()
-                    .map(|s| brief(s))
-                    .collect::<Vec<_>>()
-                    .join(" | "),
-            );
-            out.push('\n');
+        for (i, part) in parts.iter().enumerate() {
+            if i != 0 {
+                out.push_str(" | ");
+            }
+            out.push_str(&brief(part));
         }
+        out.push('\n');
     };
     if let Some(tests) = &report.tests {
         for (group, operations) in [("executed", &tests.executed), ("blocked", &tests.blocked)] {
             for (index, op) in operations.iter().enumerate() {
-                if !display_operation(&op.status) {
+                if !display_operation(&op.status) || !take_row(&mut total) {
                     continue;
                 }
                 let exit = match &op.receipt {
@@ -263,30 +289,53 @@ pub fn completed(code: u8, text: &str) -> Result<String, String> {
                     None if op.status == "blocked" => "not run".into(),
                     None => "no process receipt".into(),
                 };
-                let prefix = if recover_tests {
-                    "expand-scoped-report "
-                } else {
-                    ""
-                };
-                let pointer = format!("{prefix}/tests/{group}/{index}");
-                let locator = op
+                let pointer;
+                let locator = match op
                     .original
                     .as_ref()
                     .map(|original| original.path.as_str())
                     .filter(|p| !p.is_empty() && p.len() <= 240 && !p.chars().any(char::is_control))
-                    .unwrap_or(&pointer);
-                row(&[&op.status, &op.operation, &exit, locator, op.diagnosis()]);
+                {
+                    Some(path) => path,
+                    None => {
+                        let prefix = if expanded_tests {
+                            "expand-scoped-report "
+                        } else {
+                            ""
+                        };
+                        pointer = format!("{prefix}/tests/{group}/{index}");
+                        &pointer
+                    }
+                };
+                row(&[
+                    &op.status,
+                    &op.operation,
+                    &exit,
+                    locator,
+                    diagnosis(op.error.as_deref()),
+                ]);
             }
         }
     }
-    if let Some(failure) = &report.transport_failure {
+    if let Some(failure) = report
+        .transport_failure
+        .as_deref()
+        .filter(|_| take_row(&mut total))
+    {
         row(&["transport", failure]);
     }
     for judge in &report.judges {
-        if let Some(failure) = &judge.transport_failure {
+        if let Some(failure) = judge
+            .transport_failure
+            .as_deref()
+            .filter(|_| take_row(&mut total))
+        {
             row(&["transport", &judge.id, failure]);
         }
         if judge.state == "blocked" {
+            if !take_row(&mut total) {
+                continue;
+            }
             let mut cause = judge
                 .blocked_by
                 .as_ref()
@@ -308,11 +357,16 @@ pub fn completed(code: u8, text: &str) -> Result<String, String> {
             .and_then(|r| r.status.as_deref())
             .or(judge.response_from_stdout.as_deref())
         {
-            row(&["judge", &judge.id, status]);
+            if take_row(&mut total) {
+                row(&["judge", &judge.id, status]);
+            }
         }
     }
     if let Some(findings) = &report.findings {
         for finding in findings {
+            if !take_row(&mut total) {
+                continue;
+            }
             let location = finding
                 .delta_refs
                 .first()
@@ -338,12 +392,13 @@ pub fn completed(code: u8, text: &str) -> Result<String, String> {
     }
     if let Some(response) = &report.response {
         for result in &response.results {
-            if display_operation(&result.status) {
+            if display_operation(&result.status) && take_row(&mut total) {
                 row(&[&result.status, &result.id, &result.cause]);
             }
         }
     }
-    if omitted > 0 {
+    if total > LIMIT {
+        let omitted = total - LIMIT;
         out.push_str(&format!(
             "{omitted} diagnostic rows omitted; see original report.\n"
         ));

@@ -755,4 +755,17 @@ fn the_short_console_preserves_failed_error_and_blocked_operation_rows() {
     expect_true(!policy::display_operation(""));
 }
 
+#[cfg(verus_keep_ghost)]
+fn missing_and_embedded_failures_have_distinct_projection_rules() {
+    use policy::short_console::{diagnosis, recover_tests};
+    let message = "E_VERUS_RESULT: proof errors reported";
+    expect_text(diagnosis(Some(message)), message);
+    expect_text(diagnosis(None), "see original");
+    let fields = vec!["other".to_string(), "tests".to_string()];
+    expect_true(recover_tests(1, false, &fields));
+    expect_true(!recover_tests(0, false, &fields));
+    expect_true(!recover_tests(1, true, &fields));
+    expect_true(!recover_tests(2, false, &Vec::new()));
+}
+
 }

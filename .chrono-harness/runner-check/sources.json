@@ -143,6 +143,7 @@
         "crates/runner/src/retained_artifacts/verified_release.rs",
         "crates/runner/src/retained_artifacts/retention.rs",
         "crates/runner/src/retained_artifacts/manifest.rs",
+        "crates/runner/src/retained_artifacts/seal_policy.rs",
         "crates/runner/src/retained_artifacts/partition.rs",
         "crates/runner/src/retained_artifacts/retention_command.rs",
         "crates/runner/src/scoped_report.rs",
@@ -226,6 +227,7 @@
         "crates/runner/src/lib.rs",
         "crates/runner/src/ownership.rs",
         "crates/runner-tests/tests/cli_contract.rs",
+        "crates/runner-tests/tests/support/registration_judge.rs",
         "crates/runner-tests/tests/registration_reports.rs"
       ]
     },
@@ -278,6 +280,7 @@
         "crates/runner/src/retained_artifacts/verified_release.rs",
         "crates/runner/src/retained_artifacts/retention.rs",
         "crates/runner/src/retained_artifacts/manifest.rs",
+        "crates/runner/src/retained_artifacts/seal_policy.rs",
         "crates/runner/src/retained_artifacts/partition.rs",
         "crates/runner/src/retained_artifacts/retention_command.rs",
         "crates/runner/src/scoped_report.rs",
@@ -313,6 +316,7 @@
       "manifest": "crates/proofs/expectations/Cargo.toml",
       "sources": [
         "crates/runner-tests/tests/verified_cli.rs",
+        "crates/runner-tests/tests/support/diagnostics_mock.rs",
         "crates/runner-tests/tests/runtime_logging.rs",
         "crates/runner/src/verified_cli.rs",
         "crates/runner/src/trace_source.rs",
