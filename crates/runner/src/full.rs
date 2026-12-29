@@ -584,6 +584,43 @@ pub fn order_declarations(rows: &[Declaration], selector: &str, mode: &str) -> (
     walk(rows, pending)
 }
 
+/// Read both groups in order before staging either. Only the second
+/// group carries receipts for settling local acquisitions.
+pub(crate) fn preparation_originals<T, E, O, R>(present: bool, originals: O, receipts: R)
+    -> (out: Result<(Vec<T>, Vec<T>), E>)
+    where O: FnOnce() -> Result<Vec<T>, E>, R: FnOnce() -> Result<Vec<T>, E>,
+    requires present ==> originals.requires(()),
+        present && (exists|v: Vec<T>| #[trigger] originals.ensures((), Ok::<Vec<T>, E>(v)))
+            ==> receipts.requires(()),
+    ensures if !present { out is Ok && out->Ok_0.0@.len() == 0 && out->Ok_0.1@.len() == 0 }
+        else { match out {
+            Ok((a, b)) => originals.ensures((), Ok(a)) && receipts.ensures((), Ok(b)),
+            Err(e) => originals.ensures((), Err(e)) || (receipts.ensures((), Err(e)) &&
+                exists|v: Vec<T>| #[trigger] originals.ensures((), Ok::<Vec<T>, E>(v))),
+        } },
+{
+    if !present { return Ok((Vec::new(), Vec::new())); }
+    let first = originals()?;
+    Ok((first, receipts()?))
+}
+
+/// A handoff failure blocks the slot. If the retained write failed we
+/// still attempt the slot, but only two successful writes can be settled.
+pub(crate) fn publish_slot<E, W, S>(retained: bool, handoff: Option<E>, write: W, settle: S)
+    -> (out: (bool, Option<E>))
+    where W: FnOnce() -> bool, S: FnOnce() -> Option<E>,
+    requires handoff is None ==> write.requires(()),
+        handoff is None && retained && write.ensures((), true) ==> settle.requires(()),
+    ensures if handoff is Some { out == (false, handoff) }
+        else { write.ensures((), out.0) &&
+            (if retained && out.0 { settle.ensures((), out.1) } else { out.1 is None }) },
+{
+    if handoff.is_some() { return (false, handoff); }
+    let written = write();
+    let failure = if retained && written { settle() } else { None };
+    (written, failure)
+}
+
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1444,33 +1481,25 @@ pub(crate) fn checked_artifact(
     Ok((addressed(bytes, valid, a["length"].as_u64())?, digest))
 }
 #[cfg(not(verus_keep_ghost))]
-fn preparation_originals(binding: &Value) -> Result<Vec<crate::prepared::Original>, String> {
-    if !binding.is_object() {
-        return Ok(Vec::new());
-    }
-    let mut originals: Vec<crate::prepared::Original> =
-        serde_json::from_value(binding["result"]["originals"].clone())
-            .map_err(|e| e.to_string())?;
-    originals.extend(
-        serde_json::from_value::<Vec<crate::prepared::Original>>(binding["receipts"].clone())
-            .map_err(|e| e.to_string())?,
-    );
-    Ok(originals)
-}
+type Preparation = (
+    Vec<crate::prepared::Original>,
+    Vec<crate::prepared::Original>,
+);
 
 #[cfg(not(verus_keep_ghost))]
 fn retain_artifacts(
     req: &Request,
     judges: &[Value],
     failed: bool,
-) -> Result<(Value, Value), String> {
+    prepare: impl FnOnce() -> Result<Preparation, String>,
+) -> Result<(Value, Value, Option<Preparation>), String> {
     let mut out = serde_json::Map::new();
     let mut unavailable = serde_json::Map::new();
     // Only unit contributions and collection need a portable original closure.
     // Ordinary full checks keep local blob references, validated by registration
     // through streaming identities, without imposing the unit transport bound.
     if req.scope.is_none() {
-        return Ok((Value::Object(out), Value::Object(unavailable)));
+        return Ok((Value::Object(out), Value::Object(unavailable), None));
     }
     let directory = req.observations["preparation"]["request"]["native_artifacts"]["directory"]
         .as_str()
@@ -1525,7 +1554,8 @@ fn retain_artifacts(
     if let Some(p) = ctx["retained_inputs"].as_str() {
         retain(p, no_symlink_parents(&req.candidate.root, p))?;
     }
-    for original in preparation_originals(&req.observations["preparation"])? {
+    let prepared = prepare()?;
+    for original in prepared.0.iter().chain(&prepared.1) {
         retain(
             &original.path,
             no_symlink_parents(&req.candidate.root, &original.path),
@@ -1600,7 +1630,11 @@ fn retain_artifacts(
             }
         }
     }
-    Ok((Value::Object(out), Value::Object(unavailable)))
+    Ok((
+        Value::Object(out),
+        Value::Object(unavailable),
+        Some(prepared),
+    ))
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn execute(
@@ -2833,7 +2867,17 @@ pub fn check_prepared(
     report["operation_request_id"] = value!(req.request_id);
     report["request"] = value!(original);
     report["request_digest"] = sha256(&original.canonical()?).into();
-    let (artifacts, unavailable) = retain_artifacts(&req, &judges, status.exit_code() != 0)?;
+    let binding = &req.observations["preparation"];
+    let prepare = || {
+        let decode = |v: &Value| Vec::deserialize(v).map_err(|e| e.to_string());
+        preparation_originals(
+            binding.is_object(),
+            || decode(&binding["result"]["originals"]),
+            || decode(&binding["receipts"]),
+        )
+    };
+    let (artifacts, unavailable, prepared) =
+        retain_artifacts(&req, &judges, status.exit_code() != 0, prepare)?;
     report["artifacts"] = artifacts;
     if !unavailable
         .as_object()
@@ -2933,9 +2977,15 @@ pub fn check_prepared(
     for record in report["judges"].as_array_mut().ok_or("report judges")? {
         compact_record(record, &req)?;
     }
-    let mut originals: Vec<String> = preparation_originals(&report["preparation"])?
+    // Unscoped reports first need these paths here, after record compaction.
+    let (prepared, receipts) = match prepared {
+        Some(groups) => groups,
+        None => prepare()?,
+    };
+    let mut originals: Vec<String> = prepared
         .into_iter()
         .map(|original| original.path)
+        .chain(receipts.iter().map(|receipt| receipt.path.clone()))
         .collect();
     if let Some(path) = report["tests"]["operation_state"]["path"].as_str() {
         crate::relative_path(path)?;
@@ -3011,17 +3061,12 @@ pub fn check_prepared(
     // path failures only after retaining the completed result below.
     let path = root.join(&publication_path);
     let mut publication_failures = Vec::new();
-    let mut published = Vec::new();
     let mut publish = |path: &Path| match if path == retained_report {
         fs::write(path, &text)
     } else {
         crate::retained_artifacts::retention::replace_report(path, text.as_bytes())
     } {
-        Ok(()) => {
-            published
-                .push(value!({"path":path,"sha256":sha256(text.as_bytes()),"length":text.len()}));
-            true
-        }
+        Ok(()) => true,
         Err(error) => {
             publication_failures.push(
                 crate::process_error::Failure::wrap(
@@ -3054,32 +3099,24 @@ pub fn check_prepared(
             .err();
         }
     }
-    let current_written = handoff_error.is_none() && publish(&path);
-    drop(publish);
-    if retained_written && current_written {
-        handoff_error = (|| {
-            crate::retained_artifacts::retention::settle_report(
-                root,
-                &publication_path,
-                &report_path,
-            )?;
-            if let Some(inventory) = crate::retained_artifacts::retention::Inventory::adopted(root)?
-            {
-                if status.exit_code() == 0 && report["preparation"]["request"]["source"] == "local"
-                {
-                    let receipts: Vec<crate::prepared::Original> =
-                        serde_json::from_value(report["preparation"]["receipts"].clone())
-                            .map_err(|e| e.to_string())?;
-                    for receipt in receipts {
-                        inventory.settle_local_acquisition(&receipt)?;
-                    }
+    let settle = || {
+        crate::retained_artifacts::retention::settle_report(root, &publication_path, &report_path)?;
+        if let Some(inventory) = crate::retained_artifacts::retention::Inventory::adopted(root)? {
+            if status.exit_code() == 0 && report["preparation"]["request"]["source"] == "local" {
+                for receipt in &receipts {
+                    inventory.settle_local_acquisition(receipt)?;
                 }
-                inventory.reference_paths(&recovery_root, &[])?;
             }
-            Ok::<_, String>(())
-        })()
-        .err();
-    }
+            inventory.reference_paths(&recovery_root, &[])?;
+        }
+        Ok::<_, String>(())
+    };
+    let (current_written, handoff_error) = publish_slot(
+        retained_written,
+        handoff_error,
+        || publish(&path),
+        || settle().err(),
+    );
     if let Some(error) = handoff_error {
         publication_failures.push(
             crate::process_error::Failure::wrap(
@@ -3110,13 +3147,28 @@ pub fn check_prepared(
         for error in publication_failures {
             failure = failure.with_related("report_publication", error);
         }
+        // Only this failure response consumes the receipts. Both writes
+        // use the same bytes, including the terminating newline.
+        let mut published = Vec::new();
+        let mut recovery = Value::Null;
+        if retained_written || current_written {
+            let digest = sha256(text.as_bytes());
+            let receipt = |path: &Path| value!({"path":path,"sha256":digest,"length":text.len()});
+            if retained_written {
+                published.push(receipt(&retained_report));
+                recovery = value!({"operation":"recover-report",
+                    "report":{"path":report_path,"sha256":digest}});
+            }
+            if current_written {
+                published.push(receipt(&path));
+            }
+        }
         return Err(format!(
             "E_REPORT_EVIDENCE: {}",
             value!({
                 "schema":"chrono-full-report-publication-failure/v1",
                 "error":failure.record(),"report":report,"published":published,
-                "recovery":retained_written.then(|| value!({"operation":"recover-report",
-                    "report":{"path":report_path,"sha256":sha256(text.as_bytes())}})),
+                "recovery":recovery,
             })
         ));
     }
