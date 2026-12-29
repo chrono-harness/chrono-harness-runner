@@ -598,14 +598,15 @@ pub struct Inventory {
     round_node_limit: Cell<Option<usize>>,
     round_verified_left: Cell<Option<u64>>,
 }
+verus! {
 /// Exact existing owner identity supplied by a declared original consumer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg(not(verus_keep_ghost))]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
 pub struct OriginalIdentity {
     pub id: String,
     pub path: String,
     pub identity: String,
+}
 }
 /// Physical identity of a fixed publication before its consumer is released.
 #[cfg(not(verus_keep_ghost))]

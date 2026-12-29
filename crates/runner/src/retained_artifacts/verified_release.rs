@@ -923,6 +923,81 @@ pub fn quota_step(known: bool, may_expire: bool, count: u64, bytes: u64, next: u
     }
 }
 
+pub(crate) struct QuotaMember {
+    pub id: String,
+    pub identity: String,
+    pub expires: u64,
+    pub bytes: u64,
+}
+
+pub(crate) struct ExplicitQuota {
+    pub count: u64,
+    pub bytes: u64,
+    pub expired: Vec<String>,
+    pub expired_count: u64,
+}
+
+impl ExplicitQuota {
+    /// The reporting limit truncates only the sample. Failed writes neither charge
+    /// a member nor consume a sample slot. A missing declaration inhibits all writes.
+    pub(crate) fn observe<'a,F>(&mut self, member: &'a QuotaMember, complete: bool,
+        max_count: u64, max_bytes: u64, sample_limit: usize, expire: F)
+        -> (out: Result<(&'static str,Option<String>),String>)
+        where F: FnOnce(&'a String,&'a String) -> Result<bool,String>,
+        requires complete && (old(self).count >= max_count
+            || old(self).bytes as int + member.bytes > max_bytes)
+            ==> expire.requires((&member.id,&member.identity)),
+        ensures if !complete {
+            *final(self) == *old(self) && out == Ok(("unknown-scope-preserved",None))
+        } else if old(self).count < max_count && old(self).bytes as int + member.bytes <= max_bytes {
+            final(self).count == old(self).count + 1 && final(self).bytes == old(self).bytes + member.bytes
+                && final(self).expired == old(self).expired && final(self).expired_count == old(self).expired_count
+                && out == Ok(("within-quota",None))
+        } else {
+            exists|effect:Result<bool,String>| #[trigger] expire.ensures((&member.id,&member.identity),effect)
+                && match effect {
+                    Ok(true) => if old(self).expired_count == u64::MAX {
+                        *final(self) == *old(self) && out is Err
+                            && out->Err_0@ == "sweep counter overflow; completion not established"@
+                    } else {
+                        out == Ok(("expired",None)) && final(self).count == old(self).count
+                            && final(self).bytes == old(self).bytes
+                            && final(self).expired_count == old(self).expired_count + 1
+                            && final(self).expired@ == if old(self).expired.len() < sample_limit {
+                                old(self).expired@.push(member.id)
+                            } else { old(self).expired@ }
+                    },
+                    Ok(false) => *final(self) == *old(self) && out is Ok
+                        && out->Ok_0.0@ == "changed-preserved"@ && out->Ok_0.1 is Some
+                        && out->Ok_0.1->Some_0@ == "quota member changed; preserve it"@,
+                    Err(e) => *final(self) == *old(self) && out == Ok(("failed-preserved", Some(e))),
+                }
+        },
+    {
+        match quota_step(complete,true,self.count,self.bytes,member.bytes,max_count,max_bytes) {
+            QuotaStep::Preserve => Ok(("unknown-scope-preserved",None)),
+            QuotaStep::Keep(n,b) => {
+                self.count = n;
+                self.bytes = b;
+                Ok(("within-quota",None))
+            },
+            QuotaStep::Expire => {
+                let effect = expire(&member.id,&member.identity);
+                assert(expire.ensures((&member.id,&member.identity),effect));
+                match effect {
+                    Ok(true) => {
+                        self.expired_count = sweep_counter(Some(self.expired_count),1)?;
+                        if self.expired.len() < sample_limit { self.expired.push(member.id.clone()); }
+                        Ok(("expired",None))
+                    },
+                    Ok(false) => Ok(("changed-preserved",Some("quota member changed; preserve it".to_string()))),
+                    Err(e) => Ok(("failed-preserved",Some(e))),
+                }
+            },
+        }
+    }
+}
+
 /// Prefer later expiry. Equal deadlines use the larger raw identifier first.
 pub(crate) fn quota_order(a: u64, left: &[u8], b: u64, right: &[u8])
     -> (order: std::cmp::Ordering)

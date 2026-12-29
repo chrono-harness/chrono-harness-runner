@@ -4,13 +4,22 @@
 //! end on return even while an unrelated fork holds incidental fd copies.
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
-use super::super::contains;
+use super::super::{
+    ObservationBinding, contains, current_value, matching_observation, next_observation,
+    observation_accepted, observation_current, observation_epoch, observation_members,
+    observation_owner, present, settle_observation_members,
+};
+#[cfg(verus_keep_ghost)]
+use super::OriginalIdentity;
 #[cfg(verus_keep_ghost)]
 use super::identifiers;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
 #[cfg(not(verus_keep_ghost))]
-use crate::verified_release::contains;
+use crate::verified_release::{
+    ObservationBinding, contains, matching_observation, next_observation, observation_epoch,
+    observation_owner, settle_observation_members,
+};
 #[cfg(verus_keep_ghost)]
 use std::collections::BTreeSet;
 #[cfg(not(verus_keep_ghost))]
@@ -302,10 +311,10 @@ struct Role {
     #[serde(deserialize_with = "strict_summaries")]
     summaries: Vec<Value>,
 }
-/// One actual request, qualified by its enrolled producer output rather than a clock.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg(not(verus_keep_ghost))]
+verus! {
+/// One actual request qualified by its enrolled producer output.
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
 pub struct ObservationToken {
     pub role: String,
     pub epoch: String,
@@ -313,10 +322,14 @@ pub struct ObservationToken {
     pub attempt: u64,
     pub original: OriginalIdentity,
 }
-#[cfg(not(verus_keep_ghost))]
 impl ObservationToken {
-    pub fn binding(&self) -> verified::ObservationBinding<'_> {
-        verified::ObservationBinding {
+    pub fn binding(&self) -> (out: ObservationBinding<'_>)
+        ensures out.role@ == self.role@, out.epoch@ == self.epoch@,
+            out.id@ == self.original.id@, out.path@ == self.original.path@,
+            out.physical@ == self.original.identity@,
+            out.serial == self.serial, out.attempt == self.attempt,
+    {
+        ObservationBinding {
             role: &self.role,
             epoch: &self.epoch,
             id: &self.original.id,
@@ -327,14 +340,131 @@ impl ObservationToken {
         }
     }
 }
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg(not(verus_keep_ghost))]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, PartialEq, Serialize, Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
 struct ObservationOrder {
     epoch: String,
     issued: u64,
     accepted: u64,
     current: Option<String>,
+}
+
+impl ObservationOrder {
+    /// The caller may return a token or acknowledge settlement only after both
+    /// the pending root update and the exclusion check allow saving this order.
+    fn commit<T,S,W>(self, value: T, updated: Result<(),String>, stable: S, save: W)
+        -> (out: Result<T,String>)
+        where S: FnOnce() -> Result<(),String>, W: FnOnce(Self) -> Result<(),String>,
+        requires updated is Ok ==> stable.requires(()),
+            updated is Ok && stable.ensures((),Ok(())) ==> save.requires((self,)),
+        ensures match updated {
+            Err(e) => out == Err::<T,String>(e),
+            Ok(()) => (out is Err && stable.ensures((),Err(out->Err_0)))
+                || (stable.ensures((),Ok(())) && match out {
+                    Ok(v) => v == value && save.ensures((self,),Ok(())),
+                    Err(e) => save.ensures((self,),Err(e)),
+                }),
+        },
+    {
+        updated?;
+        stable()?;
+        save(self)?;
+        Ok(value)
+    }
+
+    /// Keep the epoch and prior acceptance on retries. Only a new owner needs a digest.
+    fn issue<F>(prior: Option<Self>, empty: bool, unattached: bool, role: String,
+        original: OriginalIdentity, attempt: u64, digest: F)
+        -> (out: Result<(Self, ObservationToken), String>)
+        where F: FnOnce(&OriginalIdentity) -> Result<String,String>,
+        requires prior is None && empty && unattached ==> digest.requires((&original,)),
+        ensures match out {
+            Ok((order, token)) => token.role == role && token.original == original
+                && token.attempt == attempt && token.serial == order.issued
+                && token.epoch == order.epoch && match prior {
+                    Some(p) => order.issued == p.issued + 1 && order.epoch == p.epoch
+                        && order.accepted == p.accepted && order.current == p.current,
+                    None => empty && unattached && order.issued == 1 && order.accepted == 0
+                        && order.current is None && digest.ensures((&original,), Ok(order.epoch)),
+                },
+            Err(e) => match prior {
+                Some(p) => p.issued == u64::MAX && e@ == "observation sequence exhausted"@,
+                None => if empty && unattached { digest.ensures((&original,), Err(e)) }
+                    else { e@ == "ordinary consumer cannot become an observation owner"@ },
+            },
+        },
+    {
+        if !observation_owner(prior.is_some(), empty, unattached) {
+            return Err("ordinary consumer cannot become an observation owner".to_string());
+        }
+        let mut order = match prior {
+            Some(p) => p,
+            None => Self { epoch: digest(&original)?, issued: 0, accepted: 0, current: None },
+        };
+        let Some(serial) = next_observation(order.issued) else {
+            return Err("observation sequence exhausted".to_string());
+        };
+        order.issued = serial;
+        let token = ObservationToken { role, epoch: order.epoch.clone(), serial, attempt, original };
+        Ok((order, token))
+    }
+
+    /// Only the bound, actually observed serial can supersede the current member.
+    fn settle(prior: Option<Self>, ids: &[String], unattached: bool, request: &ObservationToken,
+        observed: Option<(&ObservationToken, bool)>)
+        -> (out: Result<Option<(Self,Vec<String>)>, String>)
+        ensures match prior {
+            None => if ids.len() == 0 && unattached { out == Ok(None) }
+                else { out is Err && out->Err_0@ == "observation owner is not registered"@ },
+            Some(p) => {
+                let fact = match observed { Some((o,active)) => Some((o.serial,active)), None => None };
+                let matches = match observed {
+                    None => true,
+                    Some((o,_)) => o.role@ == request.role@ && o.epoch@ == request.epoch@
+                        && o.original.id@ == request.original.id@ && o.original.path@ == request.original.path@
+                        && o.original.identity@ == request.original.identity@
+                        && 0 < o.serial <= request.serial && 0 < o.attempt <= request.attempt,
+                };
+                if !matches {
+                    out is Err && out->Err_0@ == "observation does not belong to this returned request"@
+                } else if !present(ids@,request.original.id@) { out == Ok(None) }
+                else if p.epoch@ != request.epoch@ || request.serial > p.issued {
+                    out is Err && out->Err_0@ == "observation epoch/sequence differs"@
+                } else { match out {
+                    Ok(Some((order,members))) => order.epoch == p.epoch && order.issued == p.issued
+                        && order.accepted == observation_accepted(p.accepted,fact)
+                        && current_value(order.current) == observation_current(request.original.id,p.current,p.accepted,fact)
+                        && members@ == observation_members(ids@,request.original.id,p.current,p.accepted,fact),
+                    _ => false,
+                } }
+            },
+        },
+    {
+        let Some(mut order) = prior else {
+            if observation_owner(false, ids.len() == 0, unattached) { return Ok(None); }
+            return Err("observation owner is not registered".to_string());
+        };
+        let fact = match observed {
+            Some((token,active)) => {
+                if !matching_observation(&request.binding(), &token.binding()) {
+                    return Err("observation does not belong to this returned request".to_string());
+                }
+                Some((token.serial,active))
+            },
+            None => None,
+        };
+        let id = &request.original.id;
+        if !contains(ids,id.as_str()) { return Ok(None); }
+        if !observation_epoch(true, identifiers::equal_text(order.epoch.as_str(), request.epoch.as_str()),
+            request.serial, order.issued) {
+            return Err("observation epoch/sequence differs".to_string());
+        }
+        let settled = settle_observation_members(ids, id, &order.current, order.accepted, fact);
+        order.accepted = settled.accepted;
+        order.current = settled.current;
+        Ok(Some((order,settled.members)))
+    }
+}
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -610,6 +740,7 @@ impl Inventory {
 
     /// Reserve one request under only this object's existing consumer metadata.
     /// Membership protects the actual pending output, including unknown tasks.
+    // verus-boundary ed0281a2c2996cf08ae40a5ec8e8557b6e3ceb77e35f2f831815eedece0a91cc Supply locked rows, physical identity, JSON digest and persistence to observation_role, first_match, observation_producer, issue, add_member and commit.
     pub fn reserve_observation(
         &self,
         role: &str,
@@ -629,11 +760,9 @@ impl Inventory {
             true,
         )?;
         let mut ledger = self.load(&gate)?;
-        let output = ledger
-            .outputs
-            .iter()
-            .find(|o| o.path == path)
+        let index = declarations::first_match(&ledger.outputs, |o| o.path == path)
             .ok_or("observation producer is not enrolled")?;
+        let output = &ledger.outputs[index];
         if !verified::observation_producer(
             output.tree,
             output.phase == "publishing",
@@ -646,49 +775,37 @@ impl Inventory {
             path: path.into(),
             identity: output.identity.clone(),
         };
-        let record = gate
-            .roles
-            .borrow()
-            .get(role)
-            .cloned()
-            .ok_or("observation role is not excluded")?;
-        if !verified::observation_owner(
-            record.observation.is_some(),
-            record.ids.is_empty(),
-            record.attached.is_empty(),
-        ) {
-            return Err("ordinary consumer cannot become an observation owner".into());
-        }
-        let mut order = record.observation.unwrap_or(ObservationOrder {
-            epoch: sha256(
-                &serde_json::to_vec(&(role, &original, attempt)).map_err(|e| e.to_string())?,
-            ),
-            issued: 0,
-            accepted: 0,
-            current: None,
-        });
-        order.issued =
-            verified::next_observation(order.issued).ok_or("observation sequence exhausted")?;
-        let mut ids = record.ids;
-        if !ids.contains(&original.id) {
-            ids.push(original.id.clone());
-        }
-        self.reference_locked(&mut ledger, role, &ids)?;
-        let token = ObservationToken {
-            role: role.into(),
-            epoch: order.epoch.clone(),
-            serial: order.issued,
-            attempt,
-            original,
+        let (order, token, mut ids) = {
+            let roles = gate.roles.borrow();
+            let record = roles.get(role).ok_or("observation role is not excluded")?;
+            let (order, token) = ObservationOrder::issue(
+                record.observation.clone(),
+                record.ids.is_empty(),
+                record.attached.is_empty(),
+                role.into(),
+                original,
+                attempt,
+                |source| {
+                    serde_json::to_vec(&(role, source, attempt))
+                        .map(|bytes| sha256(&bytes))
+                        .map_err(|e| e.to_string())
+                },
+            )?;
+            (order, token, record.ids.clone())
         };
-        self.stable(&gate)?;
-        self.partition_save_observation(&ledger, &gate, Some((role, order)))?;
-        Ok(token)
+        declarations::add_member(&mut ids, token.original.id.clone());
+        order.commit(
+            token,
+            self.reference_locked(&mut ledger, role, &ids),
+            || self.stable(&gate),
+            |next| self.partition_save_observation(&ledger, &gate, Some((role, next))),
+        )
     }
 
     /// The domain owner has joined the command, sealed its result and handed off
     /// all inputs. Accept its last valid observation, independently of its exit.
     /// A missing result must never call this method.
+    // verus-boundary f614dfdd049b78bdab4f75196db20469c3b71dff961fcb2629b5091630e74a16 Project the locked role and sealed output through observation_token, first_match, observation_result and settle. Bind protect_known and commit to the live root, gate and save.
     pub fn settle_observation(
         &self,
         request: &ObservationToken,
@@ -703,20 +820,18 @@ impl Inventory {
             return Err("invalid observation token".into());
         }
         let gate = self.addressed_gate_scope(
-            &[request.original.id.clone()],
-            &[request.original.path.clone()],
-            &[request.role.clone()],
+            std::slice::from_ref(&request.original.id),
+            std::slice::from_ref(&request.original.path),
+            std::slice::from_ref(&request.role),
             None,
             false,
             true,
             true,
         )?;
         let mut ledger = self.load(&gate)?;
-        let output = ledger
-            .outputs
-            .iter()
-            .find(|o| o.id == request.original.id)
+        let index = declarations::first_match(&ledger.outputs, |o| o.id == request.original.id)
             .ok_or("observation result is unavailable")?;
+        let output = &ledger.outputs[index];
         if !verified::observation_result(
             output.tree,
             output.phase == "released",
@@ -726,52 +841,28 @@ impl Inventory {
         ) {
             return Err("observation result is unsealed or replaced".into());
         }
-        let record = gate
-            .roles
-            .borrow()
-            .get(&request.role)
-            .cloned()
-            .ok_or("observation role is not excluded")?;
-        let Some(mut order) = record.observation else {
-            // An already empty, expired role may have been reclaimed. This never
-            // creates a new root or sequence from an old completed operation.
-            if verified::observation_owner(false, record.ids.is_empty(), record.attached.is_empty())
-            {
-                return Ok(());
-            }
-            return Err("observation owner is not registered".into());
+        let change = {
+            let roles = gate.roles.borrow();
+            let record = roles
+                .get(&request.role)
+                .ok_or("observation role is not excluded")?;
+            ObservationOrder::settle(
+                record.observation.clone(),
+                &record.ids,
+                record.attached.is_empty(),
+                request,
+                observed,
+            )?
         };
-        if let Some((observation, _)) = observed {
-            if !verified::matching_observation(&request.binding(), &observation.binding()) {
-                return Err("observation does not belong to this returned request".into());
-            }
-        }
-        if !record.ids.contains(&request.original.id) {
-            return Ok(());
-        }
-        // Completed output is no longer a member, even after empty metadata
-        // expires and another epoch starts. Only a real pending/current member
-        // can make a transition, and it must qualify that current epoch.
-        if !verified::observation_epoch(
-            true,
-            order.epoch == request.epoch,
-            request.serial,
-            order.issued,
-        ) {
-            return Err("observation epoch/sequence differs".into());
-        }
-        let settled = verified::settle_observation_members(
-            &record.ids,
-            &request.original.id,
-            &order.current,
-            order.accepted,
-            observed.map(|(token, active)| (token.serial, active)),
-        );
-        order.accepted = settled.accepted;
-        order.current = settled.current;
-        self.reference_locked(&mut ledger, &request.role, &settled.members)?;
-        self.stable(&gate)?;
-        self.partition_save_observation(&ledger, &gate, Some((&request.role, order)))
+        // A completed request cannot recreate an expired owner or affect a later epoch.
+        declarations::protect_known(change, |(order, members)| {
+            order.commit(
+                (),
+                self.reference_locked(&mut ledger, &request.role, &members),
+                || self.stable(&gate),
+                |next| self.partition_save_observation(&ledger, &gate, Some((&request.role, next))),
+            )
+        })
     }
 
     fn remove_metadata_directory(
@@ -1791,16 +1882,17 @@ impl Inventory {
     // must cover that same namespace, rather than repeating a truncated global
     // scan for each producer. Only compact immutable fields survive each read;
     // each read and expiry update uses the existing single-address budget.
+    // verus-boundary 9a12380f0f1450f6e935f4b04fb21eb6ac651bbd31f573d402796da8463ebd41 Supply directory entries, locked snapshots, producer groups and JSON output. Use first_match, terminal_eligible, quota_order and check_rows with ExplicitQuota::observe for each expiry and observer result.
     fn explicit_terminal_quotas(
         &self,
         observed: u64,
         observer: &mut Option<&mut dyn FnMut(&Value) -> Result<(), String>>,
     ) -> Result<Value, String> {
-        let mut groups: BTreeMap<String, Vec<(String, String, u64, u64)>> = self
+        let mut groups: BTreeMap<_, _> = self
             .policy
             .terminal_limits
-            .keys()
-            .map(|producer| (producer.clone(), Vec::new()))
+            .iter()
+            .map(|(producer, limits)| (producer, (limits, Vec::new())))
             .collect();
         if groups.is_empty() {
             return Ok(json!({}));
@@ -1828,97 +1920,79 @@ impl Inventory {
                             )?;
                             let ledger = self.load(&gate)?;
                             self.stable(&gate)?;
-                            Ok(ledger
-                                .outputs
-                                .iter()
-                                .find(|output| output.id == id)
-                                .filter(|output| {
-                                    crate::verified_release::terminal_eligible(
-                                        output.phase == "released",
-                                        output.manifest.sealed,
+                            let row = declarations::first_match(&ledger.outputs, |o| o.id == id)
+                                .map(|index| &ledger.outputs[index])
+                                .filter(|o| {
+                                    verified::terminal_eligible(
+                                        o.phase == "released",
+                                        o.manifest.sealed,
                                     )
-                                })
-                                .map(|output| {
-                                    (
-                                        output.producer.clone(),
-                                        (
-                                            output.id.clone(),
-                                            output.identity.clone(),
-                                            output.expires,
-                                            output.manifest.bytes,
-                                        ),
-                                    )
-                                }))
+                                });
+                            if let Some(output) = row {
+                                if let Some((_, group)) = groups.get_mut(&output.producer) {
+                                    group.push(verified::QuotaMember {
+                                        id,
+                                        identity: output.identity.clone(),
+                                        expires: output.expires,
+                                        bytes: output.manifest.bytes,
+                                    });
+                                }
+                            }
+                            Ok(())
                         })
                     })();
-                    match candidate {
-                        Ok(Some((producer, candidate))) => {
-                            if let Some(group) = groups.get_mut(&producer) {
-                                group.push(candidate);
-                            }
-                        }
-                        Ok(None) => (),
-                        Err(error) => errors.push(json!({"error":error})),
+                    if let Err(error) = candidate {
+                        errors.push(json!({"error":error}));
                     }
                 }
             }
         }
         let mut quotas = serde_json::Map::new();
-        for (producer, mut candidates) in groups {
-            candidates.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.0.cmp(&a.0)));
-            let limits = &self.policy.terminal_limits[&producer];
-            let mut producer_errors = errors.clone();
-            let mut count = 0;
-            let mut bytes = 0;
-            let mut expired = Vec::new();
-            let mut expired_count = 0u64;
-            for (id, identity, expires, length) in candidates {
-                let decision = match verified::quota_step(
-                    errors.is_empty(),
-                    true,
-                    count,
-                    bytes,
-                    length,
-                    limits.max_count,
-                    limits.max_bytes,
-                ) {
-                    verified::QuotaStep::Preserve => "unknown-scope-preserved",
-                    verified::QuotaStep::Keep(n, b) => {
-                        (count, bytes) = (n, b);
-                        "within-quota"
+        for (producer, (limits, mut candidates)) in groups {
+            candidates.sort_by(|a, b| {
+                verified::quota_order(a.expires, a.id.as_bytes(), b.expires, b.id.as_bytes())
+            });
+            let initial = verified::ExplicitQuota {
+                count: 0,
+                bytes: 0,
+                expired: Vec::new(),
+                expired_count: 0,
+            };
+            let cap = self.policy.max_nodes_per_round;
+            let (quota, failures, _) = declarations::check_rows(
+                &candidates,
+                (initial, errors.clone(), &mut *observer),
+                |(mut quota, mut failures, observer), member| {
+                    let (decision, failure) = quota.observe(
+                        member,
+                        errors.is_empty(),
+                        limits.max_count,
+                        limits.max_bytes,
+                        cap,
+                        |id, identity| {
+                            self.with_round_budget(|| {
+                                self.expire_terminal_output(id, identity, observed)
+                            })
+                        },
+                    )?;
+                    if let Some(error) = failure {
+                        failures.push(json!({"id":member.id,"error":error}));
                     }
-                    verified::QuotaStep::Expire => match self
-                        .with_round_budget(|| self.expire_terminal_output(&id, &identity, observed))
-                    {
-                        Ok(true) => {
-                            expired_count += 1;
-                            if expired.len() < self.policy.max_nodes_per_round {
-                                expired.push(id.clone());
-                            }
-                            "expired"
-                        }
-                        Ok(false) => {
-                            producer_errors
-                                .push(json!({"id":id,"error":"quota member changed; preserve it"}));
-                            "changed-preserved"
-                        }
-                        Err(error) => {
-                            producer_errors.push(json!({"id":id,"error":error}));
-                            "failed-preserved"
-                        }
-                    },
-                };
-                if let Some(observer) = observer.as_deref_mut() {
-                    observer(&json!({"kind":"quota-member","producer":producer,"id":id,
-                        "identity":identity,"observed_expires":expires,"logical_bytes":length,
-                        "decision":decision,"disposal":"not-claimed"}))?;
-                }
-            }
+                    if let Some(emit) = observer.as_deref_mut() {
+                        emit(
+                            &json!({"kind":"quota-member","producer":producer,"id":member.id,
+                            "identity":member.identity,"observed_expires":member.expires,
+                            "logical_bytes":member.bytes,"decision":decision,"disposal":"not-claimed"}),
+                        )?;
+                    }
+                    Ok((quota, failures, observer))
+                },
+            )?;
             quotas.insert(
-                producer,
-                json!({"scope_complete":producer_errors.is_empty(),
-                "errors":producer_errors,"expired":expired,"expired_count":expired_count,
-                "expired_list_complete":expired_count <= self.policy.max_nodes_per_round as u64}),
+                producer.clone(),
+                json!({"scope_complete":failures.is_empty(),"errors":failures,
+                "expired":quota.expired,"expired_count":quota.expired_count,
+                "expired_list_complete":quota.expired_count <= cap as u64}),
             );
         }
         Ok(Value::Object(quotas))
