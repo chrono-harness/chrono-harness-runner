@@ -14253,3 +14253,124 @@ fn concurrent_setup_installs_one_whole_default() {
     assert!(inputs.iter().any(|(_, bytes)| *bytes == published));
     assert_eq!(dir.read_dir().unwrap().count(), 1);
 }
+
+#[test]
+fn retained_round_rejects_overflow_across_individually_measured_outputs() {
+    if !isolated_capability_test(
+        "retained_round_rejects_overflow_across_individually_measured_outputs",
+    ) {
+        return;
+    }
+    let h = host(256, 16);
+    for (name, bytes) in [("large", u64::MAX), ("small", 1), ("later", 2)] {
+        let path = tree(h.path(), name);
+        let p = inventory(h.path())
+            .begin_rooted("fixture", &path, json!(null), &[name.into()])
+            .unwrap();
+        let file = retention_state::object_path(h.path(), p.id());
+        p.complete(json!({"exit":7})).unwrap();
+        let mut record: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        record["output"]["manifest"]["entries"][0]["allocated_bytes"] = json!(bytes);
+        fs::write(file, serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+    let report = inventory(h.path()).maintain().unwrap();
+    assert_eq!(
+        report.get("known_retained_allocated_bytes"),
+        Some(&Value::Null)
+    );
+    assert_eq!(report["scope"]["complete"], false);
+    assert_eq!(report["remaining_outputs"], Value::Null);
+    assert_eq!(report["unmeasured_allocated_outputs"], 0);
+    assert_eq!(
+        report["accounting_errors"],
+        json!([{
+            "field":"known_retained_allocated_bytes",
+            "reason":"sweep counter overflow; completion not established",
+            "completion":"not-established"
+        }])
+    );
+}
+
+#[test]
+fn retained_allocation_never_wraps_or_discards_a_missing_observation() {
+    if !isolated_capability_test(
+        "retained_allocation_never_wraps_or_discards_a_missing_observation",
+    ) {
+        return;
+    }
+    let h = host(256, 16);
+    let path = tree(h.path(), "measured");
+    fs::write(h.path().join(&path).join("leaf"), b"kept").unwrap();
+    let p = inventory(h.path())
+        .begin_rooted("fixture", &path, json!(null), &["current".into()])
+        .unwrap();
+    let id = p.id().to_owned();
+    p.complete(json!({"exit":7})).unwrap();
+    let file = retention_state::object_path(h.path(), &id);
+    let mut record: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        record["output"]["manifest"]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for (first, second, known, missing) in [
+        (Some(1024u64), Some(512u64), Some(1536), 0),
+        (None, Some(512), Some(512), 1),
+        (Some(512), None, Some(512), 1),
+        (None, None, Some(0), 1),
+        (Some(u64::MAX), Some(0), Some(u64::MAX), 0),
+        (Some(u64::MAX), Some(1), None, 1),
+        (Some(1), Some(u64::MAX), None, 1),
+    ] {
+        record["output"]["manifest"]["entries"][0]["allocated_bytes"] = json!(first);
+        record["output"]["manifest"]["entries"][1]["allocated_bytes"] = json!(second);
+        fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+        let mut declaration = None;
+        let mut round = None;
+        inventory(h.path())
+            .maintain_explicit_observed(|row| {
+                if row["address"] == id {
+                    if row["kind"] == "declaration-state" {
+                        declaration = Some(row["record"]["output"]["sealed_measurement"].clone());
+                    } else if row["kind"] == "round" {
+                        round = Some(row["original"].clone());
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let sealed = declaration.unwrap();
+        assert_eq!(sealed["logical_bytes"], 4);
+        assert_eq!(
+            sealed.get("allocated_bytes"),
+            Some(&json!(known.filter(|_| missing == 0)))
+        );
+        let report = round.unwrap();
+        assert_eq!(
+            report.get("known_retained_allocated_bytes"),
+            Some(&json!(known)),
+            "{report}"
+        );
+        assert_eq!(report["unmeasured_allocated_outputs"], missing, "{report}");
+        assert_eq!(report["overflow_outputs"], 0);
+        assert_eq!(report["reserved_logical_bytes"], 4);
+        assert_eq!(report["scope"]["complete"], known.is_some());
+        if known.is_none() {
+            assert_eq!(
+                report["accounting_errors"],
+                json!([{
+                    "field":"known_retained_allocated_bytes",
+                    "reason":"manifest allocation overflow", "completion":"not-established"
+                }])
+            );
+        } else {
+            assert_eq!(report["accounting_errors"], json!([]));
+        }
+        assert_eq!(
+            fs::read(h.path().join(&path).join("leaf")).unwrap(),
+            b"kept"
+        );
+    }
+}
