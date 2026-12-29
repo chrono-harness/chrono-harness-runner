@@ -381,15 +381,25 @@ impl Gate {
             self.maintenance_targets.contains(id)
         })
     }
-    fn measurements(&self, max_output_bytes: u64) -> BTreeMap<String, [u64; 8]> {
+    fn measurements(&self, max_output_bytes: u64) -> BTreeMap<String, [Option<u64>; 8]> {
         self.objects
             .borrow()
             .iter()
             .map(|(id, record)| {
                 (
                     id.clone(),
-                    retained_measurements(
-                        record.output.as_deref(),
+                    declarations::retained_measurements(
+                        record
+                            .output
+                            .as_deref()
+                            .map(|o| declarations::RetainedOutput {
+                                manifest: &o.manifest,
+                                phase: &o.phase,
+                                length: o.length,
+                                removed: o.removed_logical_bytes,
+                                reserved: o.reserved_bytes,
+                                limit: o.byte_limit,
+                            }),
                         record.retired_leases.len(),
                         max_output_bytes,
                     ),
@@ -2067,18 +2077,14 @@ impl Inventory {
 
     fn inventory_declaration(record: &Object, directory: &Path) -> Value {
         let output = record.output.as_ref().map(|o| {
-            let allocated = o
-                .manifest
-                .entries
-                .iter()
-                .try_fold(0u64, |sum, e| sum.checked_add(e.allocated_bytes?));
+            let (allocated, measured) = declarations::measured_allocation(&o.manifest);
             json!({"id":o.id,"producer":o.producer,"identity":o.identity,
                 "phase":o.phase,"tree":o.tree,"expires":o.expires,"lifetime":o.lifetime,
                 "outcome":o.outcome,"observed_return":o.observed_return,
                 "references":o.references,"removed_logical_bytes":o.removed_logical_bytes,
                 "sealed_measurement":{"sealed":o.manifest.sealed,
                     "logical_bytes":if o.manifest.sealed {Some(o.manifest.bytes)} else {None},
-                    "allocated_bytes":if o.manifest.sealed {allocated} else {None},
+                    "allocated_bytes":if measured {allocated} else {None},
                     "unit":"bytes","freshness":"historical-manifest; observation time unknown",
                     "scope":"manifest entries; may overlap other declarations"}})
         });
@@ -2446,7 +2452,20 @@ impl Inventory {
         self.round_verified_left.set(None);
         for values in measurements.values() {
             for (key, value) in RETAINED_MEASUREMENT_FIELDS.iter().zip(values) {
-                result[*key] = json!(result[*key].as_u64().unwrap() + value);
+                if result[*key].is_null() {
+                    continue;
+                }
+                let added = value
+                    .ok_or_else(|| "manifest allocation overflow".to_owned())
+                    .and_then(|n| SweepReport::add(&mut result[*key], n));
+                if let Err(error) = added {
+                    result[*key] = Value::Null;
+                    result["accounting_errors"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"field":key,"reason":error,"completion":"not-established"}));
+                    complete = false;
+                }
             }
         }
         if !retired_object_metadata.is_empty() {

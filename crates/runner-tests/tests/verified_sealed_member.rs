@@ -1074,6 +1074,31 @@ fn overflow_requires_a_tree_and_a_local_capacity_error(message: String) {
     assert(reported_other@ == message@);
 }
 
+#[cfg(verus_keep_ghost)]
+fn allocation_measurement_preserves_known_bytes_and_rejects_overflow() {
+    proof { reveal_with_fuel(observed_allocation, 4); }
+    let entry = |allocated: Option<u64>| -> (row: Entry)
+        ensures row.allocated_bytes == allocated, row.bytes == 1,
+    {
+        Entry {
+            path: "file".to_string(), identity: "id".to_string(), stamp: "stamp".to_string(),
+            bytes: 1, directory: false, allocated_bytes: allocated,
+        }
+    };
+    let partial = Manifest {
+        entries: vec![entry(Some(7)), entry(None), entry(Some(5))],
+        pending: Vec::new(), sealed: true, bytes: 12,
+    };
+    let (known, complete) = measured_allocation(&partial);
+    assert(known == Some(12u64) && !complete);
+    let overflow = Manifest {
+        entries: vec![entry(Some(u64::MAX)), entry(Some(1))],
+        pending: Vec::new(), sealed: true, bytes: u64::MAX,
+    };
+    let (known, complete) = measured_allocation(&overflow);
+    assert(known is None && !complete);
+}
+
 /// Raw observed identities and timestamp bytes are the only inputs to eligibility.
 fn sealed_member_boundaries() -> (accepted: bool)
     ensures accepted,

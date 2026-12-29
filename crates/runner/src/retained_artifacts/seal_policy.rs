@@ -178,6 +178,94 @@ pub struct Manifest {
     pub bytes: u64,
 }
 
+/// Mathematical sum of the observations that exist. A missing entry
+/// invalidates a complete measurement, but leaves other observations intact.
+pub open spec fn observed_allocation(rows: Seq<Entry>, n: int) -> nat
+    decreases n,
+{
+    if n <= 0 || n > rows.len() { 0 }
+    else { observed_allocation(rows, n - 1) + match rows[n-1].allocated_bytes {
+        Some(bytes) => bytes as nat, None => 0nat,
+    } }
+}
+
+/// The round can report a partial sum. A declaration needs the whole tree.
+pub(crate) fn measured_allocation(m: &Manifest) -> (result: (Option<u64>, bool))
+    ensures ({
+        let sum = observed_allocation(m.entries@, m.entries.len() as int);
+        result.0 == (if sum <= u64::MAX { Some(sum as u64) } else { None })
+            && result.1 == (sum <= u64::MAX && m.sealed && forall|j:int| 0 <= j < m.entries.len()
+                ==> (#[trigger] m.entries@[j]).allocated_bytes is Some)
+    }),
+{
+    let mut i = 0;
+    let mut total = Some(0u64);
+    let mut complete = m.sealed;
+    while i < m.entries.len()
+        invariant
+            i <= m.entries.len(),
+            total == (if observed_allocation(m.entries@, i as int) <= u64::MAX {
+                Some(observed_allocation(m.entries@, i as int) as u64)
+            } else { None }),
+            complete == (m.sealed && forall|j:int| 0 <= j < i
+                ==> (#[trigger] m.entries@[j]).allocated_bytes is Some),
+        decreases m.entries.len() - i,
+    {
+        match m.entries[i].allocated_bytes {
+            Some(n) => if let Some(previous) = total { total = previous.checked_add(n); },
+            None => complete = false,
+        }
+        i += 1;
+    }
+    (total, complete && total.is_some())
+}
+
+pub(crate) struct RetainedOutput<'a> {
+    pub manifest: &'a Manifest,
+    pub phase: &'a str,
+    pub length: Option<u64>,
+    pub removed: u64,
+    pub reserved: u64,
+    pub limit: Option<u64>,
+}
+
+/// In RETAINED_MEASUREMENT_FIELDS order. None is an unrepresentable sum.
+pub(crate) fn retained_measurements(output: Option<RetainedOutput>, retired: usize, max: u64)
+    -> (row: [Option<u64>; 8])
+    ensures match output {
+        None => row == [Some(0), Some(retired as u64), Some(0), Some(0),
+                        Some(0), Some(0), Some(0), Some(0)],
+        Some(o) => {
+            let m = o.manifest;
+            let sum = observed_allocation(m.entries@, m.entries.len() as int);
+            let unknown = !m.sealed || sum > u64::MAX || exists|i:int| 0 <= i < m.entries.len()
+                && (#[trigger] m.entries@[i]).allocated_bytes is None;
+            let absent = o.phase@ == "disposing"@ && m.entries.len() == 0;
+            let limit = match o.limit { Some(n) => n, None => max };
+            row[0] == Some(1) && row[1] == Some(retired as u64)
+                && row[2] == (if absent || o.length is None { Some(0u64) } else { o.length })
+                && row[3] == (if sum <= u64::MAX { Some(sum as u64) } else { None })
+                && row[4] == Some(if unknown { 1u64 } else { 0u64 })
+                && row[5] == Some(if m.sealed { 0u64 } else { 1u64 })
+                && row[6] == Some(o.reserved)
+                && row[7] == Some(if m.bytes > o.removed as int + limit { 1u64 } else { 0u64 })
+        },
+    },
+{
+    let Some(o) = output else {
+        return [Some(0), Some(retired as u64), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0)];
+    };
+    let m = o.manifest;
+    let (allocated, complete) = measured_allocation(m);
+    let logical = match o.length {
+        Some(n) if o.phase != "disposing" || !m.entries.is_empty() => n,
+        _ => 0,
+    };
+    let limit = match o.limit { Some(n) => n, None => max };
+    [Some(1), Some(retired as u64), Some(logical), allocated,
+        Some(if complete { 0 } else { 1 }), Some(if m.sealed { 0 } else { 1 }),
+        Some(o.reserved), Some(if m.bytes.saturating_sub(o.removed) > limit { 1 } else { 0 })]
+}
 
 /// A creation window is closed at its deadline. Clock rollback does not admit
 /// a reader before the recorded birth either.

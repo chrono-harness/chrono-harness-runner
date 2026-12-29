@@ -100,41 +100,6 @@ const RETAINED_MEASUREMENT_FIELDS: [&str; 8] = [
     "reserved_logical_bytes",
     "overflow_outputs",
 ];
-#[cfg(not(verus_keep_ghost))]
-fn retained_measurements(
-    output: Option<&Output>,
-    retired: usize,
-    max_output_bytes: u64,
-) -> [u64; 8] {
-    [
-        u64::from(output.is_some()),
-        retired as u64,
-        output
-            .filter(|o| o.phase != "disposing" || !o.manifest.entries.is_empty())
-            .and_then(|o| o.length)
-            .unwrap_or(0),
-        output.map_or(0, |o| {
-            o.manifest
-                .entries
-                .iter()
-                .filter_map(|e| e.allocated_bytes)
-                .sum()
-        }),
-        u64::from(output.is_some_and(|o| {
-            !o.manifest.sealed
-                || o.manifest
-                    .entries
-                    .iter()
-                    .any(|e| e.allocated_bytes.is_none())
-        })),
-        u64::from(output.is_some_and(|o| !o.manifest.sealed)),
-        output.map_or(0, |o| o.reserved_bytes),
-        u64::from(output.is_some_and(|o| {
-            o.manifest.bytes.saturating_sub(o.removed_logical_bytes)
-                > o.byte_limit.unwrap_or(max_output_bytes)
-        })),
-    ]
-}
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -273,7 +238,8 @@ struct Output {
 }
 
 // A round owns typed records for only the explicitly addressed graph.
-#[derive(Clone)]
+#[derive(Clone, Deserialize)]
+#[serde(from = "Output")]
 #[cfg(not(verus_keep_ghost))]
 struct OutputRecord {
     value: Arc<Output>,
@@ -290,12 +256,6 @@ impl From<Output> for OutputRecord {
 impl Serialize for OutputRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.value.serialize(serializer)
-    }
-}
-#[cfg(not(verus_keep_ghost))]
-impl<'de> Deserialize<'de> for OutputRecord {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Output::deserialize(deserializer).map(Self::from)
     }
 }
 #[cfg(not(verus_keep_ghost))]
