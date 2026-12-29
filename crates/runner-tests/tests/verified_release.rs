@@ -1045,6 +1045,35 @@ fn recovery_accounting_never_substitutes_for_domain_completion() {
     expect_true(accounting::accounting_releases(true, true));
 }
 
+#[cfg(verus_keep_ghost)]
+fn transaction_recovery_distinguishes_leases_and_removal_paths() {
+    use policy::{transaction_admission, transaction_binding, transaction_bytes, transaction_header};
+    let fresh = transaction_binding(true, "reserving", 0, false, 0, 1,
+        || -> (r:Result<bool,String>) requires false, { Ok(false) });
+    let detached = transaction_binding(true, "active", 0, false, 0, 1,
+        || Ok(true));
+    let bound = transaction_binding(true, "retiring", 256, true, 1, 1,
+        || -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(true), { Ok(true) });
+    let missing = transaction_binding(true, "retiring", 256, true, 0, 1,
+        || -> (r:Result<bool,String>) requires false, { Ok(true) });
+    let changed = transaction_binding(true, "active", 1, true, 1, 1,
+        || -> (r:Result<bool,String>) ensures r == Ok::<bool,String>(false), { Ok(false) });
+    assert(fresh is Ok && detached is Err && bound is Ok && missing is Err && changed is Err);
+    let bad_path = transaction_header(Err("path".to_string()), false, "other", "a", "b");
+    assert(bad_path is Err && bad_path->Err_0@ == "path"@);
+    let volume = transaction_header(Ok(()), false, "other", "a", "b");
+    assert(volume is Err && volume->Err_0@ == "retention transaction volume_attachment changed; preserve capability"@);
+    let refused = transaction_admission(Some("retiring"), || -> (r:bool) requires false, { false });
+    assert(refused is Err);
+    let orphan = transaction_admission(None, || -> (r:bool) ensures r, { true });
+    assert(orphan is Err);
+    let full = transaction_bytes(Ok(()), 16384,
+        || -> (r:Result<u8,String>) ensures r == Ok::<u8,String>(8), { Ok(8) });
+    let blocked = transaction_bytes(Err("budget".to_string()), 16385,
+        || -> (r:Result<u8,String>) requires false, { Ok(0) });
+    assert(full == Ok::<u8,String>(8) && blocked is Err && blocked->Err_0@ == "budget"@);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn migration_custody_excludes_existing_capabilities_without_attaching_reservations() {
     proof {

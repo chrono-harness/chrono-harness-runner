@@ -502,6 +502,7 @@ impl Gate {
     pub(super) fn retiring_report(&self, id: &str) -> bool {
         declarations::text_is(self.retiring_report.as_deref(), id)
     }
+    // verus-boundary de78fa46076dd54373ffe99b8d1f199c9681a3a4dd84450be08aee153932d889 Borrow the locked set of protected originals for check_references and maintenance without copying or mutating it.
     pub(super) fn retained_dependencies(&self) -> &BTreeSet<String> {
         &self.retained_dependencies
     }
@@ -1048,14 +1049,9 @@ impl Inventory {
     // Only the external removal owner creates this empty directory. It carries
     // no output or reader identity. Hash the canonical partition path so a
     // copied marker cannot authorize reclaiming a different address.
-    // verus-boundary f788c9ce51a5ff74a5aeaeee6ea3a166d42311f75f82b0596caf20270d4017ac Project the native relative directory to UTF-8 and hash it for the on-disk transient marker name.
-    fn removal_marker(&self, directory: &Path) -> Result<String, String> {
-        let name = directory
-            .strip_prefix(&self.directory)
-            .map_err(|e| e.to_string())?
-            .to_str()
-            .ok_or("path address UTF8")?;
-        Ok(format!("removal-{}", sha256(name.as_bytes())))
+    // verus-boundary 854fa4b9f1564417672c812197ee1e4010ae092899936073909ee8f8caa6ec6b Hash the checked relative directory bytes and format the native transient removal marker name.
+    fn removal_marker(relative: &str) -> String {
+        format!("removal-{}", sha256(relative.as_bytes()))
     }
 
     // verus-boundary f19f48b8df058e7e46d1f71be0858ecfec2457be8e3c521144b0b8295f300c8a Project symlink_metadata and the native NotFound error kind into removal_kind.
@@ -1253,7 +1249,7 @@ impl Inventory {
     // Stream the registered hash tree bottom-up. Revalidate each mapping in
     // its own bounded round. A queued directory retains its marker until the
     // owner can finish it; the queue also covers a previous interrupted pass.
-    // verus-boundary 12571d8fbe3a81969c709f1bb27f95c407dd1abb3e180f6cd923ed99a3fc0901 Traverse native directories bottom up, supplying actual names to skip_path_entry and forwarding metadata_result observations and I/O errors to the sweep and observer.
+    // verus-boundary fe614b92eead2fbc1db7e45e4364fd049b86dd695f65eea1cc8c3007cbb9e869 Traverse native directories bottom up. Bind skip_path_entry and metadata_result to entries, checked relative names, marker digests and observer errors.
     fn sweep_path_metadata(
         &self,
         sweep: &mut SweepReport,
@@ -1313,13 +1309,11 @@ impl Inventory {
                             .to_str()
                             .ok_or("path directory UTF8")?;
                         let verified = no_symlink_parents(&self.directory, relative)?;
-                        fs::read_dir(verified).map_err(|e| e.to_string())
+                        let entries = fs::read_dir(verified).map_err(|e| e.to_string())?;
+                        Ok((entries, Self::removal_marker(relative)))
                     })();
                     match child_directory {
-                        Ok(entries) => {
-                            let marker = self.removal_marker(&child)?;
-                            stack.push((child, entries, Some(marker)));
-                        }
+                        Ok((entries, marker)) => stack.push((child, entries, Some(marker))),
                         Err(error) => record("paths", &child, Err(error))?,
                     }
                 }
@@ -1707,7 +1701,7 @@ impl Inventory {
         if self.read_role(&role)?.is_none_or(|r| r.ids.is_empty()) {
             return Ok("unoccupied");
         }
-        let publisher = self.address_gate_wait("slot", slot, &[], None)?;
+        let publisher = self.address_gate_wait("slot", slot, None)?;
         // The publication gate excludes a concurrent slot replacement while the
         // addressed role, its report and its known inputs are checked together.
         let gate =
@@ -2771,7 +2765,7 @@ impl Inventory {
     // Ancestors are shared and the actual target is exclusive. Sibling outputs
     // never acquire an exclusive common ancestor. A tree effect excludes exactly
     // its declared descendants, including new concurrent registrations.
-    // verus-boundary 1bfc80b6e46ee9f487eb4341c038b89cab6280ee0038c04236d4e76d3b01de28 Bind native prefix creation to create_observed, initial marker writes to record_removal_write, then hold the addressed kernel leases.
+    // verus-boundary bdfa57f388745cdc761cde70c75ffafee97c7a80364690b42377c4f2364960e4 Bind prefix creation to create_observed and record_removal_write. Supply the native relative directory for marker lookup under the path leases.
     fn path_gates(
         &self,
         paths: &[String],
@@ -2823,7 +2817,12 @@ impl Inventory {
             // needs each target's mapping, plus physical ancestor exclusion.
             // Ordinary publication also consumes ancestor mappings to detect
             // overlapping reservations and therefore keeps reading them all.
-            let transient_name = self.removal_marker(&directory)?;
+            let relative = directory
+                .strip_prefix(&self.directory)
+                .map_err(|e| e.to_string())?
+                .to_str()
+                .ok_or("path address UTF8")?;
+            let transient_name = Self::removal_marker(relative);
             let transient = access == PathAccess::RemoveDirectory
                 && !self.policy.producers.values().flatten().any(|scope| {
                     let scope = scope.trim_end_matches('/');
@@ -2947,6 +2946,7 @@ impl Inventory {
         }
         Ok(ids)
     }
+    // verus-boundary f93a556efc5285715ee3178dc1b3f7aa904065fe17d034bfd91808ffaef5c008 Forward native address requests to addressed_gate_scope with full dependency discovery in gate_discovery.
     pub(super) fn addressed_gate(
         &self,
         ids: &[String],
@@ -2960,10 +2960,11 @@ impl Inventory {
     }
     /// Reading or updating one member's own fields preserves its durable
     /// dependencies; it does not need directory descriptors for their closure.
+    // verus-boundary f56ec5ce39d406f23fe016b154eeb72652f32051aeb1bb90b216191c31ec03f9 Forward point access with no birth or roles to the member-only gate_discovery mode of addressed_gate_scope.
     pub(super) fn member_gate(&self, ids: &[String], paths: &[String]) -> Result<Gate, String> {
         self.addressed_gate_scope(ids, paths, &[], None, false, true, true)
     }
-    // verus-boundary 07d2e0637f0e23722aa5ff6e1c2d9dd09367438d89c7d2ba537788b99fb3c1ab Supply the native path, object and role acquisitions to gate_discovery, metadata_path_ready and path_gates and assemble the checked physical exclusion.
+    // verus-boundary cf27454881947ef8fea26ef7a44b8166f7fa82137b6d1a67e07bcd4b71cfc5b7 Supply path, object and role leases to gate_discovery and metadata_path_ready. Project the borrowed output into original_finalized and original_expansion.
     pub(super) fn addressed_gate_scope(
         &self,
         ids: &[String],
@@ -3083,9 +3084,13 @@ impl Inventory {
                         .collect::<Vec<_>>(),
                 );
                 let output = record.output.as_ref().unwrap();
+                let finalized = verified::original_finalized(
+                    record.retired_leases.len(),
+                    Some((output.manifest.sealed, output.phase.as_str())),
+                );
                 match verified::original_expansion(
                     protected,
-                    finalized(record) || archived_interrupted_report(record, output),
+                    finalized || archived_interrupted_report(record, output),
                     initial.as_deref(),
                     &id,
                     record.incoming.len(),
@@ -3093,7 +3098,7 @@ impl Inventory {
                 ) {
                     verified::FinalizedExpansion::RetainOnly => {
                         retained_dependencies.insert(id.clone());
-                        if !finalized(record) {
+                        if !finalized {
                             maintenance_targets.insert(id.clone());
                         }
                     }
@@ -3535,8 +3540,11 @@ impl Inventory {
         }
         Ok(())
     }
-    pub(super) fn partition_save(&self, ledger: &Ledger, gate: &Gate) -> Result<(), String> {
-        self.partition_save_observation(ledger, gate, None)
+    // verus-boundary 5e7e72c5a18478de27ee294a17e75e0dd1d41e08c639064b01e40fedb1d3d5a7 Feed the current policy and native exclusion check to charge_before, then save the locked ledger without a role observation.
+    pub(super) fn save(&self, ledger: &Ledger, gate: &Gate) -> Result<(), String> {
+        declarations::charge_before(self.stable(gate), || {
+            self.partition_save_observation(ledger, gate, None)
+        })
     }
     fn partition_save_observation(
         &self,
@@ -3854,16 +3862,5 @@ fn archived_interrupted_report(record: &Object, output: &Output) -> bool {
             })
             .is_some()
         },
-    )
-}
-
-#[cfg(not(verus_keep_ghost))]
-fn finalized(record: &Object) -> bool {
-    verified::original_finalized(
-        record.retired_leases.len(),
-        record
-            .output
-            .as_ref()
-            .map(|output| (output.manifest.sealed, output.phase.as_str())),
     )
 }

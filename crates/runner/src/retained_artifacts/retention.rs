@@ -291,18 +291,21 @@ trait Exclusion {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Exclusion for Lease {
+    // verus-boundary 6c914a8f397c7f17f29b824565a73f8fcc0e701c6bcf078182d3a1e42a3def83 Recheck the held file descriptor and identity through Lease::stable for the consumer recovery path.
     fn verify(&self) -> Result<(), String> {
         self.stable()
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl Exclusion for Gate {
+    // verus-boundary 6c914a8f397c7f17f29b824565a73f8fcc0e701c6bcf078182d3a1e42a3def83 Recheck the acquired directory leases through Gate::stable before the inventory policy read.
     fn verify(&self) -> Result<(), String> {
         self.stable()
     }
 }
 #[cfg(not(verus_keep_ghost))]
 impl Exclusion for crate::ownership::DirectoryLease {
+    // verus-boundary 6c914a8f397c7f17f29b824565a73f8fcc0e701c6bcf078182d3a1e42a3def83 Forward the held directory to DirectoryLease::stable for its physical kind and identity check.
     fn verify(&self) -> Result<(), String> {
         self.stable()
     }
@@ -1021,75 +1024,64 @@ impl Inventory {
             )
         })
     }
-    fn save(&self, l: &Ledger, gate: &Gate) -> Result<(), String> {
-        self.stable(gate)?;
-        self.partition_save(l, gate)
-    }
-    fn transaction_path(&self, key: &str) -> PathBuf {
-        self.directory.join(format!("transaction-{key}.json"))
-    }
-    fn transaction(&self, key: &str) -> Result<Option<Transaction>, String> {
-        let digest = key
-            .strip_prefix("writer-")
-            .or_else(|| key.strip_prefix("slot-"))
-            .or_else(|| key.strip_prefix("removal-"));
-        if !digest.is_some_and(crate::wire::is_digest) {
-            return Err("retention transaction binding changed; preserve capability".into());
-        }
-        let path = self.transaction_path(key);
-        let file = match fs::File::open(no_symlink_parents(
-            &self.directory,
-            path.file_name()
-                .unwrap()
-                .to_str()
-                .ok_or("transaction path UTF8")?,
-        )?) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.to_string()),
+    // verus-boundary 02fbc950d7ef4b60831b5f5e5c21881459880b9c0bccd695ec79e63406cb2175 Bind opened_record and checked_partition to the handle, byte charge and JSON. Supply fields and observed identities to transaction_header and transaction_binding.
+    fn transaction(&self, key: &str) -> Result<(String, Option<Transaction>), String> {
+        use manifest::seal_policy::{
+            attachment_matches, charge_before, check_rows, checked_partition, opened_record,
+            physical_record, with_open_record,
         };
-        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-            return Err("retention transaction declaration must be a regular file".into());
-        }
-        let mut bytes = Vec::new();
-        file.take(16385)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        self.charge_metadata(bytes.len() as u64)?;
-        if bytes.len() > 16384 {
-            return Err("retention transaction declaration byte capacity".into());
-        }
-        let record: Transaction = decode(&bytes)?;
-        let removal = key.starts_with("removal-");
-        for path in &record.paths {
-            crate::relative_path(path)?;
-            if path.len() > 4096 {
-                return Err("removal path identity capacity".into());
-            }
-        }
-        if record.volume_attachment != self.volume_attachment {
-            return Err(
-                "retention transaction volume_attachment changed; preserve capability".into(),
+        let (kind, digest) = crate::verified_identifiers::ascii_split_head(key, b'-');
+        let removal = release::transaction_key(kind, digest)?;
+        let name = release::transaction_name(key);
+        let path = no_symlink_parents(&self.directory, &name)?;
+        let file = fs::File::open(path)
+            .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e.to_string()));
+        let record = with_open_record(opened_record(file), |file| {
+            // Check the opened handle. Path validation already precedes open.
+            let metadata = file.metadata().map_err(|e| e.to_string())?;
+            physical_record(metadata.is_file(), || Ok(metadata.file_type().is_symlink()))
+                .map_err(|_| "retention transaction declaration must be a regular file")?;
+            let mut bytes = Vec::new();
+            file.take(16385)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())?;
+            let decoded = release::transaction_bytes(
+                self.charge_metadata(bytes.len() as u64),
+                bytes.len(),
+                || decode(&bytes),
             );
-        }
-        if record.schema != "chrono-output-transaction/v1"
-            || record.key != key
-            || record.directory_identity != identity(&self.directory)?
-            || record.lease_id.len() > 256
-            || !matches!(record.phase.as_str(), "reserving" | "active" | "retiring")
-            || (record.phase == "reserving") != record.lease_id.is_empty()
-            || removal == record.paths.is_empty()
-            || record.paths.len() > self.policy.max_related_outputs
-            || (removal
-                && key
-                    != format!(
-                        "removal-{}",
-                        sha256(&serde_json::to_vec(&record.paths).map_err(|e| e.to_string())?)
-                    ))
-        {
-            return Err("retention transaction binding changed; preserve capability".into());
-        }
-        Ok(Some(record))
+            checked_partition(decoded, |record: &Transaction| {
+                let paths = check_rows(&record.paths, (), |(), path| {
+                    release::transaction_path(crate::relative_path(path), path.len())
+                });
+                let header = release::transaction_header(
+                    paths,
+                    attachment_matches(
+                        record.volume_attachment.as_deref(),
+                        self.volume_attachment.as_deref(),
+                    ),
+                    &record.schema,
+                    &record.key,
+                    key,
+                );
+                charge_before(header, || {
+                    release::transaction_binding(
+                        record.directory_identity == identity(&self.directory)?,
+                        &record.phase,
+                        record.lease_id.len(),
+                        removal,
+                        record.paths.len(),
+                        self.policy.max_related_outputs,
+                        || {
+                            let raw =
+                                serde_json::to_vec(&record.paths).map_err(|e| e.to_string())?;
+                            Ok(key == format!("removal-{}", sha256(&raw)))
+                        },
+                    )
+                })
+            })
+        })?;
+        Ok((name, record))
     }
     // Every transaction publishes its address gate before its declaration and
     // removes that gate after retiring the declaration. Enumerate that existing
@@ -1111,22 +1103,14 @@ impl Inventory {
         Ok(keys)
     }
     // Birth, capability attachment and retirement exclude only this address.
+    // verus-boundary a89e417cd8341d8c4366714456a5638d2204e9aecc7ff1a84db967aca607df17 Pass the five-second publisher wait to the native address lease operation.
     fn address_gate(&self, kind: &str, address: &str) -> Result<Lease, String> {
-        self.address_gate_scoped(kind, address, &[])
-    }
-    fn address_gate_scoped(
-        &self,
-        kind: &str,
-        address: &str,
-        paths: &[String],
-    ) -> Result<Lease, String> {
-        self.address_gate_wait(kind, address, paths, Some(Duration::from_secs(5)))
+        self.address_gate_wait(kind, address, Some(Duration::from_secs(5)))
     }
     fn address_gate_wait(
         &self,
         kind: &str,
         address: &str,
-        paths: &[String],
         wait: Option<Duration>,
     ) -> Result<Lease, String> {
         let key = format!("{kind}-{}", sha256(address.as_bytes()));
@@ -1135,31 +1119,31 @@ impl Inventory {
         let gate = crate::ownership::DirectoryLease::acquire_local(&directory, true, wait)?
             .ok_or("addressed retention transaction busy")?;
         let path = self.directory.join(&key);
-        let mut record = match self.transaction(&key)? {
-            Some(record) if record.phase == "retiring" => {
-                return Err(
-                    "addressed transaction retirement incomplete; resume maintenance".into(),
-                );
-            }
+        let (name, existing) = self.transaction(&key)?;
+        release::transaction_admission(existing.as_ref().map(|r| r.phase.as_str()), || {
+            path.exists()
+        })?;
+        let declaration = self.directory.join(name);
+        let save = |record: &Transaction| {
+            self.stable(&gate)?;
+            write(
+                &declaration,
+                &serde_json::to_vec(record).map_err(|e| e.to_string())?,
+            )
+        };
+        let mut record = match existing {
             Some(record) => record,
             None => {
-                if path.exists() {
-                    return Err("unregistered retention transaction capability; preserve it".into());
-                }
                 let record = Transaction {
                     schema: "chrono-output-transaction/v1".into(),
-                    key: key.clone(),
+                    key,
                     directory_identity: identity(&self.directory)?,
                     volume_attachment: self.volume_attachment.clone(),
                     lease_id: String::new(),
                     phase: "reserving".into(),
-                    paths: paths.into(),
+                    paths: Vec::new(),
                 };
-                self.stable(&gate)?;
-                write(
-                    &self.transaction_path(&key),
-                    &serde_json::to_vec(&record).map_err(|e| e.to_string())?,
-                )?;
+                save(&record)?;
                 record
             }
         };
@@ -1173,11 +1157,7 @@ impl Inventory {
         .ok_or("addressed retention transaction busy")?;
         record.lease_id = lease.id().into();
         record.phase = "active".into();
-        self.stable(&gate)?;
-        write(
-            &self.transaction_path(&key),
-            &serde_json::to_vec(&record).map_err(|e| e.to_string())?,
-        )?;
+        save(&record)?;
         Ok(lease)
     }
     /// Explicit owner migration. The caller supplies the exact prior policy bytes;
@@ -1202,7 +1182,7 @@ impl Inventory {
         } else {
             Vec::new()
         } {
-            let record = match self.transaction(&key)? {
+            let record = match self.transaction(&key)?.1 {
                 Some(record) if record.phase == "active" => record,
                 _ => {
                     // Only the recovery owner can confirm retirement. A missing
@@ -2600,7 +2580,7 @@ impl Inventory {
     }
     /// Keep the existing slot and every declared input readable until the
     /// requesting session closes. Never enroll the receiver at the old host.
-    // verus-boundary 74157f9a2cea93c0a108252809ac7c0fff4ed08e65c295d457b3f87d6ff0b0ef Project the locked inventory, native leases and path set through handoff_generation, check_rows, handoff_member and require_targets into a JSON snapshot.
+    // verus-boundary 91fe3a4c4d126cfc053189b260327b5a197592c3fdf1ff3709585709903575f0 Project the locked inventory, native leases and path set through handoff_generation, check_rows, handoff_member and require_targets into a JSON snapshot.
     pub(super) fn check_handoff(&self, slot: &str) -> Result<(Value, Vec<Lease>), String> {
         use manifest::seal_policy::{
             check_rows, handoff_generation, handoff_member, locate, require_targets, sealed_input,
@@ -2608,7 +2588,7 @@ impl Inventory {
         crate::units::artifact_path(slot)?;
         let role = current_report_role(slot);
         let slot_path = no_symlink_parents(&self.root, slot)?;
-        let publisher = self.address_gate_wait("slot", slot, &[], None)?;
+        let publisher = self.address_gate_wait("slot", slot, None)?;
         let signature = identity(&slot_path)?;
         let ledger = self.with_round_budget(|| {
             let gate =
@@ -3313,7 +3293,8 @@ impl Inventory {
         else {
             return Ok(false);
         };
-        let Some(mut record) = self.transaction(key)? else {
+        let (name, record) = self.transaction(key)?;
+        let Some(mut record) = record else {
             match fs::symlink_metadata(self.directory.join(key)) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
                 Err(error) => return Err(error.to_string()),
@@ -3329,6 +3310,7 @@ impl Inventory {
                 .map_err(|e| e.to_string());
         };
         let path = self.directory.join(key);
+        let declaration = self.directory.join(&name);
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e.to_string()),
@@ -3348,7 +3330,7 @@ impl Inventory {
                 self.stable(&gate)?;
                 let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
                 self.charge_metadata(bytes.len() as u64)?;
-                write(&self.transaction_path(key), &bytes)?;
+                write(&declaration, &bytes)?;
                 crate::artifact_disposal::dispose_entry(
                     &self.directory,
                     key,
@@ -3360,10 +3342,9 @@ impl Inventory {
                 )?;
             }
         }
-        let declaration = self.transaction_path(key);
         crate::artifact_disposal::dispose_entry(
             &self.directory,
-            declaration.file_name().unwrap().to_str().unwrap(),
+            &name,
             &identity(&declaration)?,
             || self.stable(&gate),
         )?;
