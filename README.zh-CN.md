@@ -133,6 +133,8 @@ bootstrap 通过 `retained-artifacts-v1` 中的 `publication` 操作创建或接
 
 目标均为物理目录时，复查闲置时间的清理方可在 `check-removal` 中请求 `observe_writes: true`。核对成功后返回本次申请时实际新建的路径条目和直接受影响的父目录。逐项核对相对路径 `path`、`identity`（设备、inode 和类型）以及 `stamp`（长度、修改时间秒和纳秒、状态变动时间秒和纳秒），仍需检查所有子项。再次核对不会刷新这些观测。普通核对仍返回 null。
 
+将 `open-removal` 放在会话的第一条请求，才能同时核对会话启动时新建的保管目录和直接受影响的父目录。若首条请求失败或执行其他操作，后续申请只会报告各自的写入。
+
 CI 输入生产者可用 `validate-preparation-request` 核对当前检出的请求并取得保留目录，使用 `retain-original-text` 按内容登记 UTF-8 原件。`identify-original` 和 `verify-original` 分别取得及核对路径与摘要。`validate-preparation-result` 核对返回结果、所用请求与实际原件。
 
 `retained-artifacts-v1` 的外部执行者用 `begin-directory` 打开原件目录，`write-directory` 在登记目录中写入意图和结果，`execute-retained` 按命令、SHA-256、超时与输出上限执行一次，并保留 stdout、stderr 和 launch.json。`check-directory-write` 再核对保管预算。`finish-directory` 接受最终结果和输入依赖，在业务进程已结束后封存。生成分配、判定执行结果与决定释放时机由项目负责。 当外部生产者需要在创建前登记消费者时，`begin-directory` 接受 `rooted:true` 并返回库存 ID。用 `create-directory-member` 创建多个成员，每个成员可单独执行一次，stdout、stderr 和 launch.json 均归属该成员。生产者用 `reserve-directory-file` 在写入前按字节和节点占用预算，用 `validate-launch` 核对精确原件路径与 SHA-256，用 `seal-directory` 封存结果。库存查询与消费引用通过 `inventory` 操作执行，活跃读取租约由该进程持有到会话结束。

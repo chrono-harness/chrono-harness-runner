@@ -318,10 +318,11 @@ impl Drop for Session<'_> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Session<'_> {
-    // verus-boundary 38a6b492f6dac58a4da5da4b0211d8f7488fd05899d5e2d1210bbd3257692995 Adapt tagged JSON requests and live inventory, directory, lease and file handles to the session protocol and retention owners.
+    // verus-boundary d9c7a728c24d80ab6fbef3ecedef17dd8d47ee67cdaf2788d03a2178aaca27ae Adapt tagged JSON requests, native initialization writes and live inventory, directory, lease and file handles to the session protocol and retention owners.
     fn apply(
         &mut self,
         op: Operation,
+        created: retention::RemovalWrites,
         input: &mut impl BufRead,
         output: &mut impl Write,
     ) -> Result<Value, String> {
@@ -386,7 +387,7 @@ impl Session<'_> {
             }
             Operation::OpenRemoval { paths } => {
                 self.removal = acquire_removal(self.removal.is_some(), || {
-                    retention::external_removal_guards(root, &paths)
+                    retention::removal_with_writes(root, &paths, created)
                 })
                 .map_err(|error| match error {
                     AcquisitionError::AlreadyOpen => "removal scope is already open".to_string(),
@@ -878,14 +879,15 @@ fn write_frame(output: &mut impl Write, frame: &impl serde::Serialize) -> Result
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 75bf609a5a7f83ed6d7eca908df38423a916b2c9890c58d5c6b7c0b8dff35afb Open native session resources and feed the bounded input stream to operation_frame until EOF.
+// verus-boundary 2501c55308b8f900ebf8ba6e828a85678a719937c9b8a691d2bd3abb6bc35693 Open native session resources and feed take_initial_writes and the bounded input stream to operation_frame until EOF.
 pub fn serve(root: &Path, mut input: impl BufRead, mut output: impl Write) -> Result<(), String> {
+    let mut startup = retention::RemovalWrites::new();
     let mut session = Session {
         implicit_reads: Some(retention::read_scope(root)?),
         publications: Default::default(),
         removal: None,
         root,
-        inventory: Inventory::adopted(root)?,
+        inventory: Inventory::open(root, None, Some(&mut startup))?,
         stages: BTreeMap::new(),
         directories: BTreeMap::new(),
         consumers: Vec::new(),
@@ -896,10 +898,11 @@ pub fn serve(root: &Path, mut input: impl BufRead, mut output: impl Write) -> Re
             .take(MAX_FRAME + 1)
             .read_until(b'\n', &mut line)
             .map_err(|e| e.to_string())?;
+        let created = protocol::take_initial_writes(&mut startup, retention::RemovalWrites::new());
         let Some(result) = protocol::operation_frame(
             &line,
             || decode(&line),
-            |op| session.apply(op, &mut input, &mut output),
+            |op| session.apply(op, created, &mut input, &mut output),
         )?
         else {
             return Ok(());

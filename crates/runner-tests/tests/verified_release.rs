@@ -1883,6 +1883,17 @@ fn removal_observations_require_an_actual_birth(error: String) {
 }
 
 #[cfg(verus_keep_ghost)]
+fn only_directory_removal_observes_initialization() {
+    use policy::PathAccess::{RemoveDirectory,Transfer,Lookup,Reserve,Maintain};
+    let first = policy::removal_observations(RemoveDirectory, 7u8, 0u8);
+    let downgraded = policy::removal_observations(Transfer, 7u8, 0u8);
+    let read = policy::removal_observations(Lookup, 7u8, 0u8);
+    let publish = policy::removal_observations(Reserve, 7u8, 0u8);
+    let sweep = policy::removal_observations(Maintain, 7u8, 0u8);
+    assert(first == 7 && downgraded == 0 && read == 0 && publish == 0 && sweep == 0);
+}
+
+#[cfg(verus_keep_ghost)]
 fn removal_reads_continue_after_downgrade_and_preserve_the_first_failure(error:String) {
     use policy::PathAccess::{RemoveDirectory,Transfer};
     let empty = policy::removal_capacity(0,1);

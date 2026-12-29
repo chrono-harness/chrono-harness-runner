@@ -574,6 +574,15 @@
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-runner/issues/612"
       ]
+    },
+    {
+      "requirement": "runner/artifact-lifetime",
+      "tag": "v0.4.2",
+      "change": "fixed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-runner/issues/623"
+      ]
     }
   ]
 }

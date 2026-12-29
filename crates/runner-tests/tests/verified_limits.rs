@@ -896,6 +896,14 @@ fn removal_scope_rejects_reopening_and_preserves_acquisition_results() {
 
 verus! {
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn only_the_first_frame_gets_session_initialization() {
+    let mut pending = 7u8;
+    let first = policy::protocol::take_initial_writes(&mut pending, 0u8);
+    let second = policy::protocol::take_initial_writes(&mut pending, 0u8);
+    if first != 7 || second != 0 || pending != 0 { panic!() }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn only_verified_removal_can_return_its_own_writes() {
     let failed = policy::protocol::checked_removal(Err("lost".to_string()),true,0u8,
         || -> Result<u8,String> requires false, { panic!() });

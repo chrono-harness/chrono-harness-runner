@@ -12396,6 +12396,176 @@ fn maintenance_session_emits_each_observation_before_the_summary() {
 }
 
 #[test]
+fn first_removal_accounts_for_its_own_inventory_birth() {
+    if !isolated_capability_test("first_removal_accounts_for_its_own_inventory_birth") {
+        return;
+    }
+    use std::io::{BufRead, Cursor};
+    use std::os::unix::fs::MetadataExt;
+    let template = host(512, 16);
+    let empty = || {
+        let h = tempfile::tempdir().unwrap();
+        let root = h.path();
+        fs::create_dir(root.join(".chrono-harness")).unwrap();
+        fs::copy(template.path().join(POLICY_PATH), root.join(POLICY_PATH)).unwrap();
+        fs::create_dir(root.join("target")).unwrap();
+        h
+    };
+    let run = |root: &Path, earlier: Option<Value>| {
+        let mut requests = String::new();
+        if let Some(frame) = &earlier {
+            requests.push_str(&format!("{frame}\n"));
+        }
+        for request in [
+            json!({"operation":"open-removal","paths":["target"]}),
+            json!({"operation":"check-removal"}),
+            json!({"operation":"check-removal","observe_writes":true}),
+            json!({"operation":"check-removal","observe_writes":true}),
+        ] {
+            requests.push_str(&format!("{request}\n"));
+        }
+        let mut response = Vec::new();
+        retained_artifacts::session::serve(root, Cursor::new(requests), &mut response).unwrap();
+        let mut replies = Cursor::new(response)
+            .lines()
+            .map(|line| serde_json::from_str::<Result<Value, String>>(&line.unwrap()).unwrap());
+        if let Some(first) = earlier {
+            let prior = replies.next().unwrap();
+            if first["operation"] == "explicit-read-scopes" {
+                assert_eq!(prior, Ok(Value::Null));
+            } else if first["operation"] == "invalid" {
+                assert!(prior.unwrap_err().contains("unknown variant"));
+            } else {
+                assert!(prior.unwrap_err().contains("empty or exceeds capacity"));
+            }
+        }
+        assert_eq!(replies.next().unwrap(), Ok(json!(true)));
+        assert_eq!(replies.next().unwrap(), Ok(Value::Null));
+        let observed = replies.next().unwrap().unwrap();
+        assert_eq!(replies.next().unwrap(), Ok(observed.clone()));
+        assert!(replies.next().is_none());
+        observed.as_array().unwrap().clone()
+    };
+    let metadata = ".chrono-harness/state/output-retention-v1";
+    let verify = |root: &Path, rows: &[Value], mut wanted: Vec<String>| {
+        let base = format!("{metadata}/paths");
+        let target = format!("{base}/{}", chrono_harness::sha256(b"target"));
+        let marker = fs::read_dir(root.join(&target))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        wanted.extend([
+            base,
+            target,
+            marker.strip_prefix(root).unwrap().to_str().unwrap().into(),
+        ]);
+        wanted.sort();
+        let mut actual: Vec<_> = rows
+            .iter()
+            .map(|row| row["path"].as_str().unwrap())
+            .collect();
+        actual.sort();
+        assert_eq!(actual, wanted);
+        for row in rows {
+            let m = fs::symlink_metadata(root.join(row["path"].as_str().unwrap())).unwrap();
+            assert!(m.is_dir());
+            assert_eq!(
+                row["identity"],
+                format!("{}:{}:directory", m.dev(), m.ino())
+            );
+            assert_eq!(
+                row["stamp"],
+                format!(
+                    "{}:{}:{}:{}:{}",
+                    m.len(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec()
+                )
+            );
+        }
+    };
+    let h = empty();
+    verify(
+        h.path(),
+        &run(h.path(), None),
+        vec![
+            ".chrono-harness".into(),
+            ".chrono-harness/state".into(),
+            metadata.into(),
+            format!("{metadata}/objects"),
+            format!("{metadata}/roles"),
+            format!("{metadata}/transaction-gates"),
+        ],
+    );
+    assert!(run(h.path(), None).is_empty());
+
+    let h = empty();
+    fs::create_dir_all(h.path().join(metadata).join("objects")).unwrap();
+    verify(
+        h.path(),
+        &run(h.path(), None),
+        vec![
+            metadata.into(),
+            format!("{metadata}/roles"),
+            format!("{metadata}/transaction-gates"),
+        ],
+    );
+    for earlier in [
+        json!({"operation":"explicit-read-scopes"}),
+        json!({"operation":"invalid"}),
+        json!({"operation":"open-removal","paths":[]}),
+    ] {
+        let h = empty();
+        verify(h.path(), &run(h.path(), Some(earlier)), vec![]);
+    }
+
+    // A mixed scope retains the ordinary transfer behavior even at startup.
+    let h = empty();
+    fs::write(h.path().join("file"), b"preserved").unwrap();
+    let input = format!(
+        "{}\n{}\n",
+        json!({"operation":"open-removal","paths":["target","file"]}),
+        json!({"operation":"check-removal","observe_writes":true})
+    );
+    let mut response = Vec::new();
+    retained_artifacts::session::serve(h.path(), Cursor::new(input), &mut response).unwrap();
+    let replies: Vec<Result<Value, String>> = Cursor::new(response)
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert_eq!(replies, [Ok(json!(true)), Ok(json!([]))]);
+    assert_eq!(fs::read(h.path().join("file")).unwrap(), b"preserved");
+
+    // Replace the freshly created paths directory between startup and the
+    // first frame. An address created inside the replacement cannot renew it.
+    use std::io::{BufReader, Read};
+    struct Replace(std::path::PathBuf);
+    impl Read for Replace {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            fs::rename(&self.0, self.0.with_extension("old"))?;
+            fs::create_dir(&self.0)?;
+            Ok(0)
+        }
+    }
+    let h = empty();
+    let prefix = BufReader::new(Replace(h.path().join(metadata).join("paths")));
+    let request = json!({"operation":"open-removal","paths":["target"]});
+    let input = prefix.chain(Cursor::new(format!("{request}\n")));
+    let mut response = Vec::new();
+    retained_artifacts::session::serve(h.path(), input, &mut response).unwrap();
+    let result: Result<Value, String> = serde_json::from_slice(&response).unwrap();
+    assert_eq!(
+        result.unwrap_err(),
+        "removal metadata replaced during acquisition"
+    );
+    assert!(h.path().join("target").is_dir());
+}
+
+#[test]
 fn removal_reports_only_its_own_new_path_entries_and_their_parents() {
     if !isolated_capability_test("removal_reports_only_its_own_new_path_entries_and_their_parents")
     {

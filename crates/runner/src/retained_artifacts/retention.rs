@@ -623,6 +623,9 @@ fn volume_attachment(directory: &Path) -> Result<Option<String>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+pub(super) type RemovalWrites = BTreeMap<String, manifest::Entry>;
+
+#[cfg(not(verus_keep_ghost))]
 pub struct Inventory {
     root: PathBuf,
     volume_attachment: Option<String>,
@@ -799,14 +802,19 @@ impl Inventory {
     }
     /// Absence preserves old semantics. Existing unknown output directories are never enrolled by opening.
     pub fn adopted(root: &Path) -> Result<Option<Self>, String> {
-        Self::open(root, None)
+        Self::open(root, None, None)
     }
     /// Standalone producers supply their declared policy when the host has not
     /// adopted one. An on-disk policy always takes precedence.
     pub fn with_standalone_policy(root: &Path, fallback: &[u8]) -> Result<Self, String> {
-        Self::open(root, Some(fallback))?.ok_or("standalone retention policy unavailable".into())
+        Self::open(root, Some(fallback), None)?
+            .ok_or("standalone retention policy unavailable".into())
     }
-    fn open(root: &Path, fallback: Option<&[u8]>) -> Result<Option<Self>, String> {
+    pub(super) fn open(
+        root: &Path,
+        fallback: Option<&[u8]>,
+        mut created: Option<&mut RemovalWrites>,
+    ) -> Result<Option<Self>, String> {
         let physical_root = fs::canonicalize(root).map_err(|e| e.to_string())?;
         let root = physical_root.as_path();
         let path = no_symlink_parents(root, POLICY_PATH)?;
@@ -876,7 +884,15 @@ impl Inventory {
             }
         }
         let directory = no_symlink_parents(root, STATE)?;
-        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        // An adopted policy already has a physical parent. Attribute only
+        // successful, individual mkdir calls between it and the inventory.
+        if let Some(writes) = created.as_deref_mut() {
+            let state = directory.parent().ok_or("missing retention state parent")?;
+            Self::create_observed(root, state, writes)?;
+            Self::create_observed(root, &directory, writes)?;
+        } else {
+            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        }
         let volume_attachment = volume_attachment(&directory)?;
         if directory.join("inventory.json").exists() {
             return Err(
@@ -885,8 +901,12 @@ impl Inventory {
             );
         }
         for namespace in ["objects", "roles", "paths", "transaction-gates"] {
-            fs::create_dir_all(no_symlink_parents(&directory, namespace)?)
-                .map_err(|e| e.to_string())?;
+            let path = no_symlink_parents(&directory, namespace)?;
+            if let Some(writes) = created.as_deref_mut() {
+                Self::create_observed(root, &path, writes)?;
+            } else {
+                fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+            }
         }
         Ok(Some(Self {
             root: root.into(),
@@ -5119,15 +5139,25 @@ pub fn external_removal_guard(root: &Path, path: &str) -> Result<Option<RemovalG
     external_removal_guards(root, &[path.to_owned()])
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f54da57fb4d142fd7e1297ecf2fbdfa9c5d2fdda66662fc08f0b2aba04946a46 Bind check_rows and removal_owner to policy adoption, supply the sorted set size to removal_capacity and confirm the live exclusion with confirmed.
+// verus-boundary c9e500f1b97b03202c8e61a49559ba20c33193efd18caa64143420fab41b94d1 Open a native removal guard without session initialization writes.
 pub fn external_removal_guards(
     root: &Path,
     paths: &[String],
 ) -> Result<Option<RemovalGuard>, String> {
+    removal_with_writes(root, paths, RemovalWrites::new())
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary d72705893bbd045758d5ab44564e2b29f3bf21db0f993e2a5f3fdd56de6d9b40 Bind check_rows and removal_owner to policy adoption, supply the sorted set size to removal_capacity and confirm the live exclusion with confirmed.
+pub(super) fn removal_with_writes(
+    root: &Path,
+    paths: &[String],
+    mut created: RemovalWrites,
+) -> Result<Option<RemovalGuard>, String> {
     use manifest::seal_policy::{charge_before, check_rows};
     let valid = check_rows(paths, (), |(), path| crate::relative_path(path));
     release::removal_owner(
-        charge_before(valid, || Inventory::adopted(root)),
+        charge_before(valid, || Inventory::open(root, None, Some(&mut created))),
         |inventory| {
             let paths: Vec<_> = paths
                 .iter()
@@ -5138,7 +5168,7 @@ pub fn external_removal_guards(
             let exclusion = read_access::confirmed(
                 charge_before(
                     release::removal_capacity(paths.len(), inventory.policy.max_related_outputs),
-                    || inventory.external_removal_gate(&paths),
+                    || inventory.external_removal_gate(&paths, created),
                 ),
                 |gate| inventory.stable(gate),
             )?;
