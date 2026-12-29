@@ -39,6 +39,51 @@ use vstd::vpanic as panic;
 
 verus! {
 
+#[cfg(verus_keep_ghost)]
+fn interrupted_session_refuses_partial_observations() {
+    let unknown = streams::collection_marker(true, 1, 1, Some(None));
+    let recent = streams::collection_marker(true, 1, 100, Some(Some(86399)));
+    let directory = streams::collection_marker(false, 1, 1024, None);
+    let linked = streams::collection_marker(true, 2, 1024, None);
+    let large = streams::collection_marker(true, 1, 1025, Some(Some(86400)));
+    let expired = streams::collection_marker(true, 1, 1024, Some(Some(86400)));
+    let live = streams::collection_marker(true, 1, 1024, None);
+    assert(!unknown && !recent && !directory && !linked && !large);
+    assert(expired && live);
+
+    let reader = streams::reader_departed(1, 3, |_:i32| -> Option<i32> requires false, { None });
+    assert(!reader);
+    let denied = streams::reader_departed(2, 3,
+        |_:i32| -> (n:Option<i32>) ensures n == Some(1i32), { Some(1) });
+    assert(!denied);
+    let other = streams::held_session(true, (1,2), (2,2), || -> bool requires false, { true });
+    assert(!other);
+    let mount = streams::collection_entry(false, 2, 1,
+        || -> Result<Option<u64>,u8> requires false, { Ok(None) });
+    assert(mount == Ok::<bool,u8>(false));
+}
+
+#[cfg(verus_keep_ghost)]
+fn interrupted_session_never_removes_after_refusal() {
+    let failed = streams::remove_idle_session(Ok(true),
+        || -> (r:Result<(),u8>) ensures r == Err::<(),u8>(7), { Err(7) },
+        || -> Result<bool,u8> requires false, { Ok(true) },
+        || -> Result<(),u8> requires false, { Ok(()) });
+    assert(failed == Err::<Option<&str>,u8>(7));
+
+    let changed = streams::remove_idle_session(Ok(true),
+        || -> (r:Result<(),u8>) ensures r.is_ok(), { Ok(()) },
+        || -> (r:Result<bool,u8>) ensures r == Ok::<bool,u8>(false), { Ok(false) },
+        || -> Result<(),u8> requires false, { Ok(()) });
+    assert(changed == Ok::<Option<&str>,u8>(Some("identity or reader changed")));
+
+    let mut totals = streams::CollectionCounts { removed: 0, retained: 0, failed: 0 };
+    let result: Result<Option<&str>,String> = Ok(Some("identity or reader changed"));
+    let row = streams::collection_outcome(&mut totals, &result);
+    assert(row == ("retained","identity or reader changed"));
+    assert(totals.retained == 1 && totals.removed == 0 && totals.failed == 0);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn declared_path_and_process_failures_are_distinct() {
     let name: &[u8] = &[103,105,116];

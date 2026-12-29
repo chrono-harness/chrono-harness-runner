@@ -10470,14 +10470,30 @@ fn scheduled_maintenance_recovers_interrupted_collection_without_allocation() {
     assert!(plain.get("collection_baselines").is_none());
     assert!(member.exists());
     let request = json!({"operation":"observe-maintenance","expire_collection_baselines":true});
-    let retain = || {
-        let (_, summary) = observed_maintenance(root, request.clone());
+    let retain = |reason: &str| {
+        let (rows, summary) = observed_maintenance(root, request.clone());
         assert_eq!(summary["collection_baselines"]["retained"], 1, "{summary}");
+        assert_eq!(
+            summary["collection_baselines"],
+            json!({"retained":1, "removed":0, "failed":0})
+        );
+        let mut records = rows
+            .iter()
+            .map(|row| &row["observation"])
+            .filter(|row| row["kind"] == "collection-baseline");
+        let record = records.next().unwrap();
+        assert_eq!(record["status"], "retained");
+        assert_eq!(record["reason"], reason);
+        assert_eq!(
+            record["path"],
+            ".chrono-harness/state/collection-baselines/session-abandoned"
+        );
+        assert!(records.next().is_none());
         assert!(member.exists());
     };
     let held = fs::File::open(&session).unwrap();
     held.try_lock_shared().unwrap();
-    retain();
+    retain("active directory lease");
     drop(held);
     let set_time = |path: &Path, age| {
         fs::File::open(path)
@@ -10485,12 +10501,44 @@ fn scheduled_maintenance_recovers_interrupted_collection_without_allocation() {
             .set_modified(SystemTime::now() - Duration::from_secs(age))
             .unwrap();
     };
+    let unavailable = "ownership unavailable or within retention window";
+    let busy = "recent write, nested checkout or uncertain ownership";
     set_time(&marker, 80000);
-    retain();
+    retain(unavailable);
     set_time(&marker, 90000);
     set_time(&member, 30);
-    retain();
+    retain(busy);
     set_time(&member, 22000);
+
+    // Each refusal below has one independent cause. A trailing space changes
+    // the read limit without invalidating the ownership document.
+    let alias = parent.join("alias");
+    fs::hard_link(&marker, &alias).unwrap();
+    retain(unavailable);
+    fs::remove_file(alias).unwrap();
+    let write_marker = |value: &Value, size| {
+        let mut bytes = serde_json::to_vec(value).unwrap();
+        assert!(bytes.len() <= size);
+        bytes.resize(size, b' ');
+        fs::write(&marker, bytes).unwrap();
+        set_time(&marker, 90000);
+    };
+    write_marker(&owner, 1025);
+    retain(unavailable);
+    let mut live = owner.clone();
+    for reader in [0, 1, std::process::id()] {
+        live["reader"] = json!(reader);
+        write_marker(&live, 1024);
+        retain("reader active or unknown");
+    }
+    write_marker(&owner, 1024);
+    let nested = tree.join(".git");
+    fs::write(&nested, b"nested checkout").unwrap();
+    set_time(&nested, 90000);
+    set_time(&tree, 90000);
+    retain(busy);
+    fs::remove_file(nested).unwrap();
+    set_time(&tree, 90000);
     let other = parent.join("session-invalid");
     fs::create_dir(&other).unwrap();
     let corrupt = other.join(".owner-v1");
