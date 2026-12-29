@@ -1262,15 +1262,25 @@ pub fn artifact(bytes: &[u8]) -> Value {
     value!({"sha256":sha256(bytes),"length":bytes.len(),"hex":hex_bytes(bytes)})
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 3f2495a52d9b322fae5564cc5accddd7795057aeaec66064c21002003bdc92fe Resolve the JSON address and compute SHA-256. decode_pairs and addressed enforce encoding, digest and length.
+// verus-boundary 576ed2706889016bee802ac62fbc329cf4057663b57890c8a9e54546a0c412c6 Project only the verified bytes for public callers of the JSON reader.
 pub fn artifact_bytes(artifacts: &Value, address: &str) -> Result<Vec<u8>, String> {
+    checked_artifact(artifacts, address).map(|(bytes, _)| bytes)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 5f17229e33d2def534a6f4e14880e46040b944b149a309324e76c0309928e491 Resolve the JSON address and return the same SHA-256 that addressed checked against the decoded bytes and declared length.
+pub(crate) fn checked_artifact(
+    artifacts: &Value,
+    address: &str,
+) -> Result<(Vec<u8>, String), String> {
     let a = artifacts
         .get(address)
         .ok_or_else(|| format!("missing original artifact {address}"))?;
     let hex = a["hex"].as_str().ok_or("artifact encoding")?;
     let bytes = decode_hex(hex)?;
-    let valid = a["sha256"] == sha256(&bytes);
-    addressed(bytes, valid, a["length"].as_u64())
+    let digest = sha256(&bytes);
+    let valid = a["sha256"] == digest;
+    Ok((addressed(bytes, valid, a["length"].as_u64())?, digest))
 }
 #[cfg(not(verus_keep_ghost))]
 fn preparation_originals(binding: &Value) -> Result<Vec<crate::prepared::Original>, String> {

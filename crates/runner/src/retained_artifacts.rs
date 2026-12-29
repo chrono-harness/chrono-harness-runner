@@ -19,7 +19,7 @@ pub fn blob_matches(expected: &str, length: u64, observed: &str, measured: u64) 
 #[cfg(not(verus_keep_ghost))]
 use crate::{
     copy_hashed, file_identity, no_symlink_parents,
-    prepared::{ArtifactTransport, Original, original_path},
+    prepared::{ArtifactTransport, storage_path},
     units,
 };
 #[cfg(not(verus_keep_ghost))]
@@ -239,18 +239,22 @@ fn descriptor(value: &Value) -> Result<Blob, String> {
         Blob::deserialize(value).map_err(|e| format!("external artifact descriptor: {e}"));
     admit_blob(decoded, crate::relative_path)
 }
+
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ed70a4aecbbe0a3512d66e354f2f8666d5c37b5c9aa89a9999e1e63f8153bccc Supply JSON presence (including null schema) and the descriptor decoder to select_blob.
+fn blob_entry(
+    value: Option<&Value>,
+    address: Option<&str>,
+    materialize: bool,
+) -> Result<Option<Blob>, String> {
+    let entry = value.map(|v| (v, v.get("schema").is_some()));
+    select_blob(entry, address, materialize, descriptor)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 803f271efc8a42d700bd9b2721134568dc8786617bcc885a7e08d788c3e3cee7 Bind the mapped descriptor path to the native symlink walk under the reader root.
 fn target(root: &Path, b: &Blob, transport: Option<&ArtifactTransport>) -> Result<PathBuf, String> {
-    no_symlink_parents(
-        root,
-        &original_path(
-            &Original {
-                path: b.storage.clone(),
-                sha256: b.sha256.clone(),
-            },
-            transport,
-        )?,
-    )
+    no_symlink_parents(root, &storage_path(&b.storage, transport)?)
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -291,12 +295,13 @@ impl<'a> ArtifactCollection<'a> {
         }
     }
 
+    // verus-boundary 7b33cf2a34da6dd022d82baab72d5473ead5070b34707400c9fee43aae7af781 Pass the collection directory and its path verdict to artifact_directory with the retained-file diagnostic.
     fn check_directory(&self) -> Result<(), String> {
-        units::artifact_path(self.directory)?;
-        if !self.directory.ends_with('/') {
-            return Err("retained artifact directory must end /".into());
-        }
-        Ok(())
+        units::artifact_directory(
+            self.directory,
+            units::artifact_path(self.directory),
+            "retained artifact directory must end /",
+        )
     }
 
     pub fn include(
@@ -313,13 +318,7 @@ impl<'a> ArtifactCollection<'a> {
             .ok_or("original artifact map missing")?;
         for (source, value) in originals {
             let stored = descriptor(value)?;
-            let member = original_path(
-                &Original {
-                    path: source.clone(),
-                    sha256: stored.sha256.clone(),
-                },
-                Some(transport),
-            )?;
+            let member = storage_path(source, Some(transport))?;
             if !member.starts_with(self.directory) {
                 continue;
             }
@@ -436,36 +435,30 @@ pub fn resolve_map(artifacts: &Value, closure: Option<&Value>) -> Result<Value, 
         .map(Value::Object)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 5d68e892f40c5b6e17b77cdc8cc714882d30416cd1c21762a726873fc4639ae2 Supply JSON presence to select_blob, hash the inline bytes or pass leased file_identity to stream_identity.
+// verus-boundary 64ea7dce8dc3c6a5ec3037c0276bbde2cd5c2212cf8c5c9e04f1d1fc1f9ef61a Return the digest computed by checked_artifact or pass leased file_identity to stream_identity.
 pub fn identity(
     root: &Path,
     artifacts: &Value,
     address: &str,
     transport: Option<&ArtifactTransport>,
 ) -> Result<(String, u64), String> {
-    let entry = artifacts
-        .get(address)
-        .map(|v| (v, v.get("schema").is_some()));
-    let Some(b) = select_blob(entry, Some(address), false, descriptor)? else {
-        let raw = crate::full::artifact_bytes(artifacts, address)?;
-        return Ok((crate::sha256(&raw), raw.len() as u64));
+    let Some(b) = blob_entry(artifacts.get(address), Some(address), false)? else {
+        let (raw, digest) = crate::full::checked_artifact(artifacts, address)?;
+        return Ok((digest, raw.len() as u64));
     };
     let (physical, _lease) = leased_target(root, &b, transport)?;
     stream_identity(&b, file_identity(&physical)?, Some(address))
 }
 /// JSON/process originals remain bounded. Business blobs use identity(), never this allocation path.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 666b27df1cdd4b0e7f0c4a71993b38fc32ffdb76a9f072b98607430f625f52c0 Supply JSON presence to select_blob and the leased metadata, bounded reader and SHA-256 to blob_bytes.
+// verus-boundary 6adc5f11fc03964bd63c6879e430e2daca90befbfe6f0767632f88855c32745e Supply JSON presence to select_blob and the leased metadata, bounded reader and SHA-256 to blob_bytes.
 pub fn bytes(
     root: &Path,
     artifacts: &Value,
     address: &str,
     transport: Option<&ArtifactTransport>,
 ) -> Result<Vec<u8>, String> {
-    let entry = artifacts
-        .get(address)
-        .map(|v| (v, v.get("schema").is_some()));
-    let Some(b) = select_blob(entry, Some(address), true, descriptor)? else {
+    let Some(b) = blob_entry(artifacts.get(address), Some(address), true)? else {
         return crate::full::artifact_bytes(artifacts, address);
     };
     let (path, _lease) = leased_target(root, &b, transport)?;
@@ -502,10 +495,9 @@ impl ArtifactCollection<'_> {
             .ok_or("original artifact map missing")?
             .values()
         {
-            if a.get("schema").is_none() {
+            let Some(b) = blob_entry(Some(a), None, false)? else {
                 continue;
-            }
-            let b = descriptor(a)?;
+            };
             let staged = self.stage(&target(self.root, &b, transport)?)?;
             if staged["sha256"] != b.sha256 || staged["length"] != b.length {
                 return Err("restaged original artifact identity differs".into());
@@ -522,7 +514,7 @@ impl ArtifactCollection<'_> {
 }
 /// Stream an original descriptor to an explicit destination without decoding business bytes.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 81580ce6ca33b088794cebf263921ca41cd037f748f3e9524e5af71352b47372 Bind select_blob to JSON and copy_hashed to the destination, checking external file observations through stream_identity.
+// verus-boundary df13719f1c2fcfdb2d8afb9cb14bc20fb0ee42842717a5bd576b42c2c517c838 Bind select_blob to JSON and copy_hashed to the destination, checking external file observations through stream_identity.
 pub fn copy_to(
     root: &Path,
     artifacts: &Value,
@@ -530,10 +522,7 @@ pub fn copy_to(
     transport: Option<&ArtifactTransport>,
     output: &mut impl Write,
 ) -> Result<(String, u64), String> {
-    let entry = artifacts
-        .get(address)
-        .map(|v| (v, v.get("schema").is_some()));
-    let Some(b) = select_blob(entry, None, false, descriptor)? else {
+    let Some(b) = blob_entry(artifacts.get(address), None, false)? else {
         return copy_hashed(
             crate::full::artifact_bytes(artifacts, address)?.as_slice(),
             output,
@@ -546,27 +535,25 @@ pub fn copy_to(
 
 /// Project a declared outer transport for reading, preserving every original logical key.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0c6c21bfd685bfd3a15129d34d5d0637df0ddf59d28c4ab72b8ab2fbf421e00b Preserve JSON keys and inline values, serializing each external descriptor with storage_path's mapped address.
 pub fn transport_map(
     artifacts: &Value,
     transport: Option<&ArtifactTransport>,
 ) -> Result<Value, String> {
-    let mut out = artifacts
+    artifacts
         .as_object()
         .ok_or("original artifact map missing")?
-        .clone();
-    for a in out.values_mut() {
-        if a.get("schema").is_none() {
-            continue;
-        }
-        let mut b = descriptor(a)?;
-        b.storage = original_path(
-            &Original {
-                path: b.storage,
-                sha256: b.sha256.clone(),
-            },
-            transport,
-        )?;
-        *a = serde_json::to_value(b).map_err(|e| e.to_string())?;
-    }
-    Ok(Value::Object(out))
+        .iter()
+        .map(|(key, value)| {
+            let moved = match blob_entry(Some(value), None, false)? {
+                None => value.clone(),
+                Some(mut b) => {
+                    b.storage = storage_path(&b.storage, transport)?;
+                    serde_json::to_value(b).map_err(|e| e.to_string())?
+                }
+            };
+            Ok((key.clone(), moved))
+        })
+        .collect::<Result<_, _>>()
+        .map(Value::Object)
 }

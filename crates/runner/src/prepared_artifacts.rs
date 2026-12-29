@@ -261,12 +261,13 @@ pub struct ArtifactTransport {
     pub directory: String,
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4187c9664b0d549436aee91b26572521aa42c00c5a342d54454d021e40086fc8 Supply the native path diagnostic and upload-specific error to artifact_directory.
 fn directory(path: &str) -> Result<(), String> {
-    units::artifact_path(path)?;
-    if !path.ends_with('/') {
-        return Err("artifact directory must end /".into());
-    }
-    Ok(())
+    units::artifact_directory(
+        path,
+        units::artifact_path(path),
+        "artifact directory must end /",
+    )
 }
 /// Public upload lookup for consumers that do not need the selected profile.
 #[cfg(not(verus_keep_ghost))]
@@ -409,24 +410,26 @@ pub fn retain_original(
     original(root, &path)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 454045255f0414122731f1b2c93da4e6923a257e8d297955d3f20f38879a5673 Project the public Original path to storage_path without interpreting the digest as a path.
 pub fn original_path(
     o: &Original,
     transport: Option<&ArtifactTransport>,
 ) -> Result<String, String> {
-    units::artifact_path(&o.path)?;
-    let path = if let Some(t) = transport {
-        directory(&t.source_directory)?;
-        directory(&t.directory)?;
-        let relative = o
-            .path
-            .strip_prefix(&t.source_directory)
-            .ok_or("original evidence outside selected native upload root")?;
-        relative_path(relative)?;
-        format!("{}{relative}", t.directory)
-    } else {
-        o.path.clone()
-    };
-    Ok(path)
+    storage_path(&o.path, transport)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 1973a92f05cca3d031c29f3ab94159d9946b1fea8663e00aa2d60940a8379ca2 Supply the two wire directories in source and destination order and the native path diagnostics to mapped_path.
+pub(crate) fn storage_path(
+    path: &str,
+    transport: Option<&ArtifactTransport>,
+) -> Result<String, String> {
+    units::mapped_path(
+        path,
+        transport.map(|t| (t.source_directory.as_str(), t.directory.as_str())),
+        units::artifact_path,
+        relative_path,
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary f64eb28abda79e43482337da6e8a517b37a72115509fb9df73ce9a3f92fa57a7 Bind the transported path, lease, metadata and SHA-256 of bounded_input's bytes to check_digest.

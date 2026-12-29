@@ -393,6 +393,35 @@ fn storage_requires_both_relative_admission_and_state_prefix(b: policy::blobs::B
 }
 
 #[cfg(verus_keep_ghost)]
+fn upload_roots_require_a_real_separator_before_validating_the_suffix(input: &str) {
+    use policy::units::{artifact_directory, mapped_path};
+    use vstd::string::StringSliceAdditionalSpecFns;
+    let check = |_: &str| -> (r: Result<(), String>) ensures r is Ok, { Ok(()) };
+    let reject = |_: &str| -> (r: Result<(), String>)
+        ensures r is Err && r->Err_0@ == "tail"@, { Err("tail".to_string()) };
+    let local = mapped_path(input, None, check, reject);
+    assert(local is Ok && local->Ok_0@ == input@);
+    let invalid = mapped_path(input, Some(("", "dest/")), check, reject);
+    proof {
+        reveal_strlit("");
+        vstd::string::is_ascii_spec_bytes("");
+        assert(invalid is Err && invalid->Err_0@ == "artifact directory must end /"@);
+    }
+    let src = "abc/";
+    let same = mapped_path(src, Some((src, src)), check, reject);
+    proof {
+        reveal_strlit("abc/");
+        vstd::string::is_ascii_spec_bytes("abc/");
+        let bytes = src.spec_bytes();
+        assert(bytes =~= seq![97u8, 98, 99, 47]);
+        assert(bytes.take(bytes.len() as int) =~= bytes);
+        assert(same is Err && same->Err_0@ == "tail"@);
+    }
+    let earlier = artifact_directory(input, Err("path".to_string()), "directory");
+    assert(earlier is Err && earlier->Err_0@ == "path"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn original_reads_distinguish_absence_inline_and_streaming(length: u64, limited: bool) {
     use policy::blobs::{Blob, select_blob};
     let skip = |_: u8| -> (r: Result<Blob, String>) requires false, { Err(String::new()) };
@@ -2323,6 +2352,49 @@ mod originals {
             source_directory: ".chrono-harness/state/unit/".into(),
             directory: ".chrono-harness/state/upload/".into(),
         }
+    }
+
+    #[test]
+    fn transport_checks_both_roots_then_the_exact_member_suffix() {
+        use chrono_harness::prepared::{Original, original_path};
+
+        let path = |name: &str, t: &ArtifactTransport| {
+            let original = Original {
+                path: name.to_owned(),
+                sha256: "a".repeat(64),
+            };
+            original_path(&original, Some(t))
+        };
+        let mut t = upload();
+        t.source_directory = ".chrono-harness/state/单元/".into();
+        for tail in ["", "/file", "./file"] {
+            let name = format!("{}{tail}", t.source_directory);
+            assert_eq!(
+                path(&name, &t).unwrap_err(),
+                format!("invalid relative path: {tail:?}")
+            );
+        }
+        let sibling = ".chrono-harness/state/单元2/file";
+        assert_eq!(
+            path(sibling, &t).unwrap_err(),
+            "original evidence outside selected native upload root"
+        );
+        let name = ".chrono-harness/state/单元/包//./分片";
+        assert_eq!(
+            path(name, &t).unwrap(),
+            ".chrono-harness/state/upload/包//./分片"
+        );
+        t.directory.pop();
+        assert_eq!(
+            path(sibling, &t).unwrap_err(),
+            "artifact directory must end /"
+        );
+        t.source_directory = "elsewhere/".into();
+        assert_eq!(
+            path(sibling, &t).unwrap_err(),
+            "unit reports and collection manifests must reside in .chrono-harness/state/"
+        );
+        assert_eq!(path("..", &t).unwrap_err(), "invalid relative path: \"..\"");
     }
 
     #[test]
