@@ -2937,6 +2937,127 @@ fn full_execution_units_preserve_path_boundaries() {
 }
 
 #[test]
+fn bounded_collection_reads_the_actual_bytes_for_every_admitted_limit() {
+    use chrono_harness::units::read_bounded;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = ".chrono-harness/state/input";
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"").unwrap();
+    assert_eq!(read_bounded(&root, path, 0).unwrap(), b"");
+    fs::write(&file, b"\x00\xff").unwrap();
+    assert_eq!(
+        read_bounded(&root, path, 1).unwrap_err(),
+        format!("bounded collection input rejected: {path}")
+    );
+    for limit in [2, 3, u64::MAX - 1, u64::MAX] {
+        assert_eq!(read_bounded(&root, path, limit).unwrap(), b"\x00\xff");
+    }
+    assert_eq!(
+        read_bounded(&root, ".chrono-harness/state/input/..", 99).unwrap_err(),
+        "invalid relative path: \".chrono-harness/state/input/..\""
+    );
+    let directory = ".chrono-harness/state/folder";
+    fs::create_dir(root.join(directory)).unwrap();
+    assert_eq!(
+        read_bounded(&root, directory, u64::MAX).unwrap_err(),
+        format!("bounded collection input rejected: {directory}")
+    );
+}
+
+#[test]
+fn original_readers_keep_transport_limits_and_identity_separate() {
+    use chrono_harness::{full, prepared, retained_artifacts as blobs, sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let transport = prepared::ArtifactTransport {
+        source_directory: ".chrono-harness/state/source/".into(),
+        directory: ".chrono-harness/state/received/".into(),
+    };
+    let raw = b"abc";
+    let name = "nested/原件";
+    let stored = format!("{}{name}", transport.directory);
+    let logical = format!("{}{name}", transport.source_directory);
+    let path = root.join(&stored);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, raw).unwrap();
+    let original = prepared::Original {
+        path: logical.clone(),
+        sha256: sha256(raw),
+    };
+    let via = Some(&transport);
+    let mut map = json!({"x":{"schema":"chrono-retained-blob/v1","storage":logical,
+        "length":3,"sha256":original.sha256}});
+    let bytes = |map: &Value| blobs::bytes(&root, map, "x", via);
+    let identity = |map: &Value| blobs::identity(&root, map, "x", via);
+    let copy = |map: &Value, out: &mut Vec<u8>| blobs::copy_to(&root, map, "x", via, out);
+    assert_eq!(prepared::read_original(&root, &original, via).unwrap(), raw);
+    let mut inline = json!({"x":full::artifact(raw)});
+    for source in [&map, &inline] {
+        assert_eq!(bytes(source).unwrap(), raw);
+        assert_eq!(identity(source).unwrap(), (sha256(raw), 3));
+        let mut out = vec![];
+        assert_eq!(copy(source, &mut out).unwrap(), (sha256(raw), 3));
+        assert_eq!(out, raw);
+    }
+    for bad in [b"ab".as_slice(), b"abcd", b"xyz"] {
+        fs::write(&path, bad).unwrap();
+        assert_eq!(
+            identity(&map).unwrap_err(),
+            "original artifact digest/length: x"
+        );
+        assert_eq!(bytes(&map).unwrap_err(), "original artifact digest/length");
+        let mut out = vec![];
+        assert_eq!(
+            copy(&map, &mut out).unwrap_err(),
+            "original artifact digest/length"
+        );
+        assert_eq!(out, bad);
+        assert_eq!(
+            prepared::read_original(&root, &original, via).unwrap_err(),
+            format!("original evidence digest mismatch: {stored}")
+        );
+    }
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(
+        prepared::read_original(&root, &original, via).unwrap_err(),
+        "original evidence is not a bounded regular file"
+    );
+    map["x"]["length"] = json!(67_108_864);
+    assert_eq!(
+        bytes(&map).unwrap_err(),
+        "original artifact must be regular"
+    );
+    map["x"]["length"] = json!(67_108_865);
+    assert_eq!(
+        bytes(&map).unwrap_err(),
+        "original JSON/process artifact bound"
+    );
+    assert_eq!(
+        identity(&map).unwrap_err(),
+        format!("not a regular input file: {}", path.display())
+    );
+    inline["x"]["schema"] = Value::Null;
+    assert!(
+        bytes(&inline)
+            .unwrap_err()
+            .starts_with("external artifact descriptor:")
+    );
+    let absent = json!({});
+    assert_eq!(bytes(&absent).unwrap_err(), "missing original artifact x");
+    assert_eq!(
+        identity(&absent).unwrap_err(),
+        "missing original artifact x"
+    );
+    assert_eq!(
+        copy(&absent, &mut vec![]).unwrap_err(),
+        "missing original artifact"
+    );
+}
+
+#[test]
 fn original_input_checks_paths_and_regular_files_before_copying() {
     use chrono_harness::{file_identity, no_symlink_parents};
 

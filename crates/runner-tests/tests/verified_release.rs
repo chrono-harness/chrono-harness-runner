@@ -393,6 +393,41 @@ fn storage_requires_both_relative_admission_and_state_prefix(b: policy::blobs::B
 }
 
 #[cfg(verus_keep_ghost)]
+fn original_reads_distinguish_absence_inline_and_streaming(length: u64, limited: bool) {
+    use policy::blobs::{Blob, select_blob};
+    let skip = |_: u8| -> (r: Result<Blob, String>) requires false, { Err(String::new()) };
+    let absent = select_blob(None, Some("key"), limited, skip);
+    let inline = select_blob(Some((7, false)), None, limited, skip);
+    proof {
+        reveal_strlit("missing original artifact"); reveal_strlit(" "); reveal_strlit("key");
+        reveal_strlit("missing original artifact key");
+        assert("missing original artifact key"@ =~= "missing original artifact"@ + (" "@ + "key"@));
+    }
+    assert(absent is Err && absent->Err_0@ == "missing original artifact key"@);
+    assert(inline == Ok::<Option<Blob>, String>(None));
+    let external = select_blob(Some((8u8, true)), None, limited,
+        |v: u8| -> (r: Result<Blob, String>) requires v == 8,
+            ensures r is Ok && r->Ok_0.length == length,
+        { Ok(Blob { storage: String::new(), schema: String::new(), sha256: String::new(), length }) });
+    if limited && length > 67108864 {
+        assert(external is Err && external->Err_0@ == "original JSON/process artifact bound"@);
+    } else {
+        assert(external is Ok && external->Ok_0 is Some && external->Ok_0->Some_0.length == length);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn read_exactly_one_extra_byte_before_hashing(raw: Vec<u8>, b: policy::blobs::Blob)
+    requires b.length <= 67108864, raw.len() != b.length,
+{
+    let result = policy::blobs::blob_bytes(&b, true,
+        |max: u64| -> (r: Result<Vec<u8>, String>) requires max == b.length + 1,
+            ensures r == Ok::<Vec<u8>, String>(raw), { Ok(raw) },
+        |_: &[u8]| -> (s: String) requires false, { String::new() });
+    assert(result is Err && result->Err_0@ == "original artifact digest/length"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn inline_and_invalid_originals_never_consult_the_enclosing_map() {
     use policy::blobs::{Blob, resolve_entry};
     let skip = |_: &u8, _: &str| -> (r: Option<&u8>) requires false, { None };
@@ -1134,16 +1169,26 @@ fn retention_limits_short_circuit_before_read_or_decode(bytes: Vec<u8>, request:
     requires bytes.len() == 9, request.len() == 65537,
 {
     use policy::commands::{bounded_input, read_limit, request_bytes};
+    proof {
+        reveal_strlit(""); reveal_strlit("size: "); reveal_strlit("x"); reveal_strlit("size: x");
+        assert("file"@ =~= "file"@ + ""@);
+        assert("size"@ =~= "size"@ + ""@);
+        assert("size: x"@ =~= "size: "@ + "x"@);
+    }
     let maximum = read_limit(u64::MAX);
     assert(maximum == u64::MAX);
     let skip = |_: u64| -> (r: Result<Vec<u8>,String>) requires false, { Ok(Vec::new()) };
-    let denied = bounded_input(false, 0, 8, "file", "size", skip);
-    let large = bounded_input(true, 9, 8, "file", "size", skip);
-    let grown = bounded_input(true, 8, 8, "file", "size",
+    let denied = bounded_input(false, 0, 8, ("file", ""), ("size", ""), skip);
+    let large = bounded_input(true, 9, 8, ("file", ""), ("size", ""), skip);
+    let grown = bounded_input(true, 8, 8, ("file", ""), ("size", ""),
         |limit: u64| -> (r: Result<Vec<u8>,String>) requires limit == 9,
             ensures r == Ok::<Vec<u8>,String>(bytes), { Ok(bytes) });
     assert(denied is Err && denied->Err_0@ == "file"@ && large is Err && large->Err_0@ == "file"@);
     assert(grown is Err && grown->Err_0@ == "size"@);
+    let path = bounded_input(true, 0, 0, ("file: ", "x"), ("size: ", "x"),
+        |n: u64| -> (r: Result<Vec<u8>,String>) requires n == 1,
+            ensures r is Ok && r->Ok_0.len() == 1, { Ok(vec![0u8]) });
+    assert(path is Err && path->Err_0@ == "size: x"@);
     let invalid = request_bytes(request, |_: &[u8]| -> (r: Result<u8,String>) requires false, { Ok(0) });
     assert(invalid is Err && invalid->Err_0@ == "retention request bound"@);
 }

@@ -103,32 +103,39 @@ pub(crate) open spec fn probe_limit(limit: u64) -> u64 {
 
 /// Inspect at most one extra byte, even for the largest representable budget.
 pub(crate) fn read_limit(limit: u64) -> (out: u64)
-    ensures out == if limit == u64::MAX { limit } else { (limit + 1) as u64 },
+    ensures out == probe_limit(limit),
 {
     if limit == u64::MAX { limit } else { limit + 1 }
 }
 
-/// Both delivery and migration reject non-files before reading, and growth
-/// beyond the original allowance before decoding or accepting any identity.
+/// Reject non-files before reading and growth before decoding or hashing.
+/// Append the caller's path only when the corresponding error is reported.
 pub(crate) fn bounded_input<F>(regular: bool, length: u64, limit: u64,
-    denied: &'static str, overflow: &'static str, read: F) -> (out: Result<Vec<u8>, String>)
+    denied: (&str, &str), overflow: (&str, &str), read: F) -> (out: Result<Vec<u8>, String>)
     where F: FnOnce(u64) -> Result<Vec<u8>, String>,
-    requires regular && length <= limit ==>
-        read.requires((if limit == u64::MAX { limit } else { (limit + 1) as u64 },)),
-    ensures if !regular || length > limit { out is Err && out->Err_0@ == denied@ }
+    requires regular && length <= limit ==> read.requires((probe_limit(limit),)),
+    ensures if !regular || length > limit { out is Err && out->Err_0@ == denied.0@ + denied.1@ }
         else {
             let max = probe_limit(limit);
             (out is Err && read.ensures((max,), Err(out->Err_0)))
             || exists|raw: Vec<u8>| #[trigger] read.ensures((max,), Ok(raw))
-                && if raw.len() > limit { out is Err && out->Err_0@ == overflow@ }
+                && if raw.len() > limit { out is Err && out->Err_0@ == overflow.0@ + overflow.1@ }
                    else { out == Ok::<Vec<u8>, String>(raw) }
         },
         out is Ok ==> regular && length <= limit && out->Ok_0.len() <= limit,
 {
-    if !regular || !within_bound(length, limit) { return Err(denied.to_owned()); }
+    if !regular || !within_bound(length, limit) {
+        let mut error = denied.0.to_owned();
+        error.push_str(denied.1);
+        return Err(error);
+    }
     let raw = read(read_limit(limit))?;
     assert(read.ensures((probe_limit(limit),), Ok(raw)));
-    if !within_bound(raw.len() as u64, limit) { return Err(overflow.to_owned()); }
+    if !within_bound(raw.len() as u64, limit) {
+        let mut error = overflow.0.to_owned();
+        error.push_str(overflow.1);
+        return Err(error);
+    }
     Ok(raw)
 }
 
@@ -526,7 +533,19 @@ type NativeRequest = Request<
     crate::prepared::Original,
 >;
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ee98b7248eccad1888ed7585ad10943be643c3879540517fb123f3a68bc0d4b9 Observe path metadata, read the permitted bytes and compute SHA-256 for bounded_input and evidence_identity.
+// verus-boundary 417521c5a273ab352fd5cbff601d3363dd78f71fe582a083108be0dc0a4ab79c Open the resolved path and pass the exact probe cap to File::take, forwarding native read errors.
+pub(crate) fn read_file(path: &Path, max: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(max)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 3732f399b6231c2ca61304f405019551739470fb733df338ec8a5a61e45547b6 Observe path metadata, read the permitted bytes and compute SHA-256 for bounded_input and evidence_identity.
 fn evidence(root: &Path, e: &Evidence) -> Result<Vec<u8>, String> {
     let path = no_symlink_parents(root, &e.path)?;
     let m = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
@@ -534,17 +553,9 @@ fn evidence(root: &Path, e: &Evidence) -> Result<Vec<u8>, String> {
         m.is_file(),
         m.len(),
         1024 * 1024,
-        "migration evidence must be a bounded regular file",
-        "migration producer/evidence identity differs",
-        |max| {
-            let mut bytes = Vec::new();
-            fs::File::open(path)
-                .map_err(|e| e.to_string())?
-                .take(max)
-                .read_to_end(&mut bytes)
-                .map_err(|e| e.to_string())?;
-            Ok(bytes)
-        },
+        ("migration evidence must be a bounded regular file", ""),
+        ("migration producer/evidence identity differs", ""),
+        |max| read_file(&path, max),
     )?;
     let digest = sha256(&bytes);
     evidence_identity(bytes, &digest, &e.sha256).map_err(String::from)
@@ -560,7 +571,7 @@ pub(super) fn bounded_json(
     Ok((decode(&raw)?, raw))
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7473db4b24109b8c8fda7fc8d8dbda123326c9b5bfe9052ee78830392c634ae4 Open with native descriptor flags and supply metadata and the capped reader to bounded_input.
+// verus-boundary 26e0515cbe8ca2250b42584c07791f2904a2bdcc0eb30df15adc33c76da06562 Open with native descriptor flags and supply metadata and the capped reader to bounded_input.
 pub(super) fn bounded_bytes(root: &Path, path: &str, limit: u64) -> Result<Vec<u8>, String> {
     let path = no_symlink_parents(root, path)?;
     let mut options = fs::OpenOptions::new();
@@ -578,8 +589,8 @@ pub(super) fn bounded_bytes(root: &Path, path: &str, limit: u64) -> Result<Vec<u
         metadata.is_file(),
         metadata.len(),
         limit,
-        "delivery input must be a bounded regular file",
-        "delivery input byte bound",
+        ("delivery input must be a bounded regular file", ""),
+        ("delivery input byte bound", ""),
         |max| {
             let mut raw = Vec::new();
             file.take(max)

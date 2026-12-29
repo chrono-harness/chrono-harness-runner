@@ -6,9 +6,14 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-use super::{ReportSlot, identifiers, report_outcome, report_publication};
+use super::{
+    ReportSlot,
+    commands::{probe_limit, read_limit},
+    identifiers, report_outcome, report_publication,
+};
 #[cfg(not(verus_keep_ghost))]
 use crate::{
+    retained_artifacts::retention_command::read_limit,
     verified_identifiers as identifiers,
     verified_release::{ReportSlot, report_outcome, report_publication},
 };
@@ -371,22 +376,18 @@ pub(crate) fn restore_launch<T, E, F>(launch: Option<T>, validate: F) -> (out: R
     match launch { None => Ok(()), Some(l) => validate(l) }
 }
 
-pub(crate) open spec fn snapshot_limit(n: u64) -> u64 {
-    if n == u64::MAX { n } else { (n + 1) as u64 }
-}
-
 /// Only regular files are read. A missing slot and a non-file both have no
 /// previous digest. Bound the snapshot by one extra byte to detect growth.
 pub(crate) fn slot_snapshot<T, E, F>(metadata: Result<Option<u64>, (bool, E)>,
     read: F, changed: E) -> (out: Result<Option<T>, E>)
     where F: FnOnce(u64) -> Result<(T, u64), E>,
     requires forall|n: u64| metadata == Ok::<Option<u64>, (bool, E)>(Some(n))
-        ==> read.requires((snapshot_limit(n),)),
+        ==> read.requires((probe_limit(n),)),
     ensures match metadata {
         Err((absent, e)) => out == if absent { Ok(None) } else { Err(e) },
         Ok(None) => out == Ok::<Option<T>, E>(None),
         Ok(Some(n)) => exists|r: Result<(T, u64), E>|
-            #[trigger] read.ensures((snapshot_limit(n),), r)
+            #[trigger] read.ensures((probe_limit(n),), r)
             && out == match r {
                 Err(e) => Err(e),
                 Ok((digest, size)) => if size == n { Ok(Some(digest)) } else { Err(changed) },
@@ -397,10 +398,8 @@ pub(crate) fn slot_snapshot<T, E, F>(metadata: Result<Option<u64>, (bool, E)>,
         Err((absent, e)) => if absent { Ok(None) } else { Err(e) },
         Ok(None) => Ok(None),
         Ok(Some(n)) => {
-            let limit = if n == u64::MAX { n } else { n + 1 };
-            assert(limit == snapshot_limit(n));
-            let result = read(limit);
-            assert(read.ensures((snapshot_limit(n),), result));
+            let result = read(read_limit(n));
+            assert(read.ensures((probe_limit(n),), result));
             let (digest, size) = result?;
             if size == n { Ok(Some(digest)) } else { Err(changed) }
         }

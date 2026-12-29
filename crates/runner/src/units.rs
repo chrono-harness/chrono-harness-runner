@@ -661,25 +661,21 @@ impl Scope {
     }
 }
 
-/// Explicit bounded state input reader shared by registration bootstrap and projects admission.
+/// Read a state artifact under its lease, probing one extra byte when representable.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 34477c2119118cbb0a1a145140a492b87857e7a3150c1000b92ec05bd303a1db Hold the state reader lease and pass the resolved file metadata, caller's limit and path to bounded_input.
 pub fn read_bounded(root: &std::path::Path, path: &str, limit: u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
+    use crate::retained_artifacts::retention_command::{bounded_input, read_file};
     artifact_path(path)?;
     let _input = crate::retained_artifacts::retention::read_guard(root, path)?;
     let resolved = crate::no_symlink_parents(root, path)?;
     let meta = std::fs::symlink_metadata(&resolved).map_err(|e| e.to_string())?;
-    if !meta.is_file() || meta.len() > limit {
-        return Err(format!("bounded collection input rejected: {path}"));
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(resolved)
-        .map_err(|e| e.to_string())?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("bounded collection input exceeds limit: {path}"));
-    }
-    Ok(bytes)
+    bounded_input(
+        meta.is_file(),
+        meta.len(),
+        limit,
+        ("bounded collection input rejected: ", path),
+        ("bounded collection input exceeds limit: ", path),
+        |max| read_file(&resolved, max),
+    )
 }
