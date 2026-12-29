@@ -449,6 +449,142 @@ pub fn absent_disposal_fact(phase: &str) -> (fact: &'static str)
     }
 }
 
+/// Decode only a recognized namespace with a complete digest. The returned
+/// flag selects the path-bound declaration used during removal recovery.
+pub(crate) fn transaction_key(kind: &str, digest: Option<&str>) -> (out: Result<bool,String>)
+    ensures out.is_ok() == ((kind@ == "writer"@ || kind@ == "slot"@ || kind@ == "removal"@)
+        && digest is Some && identifiers::digest_format(vstd::utf8::encode_utf8(digest->Some_0@))),
+        out is Ok ==> out->Ok_0 == (kind@ == "removal"@),
+        out is Err ==> out->Err_0@ == "retention transaction binding changed; preserve capability"@,
+{
+    let removal = kind == "removal";
+    if removal || kind == "writer" || kind == "slot" {
+        if let Some(value) = digest {
+            if identifiers::valid_digest_text(value) { return Ok(removal); }
+        }
+    }
+    Err("retention transaction binding changed; preserve capability".to_string())
+}
+
+/// Charge the bytes actually read, including the overflow probe. A failed
+/// charge takes precedence over the size error and the decoder.
+pub(crate) fn transaction_bytes<T,F>(charge: Result<(),String>, bytes: usize, decode: F)
+    -> (out: Result<T,String>)
+    where F: FnOnce() -> Result<T,String>,
+    requires charge is Ok && bytes <= 16384 ==> decode.requires(()),
+    ensures match charge {
+        Err(e) => out == Err::<T,String>(e),
+        Ok(()) => if bytes > 16384 {
+            out is Err && out->Err_0@ == "retention transaction declaration byte capacity"@
+        } else { decode.ensures((),out) },
+    },
+{
+    charge?;
+    if bytes > 16384 {
+        return Err("retention transaction declaration byte capacity".to_string());
+    }
+    decode()
+}
+
+/// Path syntax and the mount binding precede the directory probe. A malformed
+/// declaration must not authorize recovery under another transaction's name.
+pub(crate) fn transaction_header(paths: Result<(),String>, attached: bool, schema: &str, actual: &str, key: &str)
+    -> (out: Result<(),String>)
+    ensures if paths is Err { out == paths } else if !attached {
+        out is Err && out->Err_0@ == "retention transaction volume_attachment changed; preserve capability"@
+    } else if schema@ != "chrono-output-transaction/v1"@ || actual@ != key@ {
+        out is Err && out->Err_0@ == "retention transaction binding changed; preserve capability"@
+    } else { out is Ok },
+{
+    paths?;
+    if !attached {
+        return Err("retention transaction volume_attachment changed; preserve capability".to_string());
+    }
+    if schema != "chrono-output-transaction/v1" || actual != key {
+        return Err("retention transaction binding changed; preserve capability".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn transaction_path(syntax: Result<(),String>, bytes: usize) -> (out: Result<(),String>)
+    ensures match syntax {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(()) => if bytes > 4096 {
+            out is Err && out->Err_0@ == "removal path identity capacity"@
+        } else { out is Ok },
+    },
+{
+    syntax?;
+    if bytes > 4096 { return Err("removal path identity capacity".to_string()); }
+    Ok(())
+}
+
+/// Only reserving permits an empty lease. Only removals have a nonempty list
+/// of paths, and only those records need a digest of the serialized list.
+pub(crate) fn transaction_binding<F>(same_directory: bool, phase: &str, lease_bytes: usize,
+    removal: bool, paths: usize, limit: usize, path_matches: F) -> (out: Result<(),String>)
+    where F: FnOnce() -> Result<bool,String>,
+    requires removal && 0 < paths <= limit ==> path_matches.requires(()),
+    ensures ({
+        let valid = same_directory && lease_bytes <= 256
+            && (if lease_bytes == 0 { phase@ == "reserving"@ }
+                else { phase@ == "active"@ || phase@ == "retiring"@ })
+            && removal == (paths > 0) && paths <= limit;
+        let rejected = out is Err && out->Err_0@ == "retention transaction binding changed; preserve capability"@;
+        if !valid { rejected } else if !removal { out is Ok } else {
+            match out {
+                Ok(()) => path_matches.ensures((),Ok::<bool,String>(true)),
+                Err(e) => path_matches.ensures((),Err::<bool,String>(e))
+                    || (rejected && path_matches.ensures((),Ok::<bool,String>(false))),
+            }
+        }
+    }),
+{
+    if !same_directory || lease_bytes > 256
+        || !(phase == "reserving" || phase == "active" || phase == "retiring")
+        || (phase == "reserving") != (lease_bytes == 0)
+        || removal == (paths == 0) || paths > limit || (removal && !path_matches()?)
+    {
+        return Err("retention transaction binding changed; preserve capability".to_string());
+    }
+    Ok(())
+}
+
+/// An unregistered capability is evidence of an interrupted publication.
+/// Never invent a declaration for it or revive one already retiring.
+pub(crate) fn transaction_admission<F>(phase: Option<&str>, present: F) -> (out: Result<(),String>)
+    where F: FnOnce() -> bool,
+    requires phase is None ==> present.requires(()),
+    ensures match phase {
+        Some(p) => if p@ == "retiring"@ {
+            out is Err && out->Err_0@ == "addressed transaction retirement incomplete; resume maintenance"@
+        } else { out is Ok },
+        None => match out {
+            Ok(()) => present.ensures((),false),
+            Err(e) => present.ensures((),true)
+                && e@ == "unregistered retention transaction capability; preserve it"@,
+        },
+    },
+{
+    if let Some(p) = phase {
+        if p == "retiring" {
+            return Err("addressed transaction retirement incomplete; resume maintenance".to_string());
+        }
+    } else if present() {
+        return Err("unregistered retention transaction capability; preserve it".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn transaction_name(key: &str) -> (name: String)
+    ensures name@ == "transaction-"@ + key@ + ".json"@,
+{
+    let mut name = "transaction-".to_string();
+    name.push_str(key);
+    name.push_str(".json");
+    name
+}
+
 pub open spec fn recovery_text(text: Option<&str>) -> Option<Seq<char>> {
     match text { Some(value) => Some(value@), None => None }
 }

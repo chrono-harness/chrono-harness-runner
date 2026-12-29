@@ -7573,6 +7573,97 @@ fn unfinished_creation_policy_binding_keeps_existing_recovery_identity_guards() 
 }
 
 #[test]
+fn policy_migration_rejects_invalid_transaction_bindings_before_retirement() {
+    if !isolated_capability_test(
+        "policy_migration_rejects_invalid_transaction_bindings_before_retirement",
+    ) {
+        return;
+    }
+    let h = report_host();
+    let path = ".chrono-harness/state/preparation/preserved-writer.json";
+    let publish = || {
+        retained_artifacts::retention::publish_owned_original(
+            h.path(),
+            "check-original",
+            path,
+            b"preserve",
+            json!({"exit":7}),
+        )
+    };
+    assert!(publish().unwrap());
+    let previous = fs::read(h.path().join(POLICY_PATH)).unwrap();
+    let directory = h.path().join(".chrono-harness/state/output-retention-v1");
+    let key = format!("writer-{}", chrono_harness::sha256(path.as_bytes()));
+    let declaration = directory.join(format!("transaction-{key}.json"));
+    let original = fs::read(&declaration).unwrap();
+    let record: Value = serde_json::from_slice(&original).unwrap();
+    let mismatch = "retention transaction binding changed; preserve capability";
+    let migrate = || inventory(h.path()).migrate_policy(&previous, None);
+    let reject = |invalid: &Value, error: &str| {
+        let bytes = serde_json::to_vec(invalid).unwrap();
+        fs::write(&declaration, &bytes).unwrap();
+        assert_eq!(migrate().unwrap_err(), error, "{invalid}");
+        assert_eq!(fs::read(&declaration).unwrap(), bytes);
+        assert!(directory.join(&key).is_file());
+        assert_eq!(fs::read(h.path().join(path)).unwrap(), b"preserve");
+    };
+    let volume_error = "retention transaction volume_attachment changed; preserve capability";
+    let path_error = "invalid relative path: \"../escape\"";
+    for (field, value, error) in [
+        ("key", json!("different"), mismatch),
+        ("directory_identity", json!("other"), mismatch),
+        ("schema", json!("wrong"), mismatch),
+        ("phase", json!("unknown"), mismatch),
+        ("phase", json!("reserving"), mismatch),
+        ("lease_id", json!(""), mismatch),
+        ("lease_id", json!("x".repeat(257)), mismatch),
+        ("paths", json!([path]), mismatch),
+        ("paths", json!(["../escape"]), path_error),
+        (
+            "paths",
+            json!(["x".repeat(4097)]),
+            "removal path identity capacity",
+        ),
+        ("volume_attachment", json!("other"), volume_error),
+    ] {
+        let mut invalid = record.clone();
+        invalid[field] = value;
+        reject(&invalid, error);
+    }
+    let mut combined = record.clone();
+    combined["volume_attachment"] = json!("other");
+    combined["schema"] = json!("wrong");
+    reject(&combined, volume_error);
+    combined["paths"] = json!(["../escape"]);
+    reject(&combined, path_error);
+    fs::write(&declaration, vec![b' '; 16385]).unwrap();
+    assert_eq!(
+        migrate().unwrap_err(),
+        "retention transaction declaration byte capacity"
+    );
+    let mut retiring = record;
+    retiring["phase"] = json!("retiring");
+    let retired = serde_json::to_vec(&retiring).unwrap();
+    fs::write(&declaration, &retired).unwrap();
+    assert_eq!(
+        publish().unwrap_err(),
+        "addressed transaction retirement incomplete; resume maintenance"
+    );
+    assert_eq!(fs::read(&declaration).unwrap(), retired);
+    fs::remove_file(&declaration).unwrap();
+    assert_eq!(
+        publish().unwrap_err(),
+        "unregistered retention transaction capability; preserve it"
+    );
+    assert!(!declaration.exists());
+    assert!(directory.join(&key).is_file());
+    assert_eq!(fs::read(h.path().join(path)).unwrap(), b"preserve");
+    fs::write(&declaration, original).unwrap();
+    migrate().unwrap();
+    assert!(publish().unwrap());
+}
+
+#[test]
 fn policy_migration_recovers_interrupted_transactions_and_preserves_live_owners() {
     if !isolated_capability_test(
         "policy_migration_recovers_interrupted_transactions_and_preserves_live_owners",
