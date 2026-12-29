@@ -1918,9 +1918,29 @@ fn dag_blocks_dependents_and_continues_independent_branch() {
     assert_eq!(records[2]["id"], "independent");
     assert_eq!(records[2]["response"]["status"], "pass");
     chrono_harness::full::validate_execution(&r, &plan, &status, &records).unwrap();
-    let mut broken = plan.clone();
+    let mut changed = records;
+    changed.swap(0, 2);
+    assert_eq!(
+        chrono_harness::full::validate_execution(&r, &plan, &status, &changed).unwrap_err(),
+        "E_SELF_DIAGNOSTIC: record 0 id \"independent\" differs from scheduled \"bad\""
+    );
+    changed.swap(0, 2);
+    // End at the blocked judge. A later request would also reject a changed history.
+    let pair = [plan[0].clone(), plan[2].clone()];
+    chrono_harness::full::validate_execution(&r, &pair, &status, &changed[..2]).unwrap();
+    changed[1]["blocked_by"] = value!(["independent"]);
+    assert_eq!(
+        chrono_harness::full::validate_execution(&r, &pair, &status, &changed[..2]).unwrap_err(),
+        "E_SELF_DIAGNOSTIC: record blocked has invalid blocked predecessors"
+    );
+    let mut broken = plan;
     broken[0].after = vec!["missing".into()];
     assert!(chrono_harness::full::schedule(&broken).is_err());
+    broken[0].after.push("earlier".into());
+    assert_eq!(
+        chrono_harness::full::schedule(&broken).unwrap_err(),
+        "missing predecessor missing"
+    );
     broken[0].after = vec!["blocked".into()];
     assert!(chrono_harness::full::schedule(&broken).is_err());
     assert!(chrono_harness::full::schedule(&[]).is_err());
@@ -1968,6 +1988,49 @@ fn scoped_requests_seal_admitted_unit_assignments() {
             .request_id
     );
     binding.after.push("second".into());
+    let mut second = record("second", &derived);
+    binding.after.reverse();
+    let build = |history: &[_]| chrono_harness::full::judge_request(&request, &binding, history);
+    let ordered = build(&[admitted.clone(), second.clone()]).unwrap();
+    assert_eq!(
+        ordered
+            .prior_results
+            .iter()
+            .map(|r| r.judge_id.as_str())
+            .collect::<Vec<_>>(),
+        ["second", "registration"]
+    );
+    assert_eq!(ordered.observations["execution_units"], derived);
+    let mut first = admitted.clone();
+    for row in [&mut first, &mut second] {
+        row["response"]["outputs"]["impact"] = value!(null);
+    }
+    assert!(
+        build(&[first.clone(), second.clone()])
+            .unwrap()
+            .impact
+            .is_null()
+    );
+    first["response"]["outputs"]["impact"] = value!({"tests":["book"]});
+    assert_eq!(
+        build(&[first.clone(), second.clone()]).unwrap_err(),
+        "conflicting predecessor impact outputs"
+    );
+    assert_eq!(
+        build(&[first, record("second", &derived)]).unwrap().impact,
+        value!({"tests":["book"]})
+    );
+    second["response"]["status"] = value!("fail");
+    assert_eq!(build(&[second]).unwrap_err(), "failed predecessor second");
+    assert_eq!(build(&[]).unwrap_err(), "missing predecessor second");
+    assert_eq!(
+        build(&[
+            record("second", &value!(null)),
+            record("registration", &value!(null))
+        ])
+        .unwrap_err(),
+        "invalid or conflicting execution_units outputs"
+    );
     assert!(
         chrono_harness::full::judge_request(
             &request,
@@ -2433,6 +2496,13 @@ fn predecessor_originals(scoped: bool, current: bool) {
     assert_eq!(status, wire::Status::Pass, "{records:#?}");
     let parsed = chrono_harness::full::retained_judges(&template, &bindings, &records).unwrap();
     assert_eq!(parsed.len(), 4);
+    let mut changed = template.clone();
+    changed.impact = value!({"unattested":true});
+    changed.seal().unwrap();
+    assert_eq!(
+        chrono_harness::full::retained_judges(&changed, &bindings, &records).unwrap_err(),
+        "E_RETAINED_JUDGES: template is not original first stdin"
+    );
     for (index, binding) in bindings.iter().enumerate() {
         let rebuilt =
             chrono_harness::full::judge_request(&template, binding, &records[..index]).unwrap();

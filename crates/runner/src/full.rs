@@ -584,6 +584,33 @@ pub fn order_declarations(rows: &[Declaration], selector: &str, mode: &str) -> (
     walk(rows, pending)
 }
 
+/// Unit assignments require an object. Impact can be any common value,
+/// including an explicit null. An absent output never triggers a comparison.
+fn select_output<'a, T: 'a, F>(units: bool, first: Option<(&'a T, bool)>, agree: F)
+    -> (out: Result<Option<&'a T>, &'static str>)
+    where F: FnOnce(&'a T) -> bool,
+    requires match first {
+        Some((v, object)) => (!units || object) ==> agree.requires((v,)),
+        None => true,
+    },
+    ensures match first {
+        None => out == Ok::<Option<&T>, &str>(None),
+        Some((v, object)) => match out {
+            Ok(value) => value == Some(v) && (!units || object) && agree.ensures((v,), true),
+            Err(e) => ((units && !object) || agree.ensures((v,), false)) &&
+                e == if units { "invalid or conflicting execution_units outputs" }
+                    else { "conflicting predecessor impact outputs" },
+        },
+    },
+{
+    let (v, object) = match first { None => return Ok(None), Some(pair) => pair };
+    if (units && !object) || !agree(v) {
+        return Err(if units { "invalid or conflicting execution_units outputs" }
+            else { "conflicting predecessor impact outputs" });
+    }
+    Ok(Some(v))
+}
+
 /// Read both groups in order before staging either. Only the second
 /// group carries receipts for settling local acquisitions.
 pub(crate) fn preparation_originals<T, E, O, R>(present: bool, originals: O, receipts: R)
@@ -640,10 +667,12 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e6a157f80e402292fae82cd06b83c77a1044590bb4d1979d6dfa219953788057 Pass the public delta binding list and fixed selector and mode to schedule_mode.
 pub fn schedule(bindings: &[Binding]) -> Result<Vec<Binding>, String> {
     schedule_mode(bindings, "every-delta", "evaluate")
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 24e9b31aa17198c86be9d1477bb7440a478f40e891d3cac3b19899796aa5ca5c Rank native binding names and references by UTF-8 order. Project judge_schedule indices and diagnostics back to the original bindings.
 pub(crate) fn schedule_mode(
     bindings: &[Binding],
     selector: &str,
@@ -698,15 +727,14 @@ pub fn predecessor(record: &Value) -> Value {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a7b0d5b73c87d05135b10a178133a2cc519c174ec0e8e673882b7411ce9403e1 Supply compacted JSON observations to the request builder. read_ordered preserves history order and the first codec failure.
 pub fn judge_request(
     template: &Request,
     binding: &Binding,
     history: &[Value],
 ) -> Result<Request, String> {
-    let observations = history
-        .iter()
-        .map(|record| predecessor_observation(record, template))
-        .collect::<Result<Vec<_>, String>>()?;
+    let observations =
+        facts::read_ordered(history, |record| predecessor_observation(record, template))?;
     judge_request_from_observations(template, binding, &observations)
 }
 #[cfg(not(verus_keep_ghost))]
@@ -717,6 +745,7 @@ fn predecessor_observation(record: &Value, template: &Request) -> Result<Value, 
     Ok(record)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0179ff5f6c5c27694adf5e4eb6d5b0c1b66fc59caa5baf418e9cd809601b9df9 Seal the assembled wire request with its canonical JSON identity and propagate construction or digest errors.
 fn judge_request_from_observations(
     template: &Request,
     binding: &Binding,
@@ -726,19 +755,14 @@ fn judge_request_from_observations(
     req.seal()?;
     Ok(req)
 }
-/// A full unit's registered test membership can be expanded by the registration
-/// judge. Direct hosts use the original profile when no producer declares it.
 #[cfg(not(verus_keep_ghost))]
-fn agreed_execution_units<'a>(
+// verus-boundary c4cbd3d9e024e2f38e996e6ca74fa1a63dc96ce6ddfb69a66e5b4c4dc724eb50 Supply the first serde value, its object type and equality against the remaining iterator to select_output.
+fn agreed_output<'a>(
+    units: bool,
     mut admitted: impl Iterator<Item = &'a Value>,
-) -> Result<Option<&'a Value>, String> {
-    let Some(first) = admitted.next() else {
-        return Ok(None);
-    };
-    if !first.is_object() || admitted.any(|other| other != first) {
-        return Err("invalid or conflicting execution_units outputs".into());
-    }
-    Ok(Some(first))
+) -> Result<Option<&'a Value>, &'static str> {
+    let first = admitted.next().map(|v| (v, v.is_object()));
+    select_output(units, first, |v| admitted.all(|other| other == v))
 }
 #[cfg(not(verus_keep_ghost))]
 fn request_from_observations(
@@ -748,40 +772,34 @@ fn request_from_observations(
 ) -> Result<Request, String> {
     let mut req = template.clone();
     req.judge_id = binding.id.clone();
-    req.prior_results = binding
-        .after
-        .iter()
-        .map(|id| {
-            let row = observations
-                .iter()
-                .find(|row| row["id"] == *id)
-                .ok_or_else(|| format!("missing predecessor {id}"))?;
-            let response = Response::deserialize(&row["response"]).map_err(|e| e.to_string())?;
-            if response.status >= Status::Fail {
-                return Err(format!("failed predecessor {id}"));
-            }
-            Ok(response)
-        })
-        .collect::<Result<_, String>>()?;
+    req.prior_results = facts::read_ordered(&binding.after, |id| {
+        let row = observations
+            .iter()
+            .find(|row| row["id"] == *id)
+            .ok_or_else(|| format!("missing predecessor {id}"))?;
+        let response = Response::deserialize(&row["response"]).map_err(|e| e.to_string())?;
+        if response.status >= Status::Fail {
+            return Err(format!("failed predecessor {id}"));
+        }
+        Ok(response)
+    })?;
     if req.scope.is_some() {
         let projections = req
             .prior_results
             .iter()
             .filter_map(|r| r.outputs.get("execution_units"));
-        if let Some(units) = agreed_execution_units(projections)? {
+        if let Some(units) = agreed_output(true, projections)? {
             req.observations["execution_units"] = units.clone();
         }
     }
     req.observations["judges"] = Value::Array(observations.to_vec());
-    let impacts: Vec<_> = req
+    let impacts = req
         .prior_results
         .iter()
-        .filter_map(|r| r.outputs.get("impact"))
-        .collect();
-    if impacts.windows(2).any(|p| p[0] != p[1]) {
-        return Err("conflicting predecessor impact outputs".into());
-    }
-    req.impact = impacts.first().map(|v| (*v).clone()).unwrap_or(Value::Null);
+        .filter_map(|r| r.outputs.get("impact"));
+    req.impact = agreed_output(false, impacts)?
+        .cloned()
+        .unwrap_or(Value::Null);
     Ok(req)
 }
 /// Read one v2 stream without materializing JSON byte arrays for an entire process.
@@ -1300,14 +1318,18 @@ pub fn retained_judges(
     {
         return Err("E_RETAINED_JUDGES: template is not original first stdin".into());
     }
+    let mut first = Some(first);
     let environment: BTreeMap<String, String> =
-        serde_json::from_value(template.observations["environment"]["effective"].clone())
+        BTreeMap::deserialize(&template.observations["environment"]["effective"])
             .map_err(|e| e.to_string())?;
     let mut history = vec![];
     let mut parsed = BTreeMap::new();
     for (compact, binding) in records.iter().zip(ordered) {
         let record = expand_record(compact)?;
-        let request = judge_request_from_observations(template, &binding, &history)?;
+        let request = match first.take() {
+            Some(request) => request,
+            None => judge_request_from_observations(template, &binding, &history)?,
+        };
         let digest = sha256(&request.canonical()?);
         let response = Response::deserialize(&record["response"]).map_err(|e| e.to_string())?;
         if !crate::verified_status::retained_finding_levels(&response.status, &response.findings) {
@@ -1637,6 +1659,7 @@ fn retain_artifacts(
     ))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a2d63c864f68a2d5b94861df063e3a25566738865b6b862596e2eafb5f368b3a Forward the scheduled native bindings and caller's process limits to execute_ordered, propagating schedule failures.
 pub fn execute(
     template: &Request,
     bindings: &[Binding],
@@ -1645,27 +1668,33 @@ pub fn execute(
     limit: usize,
 ) -> Result<(Status, Vec<Value>), String> {
     let ordered = schedule(bindings)?;
-    let mut responses: BTreeMap<String, Response> = BTreeMap::new();
+    Ok(execute_ordered(template, &ordered, env, timeout, limit))
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn execute_ordered(
+    template: &Request,
+    ordered: &[Binding],
+    env: &BTreeMap<String, String>,
+    timeout: u64,
+    limit: usize,
+) -> (Status, Vec<Value>) {
+    let mut passed = BTreeSet::new();
     let mut records = vec![];
     let mut observations = vec![];
     let mut status = Status::Pass;
     for b in ordered {
-        let blocked: Vec<_> = b
-            .after
-            .iter()
-            .filter(|id| responses.get(*id).is_none_or(|r| r.status >= Status::Fail))
-            .cloned()
-            .collect();
+        let blocked = crate::initial::blocked_by(&b.after, |id| passed.contains(id.as_str()));
         if !blocked.is_empty() {
             records.push(value!({"id":b.id,"binding":b,"state":"blocked","blocked_by":blocked,"exit_code":null}));
-            status = status.maximum(Status::Error);
+            status = Status::Error;
             continue;
         }
         let req = match (|| {
             for record in &records[observations.len()..] {
                 observations.push(predecessor_observation(record, template)?);
             }
-            wire::PreparedRequest::new(request_from_observations(template, &b, &observations)?)
+            wire::PreparedRequest::new(request_from_observations(template, b, &observations)?)
         })() {
             Ok(req) => req,
             Err(message) => {
@@ -1674,13 +1703,15 @@ pub fn execute(
                 continue;
             }
         };
-        match wire::invoke_prepared(&req, &b, env, timeout, limit) {
+        match wire::invoke_prepared(&req, b, env, timeout, limit) {
             Ok((r, p)) => {
                 status = status.maximum(r.status.clone());
                 // The process already digested the canonical request bytes it consumed.
                 // Reuse that observation instead of serializing the same request again.
                 records.push(value!({"id":b.id,"binding":b,"state":"executed","request_id":req.request().request_id,"request_digest":p.stdin_sha256,"exit_code":p.exit_code,"response":r,"process":p}));
-                responses.insert(b.id, r);
+                if r.status < Status::Fail {
+                    passed.insert(b.id.as_str());
+                }
             }
             Err(e) => {
                 status = Status::Error;
@@ -1690,7 +1721,7 @@ pub fn execute(
             }
         }
     }
-    Ok((status, records))
+    (status, records)
 }
 
 /// Independently audit the records emitted by [`execute`].
@@ -1717,20 +1748,19 @@ pub fn validate_execution(
         ));
     }
     let mut observations = Vec::new();
-    let mut failed = BTreeSet::<String>::new();
+    let mut failed = BTreeSet::<&str>::new();
     let mut expected_status = Status::Pass;
     let expected_environment: BTreeMap<String, String> = template
         .observations
         .get("environment")
         .and_then(|environment| environment.get("effective"))
-        .cloned()
-        .map(serde_json::from_value)
+        .map(BTreeMap::deserialize)
         .transpose()
         .map_err(|e| format!("E_SELF_DIAGNOSTIC: effective environment: {e}"))?
         .unwrap_or_default();
     let expected_environment_digest = wire::digest(&expected_environment)
         .map_err(|e| format!("E_SELF_DIAGNOSTIC: effective environment digest: {e}"))?;
-    for (index, (record, binding)) in records.iter().zip(&ordered).enumerate() {
+    for (index, (record, binding)) in records.iter().zip(ordered).enumerate() {
         let id = record["id"]
             .as_str()
             .ok_or_else(|| format!("E_SELF_DIAGNOSTIC: record {index} has no string id"))?;
@@ -1871,7 +1901,7 @@ pub fn validate_execution(
                     validate_transport_failure(message.as_str().unwrap(), &process, &request)
                         .map_err(|e| format!("E_SELF_DIAGNOSTIC: record {id}: {e}"))?;
                     expected_status = expected_status.maximum(Status::Error);
-                    failed.insert(binding.id.clone());
+                    failed.insert(id);
                 } else {
                     if record["request_digest"] != request_digest {
                         return Err(format!(
@@ -1908,7 +1938,7 @@ pub fn validate_execution(
                     }
                     expected_status = expected_status.maximum(response.status.clone());
                     if response.status >= Status::Fail {
-                        failed.insert(binding.id.clone());
+                        failed.insert(id);
                     }
                 }
             }
@@ -1924,7 +1954,7 @@ pub fn validate_execution(
                 let expected_blocked: Vec<_> = binding
                     .after
                     .iter()
-                    .filter(|parent| failed.contains(*parent))
+                    .filter(|parent| failed.contains(parent.as_str()))
                     .collect();
                 if expected_blocked.is_empty() {
                     let failure = judge_request_from_observations(template, binding, &observations)
@@ -1949,7 +1979,7 @@ pub fn validate_execution(
                     ));
                 }
                 expected_status = expected_status.maximum(Status::Error);
-                failed.insert(binding.id.clone());
+                failed.insert(id);
             }
             "error" => {
                 if record["exit_code"] != Value::Null
@@ -1982,7 +2012,7 @@ pub fn validate_execution(
                     ));
                 }
                 expected_status = expected_status.maximum(Status::Error);
-                failed.insert(binding.id.clone());
+                failed.insert(id);
             }
             other => {
                 return Err(format!(
@@ -2055,14 +2085,10 @@ fn validate_transport_failure(
 /// copy separate from `schedule` prevents a future scheduling edit from also
 /// making the audit accept the same malformed order.
 #[cfg(not(verus_keep_ghost))]
-fn independent_schedule(bindings: &[Binding]) -> Result<Vec<Binding>, String> {
-    let mut pending = BTreeMap::<String, Binding>::new();
+fn independent_schedule(bindings: &[Binding]) -> Result<Vec<&Binding>, String> {
+    let mut pending = BTreeMap::new();
     for binding in bindings {
-        if binding.id.is_empty()
-            || pending
-                .insert(binding.id.clone(), binding.clone())
-                .is_some()
-        {
+        if binding.id.is_empty() || pending.insert(binding.id.as_str(), binding).is_some() {
             return Err("E_SELF_DIAGNOSTIC: duplicate/empty judge binding".into());
         }
         if binding.after.iter().collect::<BTreeSet<_>>().len() != binding.after.len() {
@@ -2078,7 +2104,7 @@ fn independent_schedule(bindings: &[Binding]) -> Result<Vec<Binding>, String> {
     if bindings
         .iter()
         .flat_map(|binding| &binding.after)
-        .any(|id| !pending.contains_key(id))
+        .any(|id| !pending.contains_key(id.as_str()))
     {
         return Err("E_SELF_DIAGNOSTIC: missing predecessor".into());
     }
@@ -2087,11 +2113,16 @@ fn independent_schedule(bindings: &[Binding]) -> Result<Vec<Binding>, String> {
     while !pending.is_empty() {
         let id = pending
             .iter()
-            .find(|(_, binding)| binding.after.iter().all(|parent| done.contains(parent)))
-            .map(|(id, _)| id.clone())
+            .find(|(_, binding)| {
+                binding
+                    .after
+                    .iter()
+                    .all(|parent| done.contains(parent.as_str()))
+            })
+            .map(|(id, _)| *id)
             .ok_or("E_SELF_DIAGNOSTIC: judge dependency cycle")?;
         let binding = pending
-            .remove(&id)
+            .remove(id)
             .ok_or("E_SELF_DIAGNOSTIC: missing scheduled judge")?;
         done.insert(id);
         ordered.push(binding);
@@ -2630,10 +2661,10 @@ pub(crate) fn prepare_request_with_snapshot(
         },
         candidate: Endpoint {
             commit: candidate.into(),
-            tree: candidate_tree.clone(),
+            tree: candidate_tree,
             root: root.into(),
         },
-        delta: delta.clone(),
+        delta,
         registries: Registries {
             base: snapshot.join(".chrono-harness"),
             candidate: root.join(".chrono-harness"),
@@ -2641,13 +2672,13 @@ pub(crate) fn prepare_request_with_snapshot(
         },
         context: Context {
             path: context,
-            sha256: context_digest.clone(),
+            sha256: context_digest,
         },
         impact: Value::Null,
         prior_results: vec![],
         config_path: config_path.into(),
         checkout,
-        runner: runner.clone(),
+        runner,
     };
     req.observations["git_process_encoding"] = value!(REQUEST_GIT_PROCESS);
     req.observations["git_environment_from_request"] = value!(true);
@@ -2667,7 +2698,7 @@ pub fn check_prepared(
     preparation: Option<Value>,
 ) -> Result<(u8, String), String> {
     let _read_scope = crate::retained_artifacts::retention::read_scope(root)?;
-    let (mut req, bindings, reader, cfg) = prepare_request(
+    let (req, bindings, reader, cfg) = prepare_request(
         root,
         config_path,
         base,
@@ -2678,14 +2709,13 @@ pub fn check_prepared(
         preparation,
     )?;
     let env: BTreeMap<String, String> =
-        serde_json::from_value(req.observations["environment"]["effective"].clone())
+        BTreeMap::deserialize(&req.observations["environment"]["effective"])
             .map_err(|e| e.to_string())?;
-    let environment = req.observations["environment"].clone();
-    let snapshot = req.base.root.clone();
-    let delta = req.delta.clone();
-    let candidate_tree = req.candidate.tree.clone();
-    let context_digest = req.context.sha256.clone();
-    let runner = req.runner.clone();
+    let environment = &req.observations["environment"];
+    let snapshot = &req.base.root;
+    let delta = &req.delta;
+    let candidate_tree = &req.candidate.tree;
+    let context_digest = &req.context.sha256;
     let context_value = json(&fs::read(&req.context.path).map_err(|e| e.to_string())?)?;
     let report_path = req.observations["report_path"]
         .as_str()
@@ -2713,12 +2743,6 @@ pub fn check_prepared(
     let limit = cfg["protocol"]["stdout_limit_bytes"]
         .as_u64()
         .ok_or("full limit")? as usize;
-    if let Some(units) = cfg.get("execution_units").cloned() {
-        req.observations
-            .as_object_mut()
-            .ok_or("full observations object")?
-            .insert("execution_units".into(), units);
-    }
     if cfg.get("execution_units").is_some() {
         let mut protected = vec![report_path.clone()];
         if let Some(p) = req
@@ -2795,7 +2819,8 @@ pub fn check_prepared(
         publication_path.into()
     };
     crate::prepare_publication(root, &publication_path)?;
-    let (status, mut judges) = execute(&req, &bindings, &env, timeout, limit)?;
+    let ordered = schedule(&bindings)?;
+    let (status, mut judges) = execute_ordered(&req, &ordered, &env, timeout, limit);
     validate_execution(&req, &bindings, &status, &judges)?;
     let images: Vec<_> = judges
         .iter()
@@ -2805,7 +2830,7 @@ pub fn check_prepared(
     let judge_sha256 = wire::digest(&images)?;
     let mut unresolved = BTreeMap::<String, String>::new();
     let mut sources = BTreeMap::<String, Vec<String>>::new();
-    let mut executables = vec![value!(runner)];
+    let mut executables = vec![value!(req.runner)];
     let mut findings = vec![];
     let mut missing_responses = vec![];
     let mut missing_processes = vec![];
@@ -2862,8 +2887,7 @@ pub fn check_prepared(
         value!(findings)
     };
     let mut report = value!({"schema_version":1,"scope":"configured-judges","status":status,"base":base,"candidate":candidate,"candidate_tree":candidate_tree,"context_digest":context_digest,"registry_digest":req.registries.digest,"runner":{"path":req.runner.path,"sha256":req.runner.sha256,"version":req.runner.version},"judge_sha256":judge_sha256,"executables":executables,"environment":environment,"parity":{"status":"unestablished","compared_report":null},"delta":delta,"judges":judges,"findings":findings,"base_snapshot":snapshot});
-    let first = schedule(&bindings)?.remove(0);
-    let original = judge_request(&req, &first, &[])?;
+    let original = judge_request(&req, &ordered[0], &[])?;
     report["operation_request_id"] = value!(req.request_id);
     report["request"] = value!(original);
     report["request_digest"] = sha256(&original.canonical()?).into();
@@ -2918,7 +2942,7 @@ pub fn check_prepared(
             .filter(|response| response["status"] == "pass" || response["status"] == "warn")
             .filter_map(|response| response["outputs"].get("execution_units"));
         let execution_units =
-            agreed_execution_units(projections)?.unwrap_or(&req.observations["execution_units"]);
+            agreed_output(true, projections)?.unwrap_or(&req.observations["execution_units"]);
         let all_tests: BTreeSet<String> = execution_units["units"]
             .as_object()
             .into_iter()
