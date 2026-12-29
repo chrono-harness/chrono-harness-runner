@@ -1694,6 +1694,17 @@ fn retired_metadata_recovers_a_path_unlinked_before_cursor_checkpoint() {
     fs::remove_dir(&address).unwrap();
     assert_eq!(fs::read(&object).unwrap(), before);
     let parent = address.parent().unwrap();
+    // A busy parent pauses this pass. Recovery must not skip a level.
+    let writer = chrono_harness::ownership::DirectoryLease::acquire(parent, true, None)
+        .unwrap()
+        .unwrap();
+    inventory(h.path())
+        .maintain_originals_at(std::slice::from_ref(&id), u64::MAX)
+        .unwrap();
+    let resumed: Value = serde_json::from_slice(&fs::read(&object).unwrap()).unwrap();
+    assert_eq!(resumed["prune_path"], ".chrono-harness/state/fixtures");
+    writer.stable().unwrap();
+    drop(writer);
     let sibling_reader = chrono_harness::ownership::DirectoryLease::acquire(parent, false, None)
         .unwrap()
         .unwrap();
@@ -2194,6 +2205,7 @@ fn interrupted_path_retirement_resumes_without_following_a_replacement() {
     let old = legacy_empty_address(h.path(), "original");
     let stop = owner.maintain_explicit_observed(|row| {
         if row["namespace"] == "paths" && row["original"]["retirement_pending"] == true {
+            assert_eq!(row["original"]["disposed"], json!([]), "{row}");
             return Err("interrupted after identity-qualified rename".into());
         }
         Ok(())
@@ -2215,10 +2227,25 @@ fn interrupted_path_retirement_resumes_without_following_a_replacement() {
                 .starts_with("retiring-")
         })
         .unwrap();
-    assert!(pending.join("address.json").is_file());
+    let marker = pending.join("address.json");
+    assert!(marker.is_file());
+    let empty = fs::read(&marker).unwrap();
+    let original_id = chrono_harness::artifact_disposal::identity(&marker).unwrap();
     fs::create_dir(&old).unwrap();
     let replacement = br#"{"path":"original","output":"new-owner"}"#;
     fs::write(old.join("address.json"), replacement).unwrap();
+    // The same file can acquire a different mapping after the rename.
+    fs::write(&marker, replacement).unwrap();
+    assert_eq!(
+        chrono_harness::artifact_disposal::identity(&marker).unwrap(),
+        original_id
+    );
+    let blocked = owner.maintain_explicit().unwrap();
+    assert_eq!(blocked["observations"]["accounting_errors"], 1, "{blocked}");
+    assert_eq!(blocked["observations"]["disposed"], 0, "{blocked}");
+    assert_eq!(fs::read(&marker).unwrap(), replacement);
+    assert_eq!(fs::read(old.join("address.json")).unwrap(), replacement);
+    fs::write(&marker, empty).unwrap();
     let first = owner.maintain_explicit().unwrap();
     assert!(first["round_maxima"]["nodes"].as_u64().unwrap() <= 1);
     assert!(pending.is_dir());

@@ -2037,7 +2037,8 @@ fn retirement_charges_only_the_published_node() {
     let done = policy::retire_metadata(&mut nodes,true,publish);
     assert(done == Ok::<Option<u8>,String>(Some(9)) && nodes == 8);
     let replaced = policy::retirement_identity(Ok("d".to_string()),"d",
-        || -> (r:Result<String,String>) ensures r is Ok && r->Ok_0@ == "new"@ { Ok("new".to_string()) },"old");
+        || -> (r:Result<String,String>) ensures r is Ok && r->Ok_0@ == "new"@ { Ok("new".to_string()) },
+        "old", "empty path identity changed before retirement");
     proof { reveal_strlit("new"); reveal_strlit("old"); assert("new"@[0] != "old"@[0]); }
     assert(replaced is Err && replaced->Err_0@ == "empty path identity changed before retirement"@);
 }
@@ -2112,13 +2113,16 @@ fn metadata_admission_stops_at_either_limit_and_preserves_observation_errors(err
     let bytes = policy::metadata_step(1,2,8,full,clock);
     let nodes = policy::metadata_step(2,2,8,room,clock);
     assert(last && !late && !bytes && !nodes);
+    let pending = || -> (r:u8) ensures r == 0 { 0 };
     let gone = || -> (r:u8) ensures r == 1 { 1 };
     let kept = || -> (r:u8) ensures r == 2 { 2 };
     let failed = |_:String| -> (r:u8) ensures r == 3 { 3 };
-    let dropped = policy::metadata_result(Ok(true),gone,kept,failed);
-    let protected = policy::metadata_result(Ok(false),gone,kept,failed);
-    let unknown = policy::metadata_result(Err(error),gone,kept,failed);
-    assert(dropped == 1 && protected == 2 && unknown == 3);
+    let dropped = policy::metadata_result(Ok(true),false,pending,gone,kept,failed);
+    let staged = policy::metadata_result(Ok(true),true,pending,gone,kept,failed);
+    let protected = policy::metadata_result(Ok(false),true,pending,gone,kept,failed);
+    let unknown = policy::metadata_result(Err(error),true,pending,gone,kept,failed);
+    assert(staged == (0u8,true) && dropped == (1u8,true));
+    assert(protected == (2u8,false) && unknown == (3u8,true));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]

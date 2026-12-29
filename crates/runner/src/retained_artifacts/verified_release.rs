@@ -1604,6 +1604,150 @@ pub(crate) fn slot_deadline<F>(slot: &str, record: Option<(&str,bool,Option<u64>
     save(deadline)
 }
 
+/// A pending publication or any unrecognised member still owns this path.
+pub(crate) fn path_occupied<F>(path: &str, record: Option<(&str,bool)>, other: F)
+    -> (out: Result<bool,String>)
+    where F: FnOnce() -> Result<bool,String>,
+    requires other.requires(()),
+    ensures match record {
+        None => out is Err && out->Err_0@ == "path metadata declaration missing"@,
+        Some((actual,busy)) => if actual@ != path@ {
+            out is Err && out->Err_0@ == "path metadata identity differs"@
+        } else if busy { out == Ok::<bool,String>(true) } else { other.ensures((),out) },
+    },
+{
+    let Some((actual,busy)) = record else {
+        return Err("path metadata declaration missing".to_string());
+    };
+    if actual != path { return Err("path metadata identity differs".to_string()); }
+    Ok(busy || other()?)
+}
+
+/// Recheck the missing address after exclusion. A promotion takes priority
+/// over the removal marker, even if that marker could not be inspected.
+pub(crate) fn removable_scope<E,M>(promoted: bool, empty: E, other: M)
+    -> (out: Result<bool,String>)
+    where E: FnOnce() -> Result<bool,String>, M: FnOnce() -> Result<bool,String>,
+    requires empty.requires(()), other.requires(()),
+    ensures if promoted { out == Ok::<bool,String>(false) } else {
+        match out {
+            Ok(ready) => empty.ensures((),Ok::<bool,String>(true))
+                && other.ensures((),Ok::<bool,String>(!ready)),
+            Err(e) => empty.ensures((),Err::<bool,String>(e))
+                || (empty.ensures((),Ok::<bool,String>(false))
+                    && e@ == "path address declaration missing"@)
+                || (empty.ensures((),Ok::<bool,String>(true))
+                    && other.ensures((),Err::<bool,String>(e))),
+        }
+    },
+{
+    if promoted { return Ok(false); }
+    if !empty()? { return Err("path address declaration missing".to_string()); }
+    Ok(!other()?)
+}
+
+/// The original deadline wins. Older declarations need a birth time only
+/// when their bounded retention period is nonzero.
+pub(crate) fn path_expired<C>(mapped: bool, active: bool, deadline: Option<u64>,
+    observed: u64, window: u64, created: C) -> (out: Result<bool,String>)
+    where C: FnOnce() -> Result<u64,String>,
+    requires created.requires(()),
+    ensures ({
+        if !mapped { out is Err && out->Err_0@ == "path declaration address changed"@ }
+        else if active { out == Ok::<bool,String>(false) }
+        else if deadline is Some { out == Ok::<bool,String>(deadline->Some_0 <= observed) }
+        else if window == 0 { out == Ok::<bool,String>(true) }
+        else { match out {
+            Err(e) => created.ensures((),Err::<u64,String>(e)),
+            Ok(expired) => exists|t:u64| #[trigger] created.ensures((),Ok::<u64,String>(t))
+                && expired == (observed == u64::MAX || t as int + window <= observed),
+        } }
+    }),
+{
+    if !mapped { return Err("path declaration address changed".to_string()); }
+    if active { return Ok(false); }
+    if let Some(end) = deadline { return Ok(end <= observed); }
+    Ok(window == 0 || created()?.saturating_add(window) <= observed)
+}
+
+/// A lease and an unchanged inode do not establish that the mapping is vacant.
+pub(crate) fn retired_mapping<H>(active: bool, digest: H, expected: &str) -> (valid: bool)
+    where H: FnOnce() -> String,
+    requires !active ==> digest.requires(()),
+    ensures if active { !valid } else {
+        exists|id:String| #[trigger] digest.ensures((),id) && valid == (id@ == expected@)
+    },
+{
+    !active && digest().as_str() == expected
+}
+
+pub(crate) fn retirement_marker<'a>(paths: bool, roles: bool, transient: Option<&'a str>)
+    -> (out: Result<&'a str,String>)
+    ensures if paths {
+        match transient {
+            Some(name) => out == Ok::<&str,String>(name),
+            None => out is Ok && out->Ok_0@ == "address.json"@,
+        }
+    } else if roles { out is Ok && out->Ok_0@ == "record.json"@ }
+    else { out is Err && out->Err_0@ == "unknown metadata retirement namespace"@ },
+{
+    if paths { Ok(transient.unwrap_or("address.json")) }
+    else if roles { Ok("record.json") }
+    else { Err("unknown metadata retirement namespace".to_string()) }
+}
+
+/// Check the expected physical identity only for a well-formed entry.
+pub(crate) fn retirement_entry<I>(valid: bool, observed: I, expected: &str, mismatch: &str)
+    -> (out: Result<(),String>)
+    where I: FnOnce() -> Result<String,String>,
+    requires valid ==> observed.requires(()),
+    ensures if !valid { out is Err && out->Err_0@ == mismatch@ }
+        else { exists|v:Result<String,String>| #[trigger] observed.ensures((),v) && match v {
+            Err(e) => out == Err::<(),String>(e),
+            Ok(id) => if id@ == expected@ { out is Ok }
+                else { out is Err && out->Err_0@ == mismatch@ },
+        } },
+{
+    if !valid || observed()?.as_str() != expected { return Err(mismatch.to_string()); }
+    Ok(())
+}
+
+/// A pending publication is never a subtree. Only the root has a second
+/// pass for retiring directories. Elsewhere only this parent's marker is special.
+pub(crate) fn skip_path_entry(name: &str, removal: Option<&str>, retiring: bool) -> (skip: bool)
+    ensures skip == (name@ == "address.json"@ || name@ == "address.pending"@
+        || match removal { Some(marker) => name@ == marker@, None => retiring }),
+{
+    name == "address.json" || name == "address.pending"
+        || match removal { Some(marker) => name == marker, None => retiring }
+}
+
+/// Even if a previous visit saw no owners, a new reference prevents pruning.
+pub(crate) fn unreferenced_object<F>(output: bool, incoming: usize, roles: usize,
+    leases: usize, body_present: F) -> (ready: bool)
+    where F: FnOnce() -> bool,
+    requires body_present.requires(()),
+    ensures if output || incoming != 0 || roles != 0 || leases != 0 { !ready }
+        else { body_present.ensures((),!ready) },
+{
+    !output && incoming == 0 && roles == 0 && leases == 0 && !body_present()
+}
+
+/// Directory retirement can spend three nodes. A paused cursor is saved
+/// only after progress or a change to the stored expiration.
+pub(crate) fn prune_checkpoint<R,S>(pending: bool, nodes: usize, limit: usize,
+    advanced: bool, deadline_changed: bool, remove: R, save: S) -> (out: Result<(),String>)
+    where R: FnOnce() -> Result<(),String>, S: FnOnce() -> Result<(),String>,
+    requires remove.requires(()), save.requires(()),
+    ensures if !pending && nodes as int + 3 <= limit { remove.ensures((),out) }
+        else if advanced || deadline_changed { save.ensures((),out) }
+        else { out is Ok },
+{
+    if !pending && limit.saturating_sub(nodes) >= 3 { remove() }
+    else if advanced || deadline_changed { save() }
+    else { Ok(()) }
+}
+
 pub(crate) fn detach_vacant<T,B,D>(occupied: Result<bool,String>, available: B, detach: D)
     -> (out: Result<Option<T>,String>)
     where B: FnOnce() -> bool, D: FnOnce() -> Result<Option<T>,String>,
@@ -1620,29 +1764,26 @@ pub(crate) fn detach_vacant<T,B,D>(occupied: Result<bool,String>, available: B, 
 }
 
 pub(crate) fn retirement_identity<M>(directory: Result<String,String>, expected: &str,
-    marker: M, expected_marker: &str) -> (out: Result<(),String>)
+    marker: M, expected_marker: &str, changed: &str) -> (out: Result<(),String>)
     where M: FnOnce() -> Result<String,String>,
     requires marker.requires(()),
     ensures match directory {
         Err(e) => out == Err::<(),String>(e),
         Ok(dir) => if dir@ != expected@ {
-            out is Err && out->Err_0@ == "empty path identity changed before retirement"@
+            out is Err && out->Err_0@ == changed@
         } else {
             exists|v:Result<String,String>| #[trigger] marker.ensures((),v) && match v {
                 Err(e) => out == Err::<(),String>(e),
                 Ok(id) => if id@ == expected_marker@ { out is Ok }
-                    else { out is Err && out->Err_0@ == "empty path identity changed before retirement"@ },
+                    else { out is Err && out->Err_0@ == changed@ },
             }
         },
     },
 {
-    if directory?.as_str() != expected || marker()?.as_str() != expected_marker {
-        return Err("empty path identity changed before retirement".to_string());
-    }
-    Ok(())
+    retirement_entry(directory?.as_str() == expected, marker, expected_marker, changed)
 }
 
-/// Count the retirement only after the new name has been published.
+/// Charge exactly one node after the rename or removal succeeds.
 pub(crate) fn retire_metadata<T,F>(nodes: &mut usize, available: bool, publish: F)
     -> (out: Result<Option<T>,String>)
     where F: FnOnce() -> Result<T,String>,
@@ -1742,20 +1883,23 @@ pub(crate) fn metadata_step<R,C>(nodes: usize, limit: usize, millis: u64,
     nodes < limit && room() && retirement_time_available(false,elapsed(),millis)
 }
 
-pub(crate) fn metadata_result<T,D,P,F>(attempt: Result<bool,String>, disposed: D, protected: P,
-    failed: F) -> (out: T)
-    where D: FnOnce() -> T, P: FnOnce() -> T, F: FnOnce(String) -> T,
-    requires disposed.requires(()), protected.requires(()), forall|e:String| failed.requires((e,)),
-    ensures match attempt {
-        Ok(true) => disposed.ensures((),out),
-        Ok(false) => protected.ensures((),out),
-        Err(e) => failed.ensures((e,),out),
+/// A rename transfers custody. Only the final removal discharges it.
+pub(crate) fn metadata_result<T,D,P,F,Q>(attempt: Result<bool,String>, staging: bool,
+    pending: Q, disposed: D, protected: P, failed: F) -> (out: (T,bool))
+    where Q: FnOnce() -> T, D: FnOnce() -> T, P: FnOnce() -> T, F: FnOnce(String) -> T,
+    requires pending.requires(()), disposed.requires(()), protected.requires(()),
+        forall|e:String| failed.requires((e,)),
+    ensures out.1 == (attempt != Ok::<bool,String>(false)),
+        match attempt {
+        Ok(true) => if staging { pending.ensures((),out.0) } else { disposed.ensures((),out.0) },
+        Ok(false) => protected.ensures((),out.0),
+        Err(e) => failed.ensures((e,),out.0),
     },
 {
     match attempt {
-        Ok(true) => disposed(),
-        Ok(false) => protected(),
-        Err(e) => failed(e),
+        Ok(true) => (if staging { pending() } else { disposed() }, true),
+        Ok(false) => (protected(), false),
+        Err(e) => (failed(e), true),
     }
 }
 
