@@ -270,6 +270,32 @@ pub(crate) fn end_cli<E,F>(previous: Result<(),E>, code: u8, send: F) -> (out:Re
     Ok(code)
 }
 
+/// Reconcile the trace owner's process status with its terminal error records.
+/// A transport failure remains primary. A conflicting exit follows every reported cause.
+pub(crate) fn trace_outcome<T,E,F>(run:Result<Vec<T>,E>, status:Option<i32>, mismatch:F)
+    -> (out:Result<Vec<T>,E>)
+    where F:FnOnce() -> T,
+    requires run is Ok && status != Some(if run->Ok_0@.len() == 0 { 0i32 } else { 2i32 })
+        ==> mismatch.requires(()),
+    ensures match run {
+        Err(error) => out == Err::<Vec<T>,E>(error),
+        Ok(records) => out is Ok && if status == Some(if records@.len() == 0 { 0i32 } else { 2i32 }) {
+            out->Ok_0@ == records@
+        } else {
+            exists|error:T| #[trigger] mismatch.ensures((),error)
+                && out->Ok_0@ == records@.push(error)
+        },
+    },
+{
+    let mut errors = run?;
+    let expected = if errors.is_empty() { 0 } else { 2 };
+    match status {
+        Some(code) if code == expected => (),
+        _ => errors.push(mismatch()),
+    }
+    Ok(errors)
+}
+
 /// The owner already reported exit 2 on stderr. Otherwise keep the first
 /// protocol error, or require the child's status to match the business code.
 pub(crate) fn cli_outcome<E,F>(run: Result<u8,E>, status: Option<i32>, mismatch: F)
@@ -311,6 +337,7 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 594c9a7cf563873d52bd62f3b25ac9a9b7e4c6d3ada58403e837fe1f34449aa2 Prepare the native chrono-diagnostics command and pass inherited descriptors through process_fds::forward_command before spawn.
 fn command() -> Result<Command, io::Error> {
     let mut child = Command::new("chrono-diagnostics");
     crate::process_fds::forward_command(&mut child, &[]).map_err(io::Error::other)?;
@@ -568,15 +595,13 @@ pub(crate) fn publish_failure(
             let subscriber = Source::new(move |event| {
                 let mut lock = transport.lock().unwrap();
                 let (stream, sent) = &mut *lock;
-                if sent.is_ok() {
-                    *sent =
-                        line(&mut stream.input, TraceMessage { event }).and_then(|()| match stream
-                            .reply(
-                        )? {
-                            Reply::Accepted => Ok(()),
-                            _ => Err(io::Error::other("missing diagnostic trace acknowledgment")),
-                        });
-                }
+                *sent = send_cli(std::mem::replace(sent, Ok(())), || {
+                    line(&mut stream.input, TraceMessage { event })?;
+                    match stream.reply()? {
+                        Reply::Accepted => Ok(()),
+                        _ => Err(io::Error::other("missing diagnostic trace acknowledgment")),
+                    }
+                });
             });
             let record = serde_json::to_string(&failure.record())?;
             tracing::subscriber::with_default(
@@ -593,14 +618,10 @@ pub(crate) fn publish_failure(
             }
         }));
         let status = child.wait()?;
-        let mut errors = run.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
-
-        if status.code() != Some(if errors.is_empty() { 0 } else { 2 }) {
-            errors.push(protocol(io::Error::other(format!(
-                "diagnostics exited {status}"
-            ))));
-        }
-        Ok(errors)
+        let result = run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        trace_outcome(result, status.code(), || {
+            protocol(io::Error::other(format!("diagnostics exited {status}")))
+        })
     })();
     let mut errors = result.unwrap_or_else(|e| vec![protocol(e)]);
     for observed in originals.lock().unwrap().drain(..) {

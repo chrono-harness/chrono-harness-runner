@@ -653,6 +653,26 @@ fn cli_keeps_the_first_write_error_and_the_original_exit_frame() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn trace_exit_conflict_follows_the_original_errors() {
+    use policy::diagnostic_session::trace_outcome;
+    let never = || -> u8 requires false, { panic!() };
+    let conflict = || -> (e:u8) ensures e == 52, { 52 };
+    let disconnected = trace_outcome(Err::<Vec<u8>,u8>(19), None, never);
+    assert(disconnected == Err::<Vec<u8>,u8>(19));
+    let clean = trace_outcome(Ok::<_,u8>(Vec::new()), Some(0), never);
+    assert(clean is Ok && clean->Ok_0@.len() == 0);
+    let missing = trace_outcome(Ok::<_,u8>(Vec::new()), None, conflict);
+    assert(missing is Ok && missing->Ok_0@ == seq![52u8]);
+    let mut original = Vec::new();
+    original.push(9u8);
+    original.push(31u8);
+    let matching = trace_outcome(Ok::<_,u8>(original), Some(2), never);
+    assert(matching is Ok && matching->Ok_0@ == seq![9u8,31u8]);
+    let wrong = trace_outcome(matching, Some(0), conflict);
+    assert(wrong is Ok && wrong->Ok_0@ == seq![9u8,31u8,52u8]);
+}
+
+#[cfg(verus_keep_ghost)]
 fn cli_reconciles_the_owner_and_business_outcomes_after_waiting() {
     use policy::diagnostic_session::*;
     let never = |_:u8| -> u8 requires false, { panic!() };
