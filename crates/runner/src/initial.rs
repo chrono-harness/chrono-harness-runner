@@ -9,11 +9,27 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Each position contributes its own ID exactly once on failure and nothing on success.
+#[verifier::prophetic]
+pub(crate) open spec fn blocked_prefix<F: Fn(&String) -> bool>(
+    ids: Seq<String>, passed: F, n: int, blocked: Seq<&String>,
+) -> bool
+    decreases n,
+{
+    if n <= 0 { blocked.len() == 0 } else {
+        let id = &ids[n - 1];
+        (passed.ensures((id,), true) && blocked_prefix(ids, passed, n - 1, blocked)) ||
+        (passed.ensures((id,), false) && blocked.len() > 0 && blocked.last() == id &&
+            blocked_prefix(ids, passed, n - 1, blocked.drop_last()))
+    }
+}
+
 /// Preserve the order of missing or failed prerequisites for the blocked record.
 pub(crate) fn blocked_by<'a,F>(ids: &'a [String], passed: F) -> (blocked: Vec<&'a String>)
     where F: Fn(&String) -> bool,
     requires forall|i: int| 0 <= i < ids.len() ==> passed.requires((&(#[trigger] ids@[i]),)),
     ensures blocked.len() <= ids.len(),
+        blocked_prefix(ids@, passed, ids.len() as int, blocked@),
         forall|i: int| 0 <= i < ids.len() ==>
             passed.ensures((&(#[trigger] ids@[i]),), true)
                 || (passed.ensures((&ids@[i],), false) && blocked@.contains(&ids@[i])),
@@ -24,6 +40,7 @@ pub(crate) fn blocked_by<'a,F>(ids: &'a [String], passed: F) -> (blocked: Vec<&'
     let mut i = 0;
     while i < ids.len()
         invariant i <= ids.len(), blocked.len() <= i,
+            blocked_prefix(ids@, passed, i as int, blocked@),
             forall|j: int| 0 <= j < ids.len() ==> passed.requires((&(#[trigger] ids@[j]),)),
             forall|j: int| 0 <= j < i ==> passed.ensures((&(#[trigger] ids@[j]),), true)
                 || (passed.ensures((&ids@[j],), false) && blocked@.contains(&ids@[j])),
@@ -37,6 +54,7 @@ pub(crate) fn blocked_by<'a,F>(ids: &'a [String], passed: F) -> (blocked: Vec<&'
             blocked.push(&ids[i]);
             proof {
                 assert(blocked@[before.len() as int] == &ids@[i as int]);
+                assert(blocked@.drop_last() =~= before);
                 assert(blocked@.contains(&ids@[i as int]));
                 assert forall|j: int| 0 <= j < i && before.contains(&(#[trigger] ids@[j]))
                     implies blocked@.contains(&ids@[j]) by {
@@ -45,6 +63,7 @@ pub(crate) fn blocked_by<'a,F>(ids: &'a [String], passed: F) -> (blocked: Vec<&'
                 }
             }
         }
+        assert(blocked_prefix(ids@, passed, i + 1, blocked@));
         i += 1;
     }
     blocked

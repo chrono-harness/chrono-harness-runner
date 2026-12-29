@@ -1948,6 +1948,45 @@ fn dag_blocks_dependents_and_continues_independent_branch() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn dag_blocked_by_follows_declaration_order_not_execution_order() {
+    let (_dir, request, binding) = fixture(value!({
+        "fields":{"status":"fail","findings":[{"code":"FAIL","level":"error",
+            "message":"failed prerequisite","delta_refs":["/request"],"causes":[]}]},
+        "exit":1
+    }));
+    let plan = ["a", "b", "c"].map(|id| wire::Binding {
+        id: id.into(),
+        after: if id == "c" {
+            vec!["b".into(), "a".into()]
+        } else {
+            vec![]
+        },
+        ..binding.clone()
+    });
+    let (status, mut rows) = chrono_harness::full::execute(
+        &request,
+        &plan,
+        &Default::default(),
+        FIXTURE_TIMEOUT_SECONDS,
+        8192,
+    )
+    .unwrap();
+    assert_eq!(status, wire::Status::Error);
+    for (row, id) in rows.iter().zip(["a", "b"]) {
+        assert_eq!(row["id"], id);
+        assert_eq!(row["response"]["status"], "fail");
+    }
+    assert_eq!(rows[2]["blocked_by"], value!(["b", "a"]));
+    chrono_harness::full::validate_execution(&request, &plan, &status, &rows).unwrap();
+    rows[2]["blocked_by"] = value!(["a", "b"]);
+    assert_eq!(
+        chrono_harness::full::validate_execution(&request, &plan, &status, &rows).unwrap_err(),
+        "E_SELF_DIAGNOSTIC: record c has invalid blocked predecessors"
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn scoped_requests_seal_admitted_unit_assignments() {
     let mut request = fixture_request(std::path::Path::new("/host"));
     request.scope = Some(chrono_harness::units::Scope::Unit {
