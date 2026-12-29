@@ -3663,7 +3663,7 @@ fn delayed_monitor_helper() {
 
 #[cfg(unix)]
 #[cfg(not(verus_keep_ghost))]
-fn delayed_monitor(case: &str) -> chrono_harness::ProcessResult {
+fn delayed_monitor(case: &str, expected_failure: Option<&str>) {
     // CI's retained fixture roots can exceed sockaddr_un's path limit. The
     // protocol must keep working from such a directory using relative sockets.
     let prefix = "delayed-monitor-".repeat(8);
@@ -3753,40 +3753,30 @@ fn delayed_monitor(case: &str) -> chrono_harness::ProcessResult {
         assert!(result.stdout_bytes.is_empty());
     }
     assert!(result.stderr_bytes.is_empty());
+    // Keep the original trace if the final failure classification differs.
+    assert_eq!(result.failure.as_deref(), expected_failure, "{result:?}");
     root.disable_cleanup(false);
-    result
 }
 
 #[cfg(unix)]
 #[test]
 #[cfg(not(verus_keep_ghost))]
 fn delayed_monitor_preserves_on_time_child_exit() {
-    let result = delayed_monitor("on-time");
-    assert!(result.failure.is_none(), "{result:?}");
+    delayed_monitor("on-time", None);
 }
 
 #[cfg(unix)]
 #[test]
 #[cfg(not(verus_keep_ghost))]
 fn delayed_monitor_retains_late_child_timeout() {
-    let result = delayed_monitor("late");
-    assert_eq!(
-        result.failure.as_deref(),
-        Some("process timed out"),
-        "{result:?}"
-    );
+    delayed_monitor("late", Some("process timed out"));
 }
 
 #[cfg(unix)]
 #[test]
 #[cfg(not(verus_keep_ghost))]
 fn delayed_monitor_preserves_output_bound() {
-    let result = delayed_monitor("overflow");
-    assert_eq!(
-        result.failure.as_deref(),
-        Some("process output limit exceeded"),
-        "{result:?}"
-    );
+    delayed_monitor("overflow", Some("process output limit exceeded"));
 }
 
 #[cfg(unix)]

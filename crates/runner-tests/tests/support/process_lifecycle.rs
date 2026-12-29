@@ -1,6 +1,32 @@
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
 #[path = "../../../runner/src/process_child.rs"]
 mod process_child;
 
+#[cfg(not(verus_keep_ghost))]
+use chrono_harness::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+// The controller writes the delay and overflow bit together, then checks the exit window.
+fn release_plan(case: &str) -> (plan: Option<(&'static str, bool)>)
+    ensures match plan {
+        Some((line, late)) =>
+            (case@ == "on-time"@ && line@ == ".05,no"@ && !late) ||
+            (case@ == "late"@ && line@ == "1.3,no"@ && late) ||
+            (case@ == "overflow"@ && line@ == ".05,yes"@ && !late),
+        None => case@ != "on-time"@ && case@ != "late"@ && case@ != "overflow"@,
+    },
+{
+    if case == "on-time" { Some((".05,no", false)) }
+    else if case == "late" { Some(("1.3,no", true)) }
+    else if case == "overflow" { Some((".05,yes", false)) }
+    else { None }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Read, Write},
@@ -11,6 +37,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(not(verus_keep_ghost))]
 fn now() -> f64 {
     #[cfg(target_vendor = "apple")]
     let clock = libc::CLOCK_UPTIME_RAW;
@@ -21,12 +48,14 @@ fn now() -> f64 {
     value.tv_sec as f64 + value.tv_nsec as f64 / 1e9
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn publish(path: &str, contents: &str) {
     let temporary = format!("{path}.tmp");
     fs::write(&temporary, contents).unwrap();
     fs::rename(temporary, path).unwrap();
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn await_file(path: &str, seconds: f64, interval_ms: u64) {
     let start = now();
     while !Path::new(path).exists() {
@@ -38,6 +67,7 @@ fn await_file(path: &str, seconds: f64, interval_ms: u64) {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn child() {
     let mut stream = UnixStream::connect("child.sock").unwrap();
     stream
@@ -64,7 +94,9 @@ fn child() {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 struct Resume(libc::pid_t);
+#[cfg(not(verus_keep_ghost))]
 impl Drop for Resume {
     fn drop(&mut self) {
         assert_eq!(unsafe { libc::kill(self.0, libc::SIGCONT) }, 0);
@@ -73,7 +105,9 @@ impl Drop for Resume {
 
 // This observer is a separate process from the suspended launcher and uses
 // kernel exit events directly, without the production runner's observer.
+#[cfg(not(verus_keep_ghost))]
 struct Exit(File);
+#[cfg(not(verus_keep_ghost))]
 impl Exit {
     fn register(pid: libc::pid_t) -> Self {
         #[cfg(target_os = "macos")]
@@ -157,8 +191,9 @@ impl Exit {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn controller(case: &str) {
-    assert!(matches!(case, "on-time" | "late" | "overflow"));
+    let (release, late) = release_plan(case).expect("unknown monitor case");
     let children = UnixListener::bind("child.sock").unwrap();
     let monitors = UnixListener::bind("monitor.sock").unwrap();
     println!("ready");
@@ -217,16 +252,10 @@ fn controller(case: &str) {
     );
     assert_eq!(unsafe { libc::kill(launcher_pid, libc::SIGSTOP) }, 0);
     let resume = Resume(launcher_pid);
-    writeln!(
-        child,
-        "{},{}",
-        if case == "late" { "1.3" } else { ".05" },
-        if case == "overflow" { "yes" } else { "no" }
-    )
-    .unwrap();
+    writeln!(child, "{release}").unwrap();
     exit.wait(pid, 3);
     let terminal = now();
-    if case == "late" {
+    if late {
         assert!(terminal - stopped > 1.0);
     } else {
         assert!(
@@ -255,12 +284,14 @@ fn controller(case: &str) {
     );
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn marker(path: &str) {
     let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let mut file = File::create_new(path).unwrap();
     write!(file, "{}", time.as_nanos()).unwrap();
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn closed_streams(delay: u64, synchronization: Option<String>) {
     marker("started");
     // Closing the runner's pipes must not signal process exit.
@@ -283,6 +314,7 @@ fn closed_streams(delay: u64, synchronization: Option<String>) {
     std::process::exit(7);
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn interrupted_child(complete: &str) {
     assert!(matches!(complete, "yes" | "no"));
     publish("ready", &std::process::id().to_string());
@@ -297,6 +329,7 @@ fn interrupted_child(complete: &str) {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn interrupted_observer() {
     await_file("ready", 5.0, 10);
     let pid = fs::read_to_string("ready").unwrap().parse().unwrap();
@@ -306,6 +339,7 @@ fn interrupted_observer() {
     fs::write("kernel-terminal", pid.to_string()).unwrap();
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn terminated(with_streams: bool) {
     fs::write("terminated.pid", std::process::id().to_string()).unwrap();
     if with_streams {
@@ -320,6 +354,7 @@ fn terminated(with_streams: bool) {
     unreachable!("SIGKILL must terminate the fixture");
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn retained(case: &str) {
     fs::write("retained.pid", std::process::id().to_string()).unwrap();
     std::io::stdout()
@@ -347,21 +382,19 @@ fn retained(case: &str) {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn retained_tamper_launch(path: &str) {
     std::io::stdout().write_all(b"original stdout\n").unwrap();
     std::io::stdout().flush().unwrap();
     std::io::stderr().write_all(b"original stderr\n").unwrap();
     std::io::stderr().flush().unwrap();
-    let start = now();
-    while !Path::new(path).exists() {
-        assert!(now() - start < 5.0);
-        thread::sleep(Duration::from_millis(5));
-    }
+    await_file(path, 5.0, 5);
     // The launch record is deliberately replaced after spawn.  The runner
     // must reject the receipt instead of publishing a successful report.
     fs::write(path, b"{}").unwrap();
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn ordered_completion() {
     use std::{io::Read, os::unix::net::UnixDatagram, process::Stdio};
     for expired in [false, true] {
@@ -444,6 +477,7 @@ fn ordered_completion() {
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn main() {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().unwrap().as_str() {

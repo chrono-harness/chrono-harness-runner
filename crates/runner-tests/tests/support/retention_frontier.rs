@@ -53,21 +53,15 @@ fn chosen_parent_preserves_every_other_observed_original() {
 }
 
 #[cfg(not(verus_keep_ghost))]
-use chrono_harness::retained_artifacts::retention::{Inventory, POLICY_PATH};
+use super::{inventory, isolated_capability_test, retention_state, tree};
+#[cfg(not(verus_keep_ghost))]
+use chrono_harness::retained_artifacts::retention::POLICY_PATH;
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
+use std::fs;
 #[cfg(all(unix, not(verus_keep_ghost)))]
 use std::time::Duration;
-#[cfg(not(verus_keep_ghost))]
-use std::{fs, path::Path};
-#[cfg(not(verus_keep_ghost))]
-#[path = "isolated_capability.rs"]
-mod isolated_capability;
-#[cfg(not(verus_keep_ghost))]
-use isolated_capability::isolated_capability_test;
-#[cfg(not(verus_keep_ghost))]
-#[path = "retention_state.rs"]
-mod retention_state;
 
 #[cfg(not(verus_keep_ghost))]
 fn host(nodes: usize, summaries: usize) -> tempfile::TempDir {
@@ -75,16 +69,6 @@ fn host(nodes: usize, summaries: usize) -> tempfile::TempDir {
     fs::create_dir_all(d.path().join(".chrono-harness/state/fixtures")).unwrap();
     fs::write(d.path().join(POLICY_PATH), serde_json::to_vec(&json!({"schema":"chrono-output-retention/v2","producers":{"fixture":[".chrono-harness/state/fixtures/"]},"keep_seconds":0,"max_related_outputs":512,"max_summaries":summaries,"max_nodes_per_round":nodes,"max_bytes_per_round":1048576,"max_millis_per_round":25})).unwrap()).unwrap();
     d
-}
-#[cfg(not(verus_keep_ghost))]
-fn inventory(root: &Path) -> Inventory {
-    Inventory::adopted(root).unwrap().unwrap()
-}
-#[cfg(not(verus_keep_ghost))]
-fn tree(root: &Path, name: &str) -> String {
-    let path = format!(".chrono-harness/state/fixtures/{name}");
-    fs::create_dir(root.join(&path)).unwrap();
-    path
 }
 
 #[test]

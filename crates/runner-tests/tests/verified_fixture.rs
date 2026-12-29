@@ -8,17 +8,29 @@ mod cli_child;
 mod prepared_producer;
 #[cfg(verus_keep_ghost)]
 extern crate chrono_identifiers as identifiers;
+#[cfg(verus_keep_ghost)]
+#[path = "support/debug_events.rs"]
+mod debug_events;
+#[cfg(verus_keep_ghost)]
+#[path = "support/git_fixture.rs"]
+mod git_fixture;
 #[path = "support/isolated_capability.rs"]
 mod isolation;
 #[cfg(verus_keep_ghost)]
 #[path = "support/native_executable.rs"]
 mod native_executable;
 #[cfg(verus_keep_ghost)]
+#[path = "support/process_lifecycle.rs"]
+mod process_lifecycle;
+#[cfg(verus_keep_ghost)]
 #[path = "protocol_v1.rs"]
 mod protocol;
 #[cfg(verus_keep_ghost)]
 #[path = "retention.rs"]
 mod retention;
+#[cfg(verus_keep_ghost)]
+#[path = "support/retention_state.rs"]
+mod retention_state;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
