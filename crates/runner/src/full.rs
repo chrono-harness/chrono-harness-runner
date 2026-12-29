@@ -512,6 +512,149 @@ pub fn collection_expired(age: Option<u64>) -> (ready: bool)
     match age { Some(seconds) => seconds >= 86400, None => false }
 }
 
+/// Directory eligibility is local to each entry. A different device or a
+/// nested checkout vetoes removal without a timestamp read.
+pub(crate) fn collection_entry<E, F>(checkout: bool, device: u64, parent: u64, age: F)
+    -> (out: Result<bool, E>)
+    where F: FnOnce() -> Result<Option<u64>, E>,
+    requires !checkout && device == parent ==> age.requires(()),
+    ensures if checkout || device != parent { out == Ok::<bool,E>(false) }
+        else { match out {
+            Err(e) => age.ensures((), Err::<Option<u64>,E>(e)),
+            Ok(b) => exists|a:Option<u64>| #[trigger] age.ensures((), Ok::<Option<u64>,E>(a))
+                && b == (a matches Some(s) && s >= 21600),
+        } },
+{
+    if checkout || device != parent { return Ok(false); }
+    let seconds = age()?;
+    assert(age.ensures((), Ok::<Option<u64>,E>(seconds)));
+    Ok(collection_idle(seconds))
+}
+
+/// Process IDs 0 and 1 cannot establish a departed reader. Only a failed
+/// existence probe reporting ESRCH permits the caller to continue.
+pub(crate) fn reader_departed<F>(reader: i32, absent: i32, probe: F) -> (gone: bool)
+    where F: FnOnce(i32) -> Option<i32>,
+    requires reader > 1 ==> probe.requires((reader,)),
+    ensures if reader <= 1 { !gone } else {
+        exists|code:Option<i32>| #[trigger] probe.ensures((reader,),code)
+            && gone == (code == Some(absent))
+    },
+{
+    if reader <= 1 { return false; }
+    let code = probe(reader);
+    assert(probe.ensures((reader,),code));
+    code == Some(absent)
+}
+
+/// A live owner checks identity without waiting for expiry. A sweep needs
+/// both a known age and an intact, bounded marker before decoding.
+pub(crate) fn collection_marker(regular: bool, links: u64, size: u64, expiry: Option<Option<u64>>)
+    -> (allowed: bool)
+    ensures allowed == (regular && links == 1 && size <= 1024
+        && (expiry.is_none() || (expiry matches Some(Some(age)) && age >= 86400))),
+{
+    regular && links == 1 && size <= 1024 &&
+        match expiry { None => true, Some(age) => collection_expired(age) }
+}
+
+pub(crate) fn held_session<F>(directory: bool, held: (u64,u64), current: (u64,u64), contents: F)
+    -> (same: bool)
+    where F: FnOnce() -> bool,
+    requires directory && held == current ==> contents.requires(()),
+    ensures if !directory || held != current { !same } else { contents.ensures((),same) },
+{
+    directory && held.0 == current.0 && held.1 == current.1 && contents()
+}
+
+/// Recheck under the guard. Once a check declines, do not attempt removal.
+pub(crate) fn remove_idle_session<E,S,R,D>(idle: Result<bool,E>, stable: S, recheck: R, remove: D)
+    -> (out: Result<Option<&'static str>,E>)
+    where S: FnOnce() -> Result<(),E>, R: FnOnce() -> Result<bool,E>, D: FnOnce() -> Result<(),E>,
+    requires idle == Ok::<bool,E>(true) ==> stable.requires(()),
+        idle == Ok::<bool,E>(true) && stable.ensures((),Ok::<(),E>(())) ==> recheck.requires(()),
+        idle == Ok::<bool,E>(true) && stable.ensures((),Ok::<(),E>(()))
+            && recheck.ensures((),Ok::<bool,E>(true)) ==> remove.requires(()),
+    ensures match idle {
+        Err(e) => out == Err::<Option<&str>,E>(e),
+        Ok(false) => out == Ok::<Option<&str>,E>(Some("recent write, nested checkout or uncertain ownership")),
+        Ok(true) => (out is Err && stable.ensures((),Err::<(),E>(out->Err_0))) ||
+            (stable.ensures((),Ok::<(),E>(())) && (
+                (out is Err && recheck.ensures((),Err::<bool,E>(out->Err_0))) ||
+                (recheck.ensures((),Ok::<bool,E>(false)) &&
+                    out == Ok::<Option<&str>,E>(Some("identity or reader changed"))) ||
+                (recheck.ensures((),Ok::<bool,E>(true)) && match out {
+                    Err(e) => remove.ensures((),Err::<(),E>(e)),
+                    Ok(result) => result.is_none() && remove.ensures((),Ok::<(),E>(())),
+                }))),
+    },
+{
+    if !idle? { return Ok(Some("recent write, nested checkout or uncertain ownership")); }
+    stable()?;
+    if !recheck()? { return Ok(Some("identity or reader changed")); }
+    remove()?;
+    Ok(None)
+}
+
+/// Preserve the first failed admission and its externally reported reason.
+pub(crate) fn session_admission<T,M,R>(owner: Option<T>, matches: M, departed: R)
+    -> (out: Result<T,&'static str>)
+    where M: FnOnce(&T) -> bool, R: FnOnce(&T) -> bool,
+    requires forall|t:T| owner == Some(t) ==> matches.requires((&t,)),
+        forall|t:T| owner == Some(t) && matches.ensures((&t,),true) ==> departed.requires((&t,)),
+    ensures match owner {
+        None => out == Err::<T,&str>("ownership unavailable or within retention window"),
+        Some(t) => (matches.ensures((&t,),false) && out == Err::<T,&str>("collection identity changed")) ||
+            (matches.ensures((&t,),true) &&
+             ((departed.ensures((&t,),false) && out == Err::<T,&str>("reader active or unknown")) ||
+              (departed.ensures((&t,),true) && out == Ok::<T,&str>(t)))),
+    },
+{
+    let Some(owner) = owner else { return Err("ownership unavailable or within retention window"); };
+    if !matches(&owner) { return Err("collection identity changed"); }
+    if !departed(&owner) { return Err("reader active or unknown"); }
+    Ok(owner)
+}
+
+pub(crate) struct CollectionCounts {
+    pub removed: u64,
+    pub retained: u64,
+    pub failed: u64,
+}
+
+/// Count each entry once, before emitting its observation.
+pub(crate) fn collection_outcome<'a>(counts: &mut CollectionCounts,
+    result: &'a Result<Option<&'a str>,String>) -> (out: (&'static str,&'a str))
+    requires old(counts).removed < u64::MAX, old(counts).retained < u64::MAX,
+        old(counts).failed < u64::MAX,
+    ensures match *result {
+        Ok(None) => out == ("removed","expired and idle")
+            && final(counts).removed == old(counts).removed + 1
+            && final(counts).retained == old(counts).retained && final(counts).failed == old(counts).failed,
+        Ok(Some(reason)) => out == ("retained",reason)
+            && final(counts).retained == old(counts).retained + 1
+            && final(counts).removed == old(counts).removed && final(counts).failed == old(counts).failed,
+        Err(e) => out.0 == "failed" && out.1@ == e@
+            && final(counts).failed == old(counts).failed + 1
+            && final(counts).retained == old(counts).retained && final(counts).removed == old(counts).removed,
+    },
+{
+    match result {
+        Ok(None) => { counts.removed += 1; ("removed", "expired and idle") },
+        Ok(Some(reason)) => { counts.retained += 1; ("retained", *reason) },
+        Err(error) => { counts.failed += 1; ("failed", error.as_str()) },
+    }
+}
+
+fn close_session<F>(same: bool, close: F) -> (out:Result<(),String>)
+    where F: FnOnce() -> Result<(),String>,
+    requires same ==> close.requires(()),
+    ensures if same { close.ensures((),out) }
+        else { out is Err && out->Err_0@ == "collection baseline directory changed; preserve it"@ },
+{
+    if same { close() } else { Err("collection baseline directory changed; preserve it".to_string()) }
+}
+
 /// Check references in row and predecessor order. This scan needs only
 /// membership in the completed index, independent of how it was built.
 fn first_missing(rows: &[Declaration], index: &BTreeMap<usize, usize>)
@@ -2203,6 +2346,7 @@ impl CollectionSnapshot {
     const ROOT: &str = ".chrono-harness/state/collection-baselines";
     const MARKER: &str = ".owner-v1";
 
+    // verus-boundary 712b004a4696c6b987c62fe3f4b1ac5d16afdf722664d1dbd140a35f1a09f61a Bind the native basename, parent, session, tree and marker identities and the pipe reader to one serde record.
     fn owner(path: &Path, reader: i32) -> Result<CollectionOwner, String> {
         use crate::artifact_disposal::identity;
         let parent = path.parent().ok_or("collection parent")?;
@@ -2220,6 +2364,7 @@ impl CollectionSnapshot {
         })
     }
 
+    // verus-boundary 7662c71a8e56731ac02f14820c373f51c26eb46a7a07131208a3dbcce2ef6816 Allocate the temporary tree and shared lease, sync the owner marker and transfer cleanup to the live session.
     fn create(root: &Path) -> Result<(Self, PathBuf), String> {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -2264,19 +2409,20 @@ impl CollectionSnapshot {
         ))
     }
 
+    // verus-boundary 59a9c5168e538a19cda97193e6c91dc5bd68fec40c93f19f54710c9f3826f96b Enumerate native session names and emit collection_outcome rows and counters through the maintenance stream.
     pub(crate) fn maintain(
         root: &Path,
         now: std::time::SystemTime,
         mut emit: impl FnMut(&Value) -> Result<(), String>,
     ) -> Result<Value, String> {
-        let mut summary = value!({"removed":0u64,"retained":0u64,"failed":0u64});
+        let mut counts = CollectionCounts {
+            removed: 0,
+            retained: 0,
+            failed: 0,
+        };
+        let summary = |c: &CollectionCounts| value!({"removed":c.removed,"retained":c.retained,"failed":c.failed});
         let mut record = |path: &str, result: Result<Option<&str>, String>| {
-            let (status, reason) = match result {
-                Ok(None) => ("removed", "expired and idle"),
-                Ok(Some(reason)) => ("retained", reason),
-                Err(ref error) => ("failed", error.as_str()),
-            };
-            summary[status] = value!(summary[status].as_u64().unwrap() + 1);
+            let (status, reason) = collection_outcome(&mut counts, &result);
             emit(
                 &value!({"kind":"collection-baseline","path":path,"status":status,"reason":reason}),
             )
@@ -2284,7 +2430,7 @@ impl CollectionSnapshot {
         let parent = no_symlink_parents(root, Self::ROOT)?;
         let entries = match fs::read_dir(&parent) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(summary),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(summary(&counts)),
             Err(e) => return Err(format!("list collection baselines: {e}")),
         };
         for entry in entries {
@@ -2302,9 +2448,10 @@ impl CollectionSnapshot {
             let relative = format!("{}/{name}", Self::ROOT);
             record(&relative, Self::retire(root, &relative, now))?;
         }
-        Ok(summary)
+        Ok(summary(&counts))
     }
 
+    // verus-boundary 9c51a088aa42dd38a4f53a6d84dc3cea1f5a1de38e5f37de350182275cfd3f80 Acquire the directory lease and source guard. Bind session_admission and remove_idle_session to fresh observations and the guarded directory removal.
     fn retire(
         root: &Path,
         relative: &str,
@@ -2326,47 +2473,42 @@ impl CollectionSnapshot {
             Err(fs::TryLockError::WouldBlock) => return Ok(Some("active directory lease")),
             Err(fs::TryLockError::Error(error)) => return Err(error.to_string()),
         }
-        let Some(owner) = Self::read_owner(&path, Some(now))? else {
-            return Ok(Some("ownership unavailable or within retention window"));
+        let matches = |owner: &CollectionOwner| Self::matches(&path, &handle, owner);
+        let owner = match session_admission(Self::read_owner(&path, Some(now))?, matches, |o| {
+            Self::reader_gone(o.reader)
+        }) {
+            Ok(owner) => owner,
+            Err(reason) => return Ok(Some(reason)),
         };
-        if !Self::matches(&path, &handle, &owner) {
-            return Ok(Some("collection identity changed"));
-        }
-        if !Self::reader_gone(owner.reader) {
-            return Ok(Some("reader active or unknown"));
-        }
         crate::artifact_disposal::source_safe(root, relative)?;
         let guard = crate::retained_artifacts::retention::external_removal_guard(root, relative)?;
-        if !Self::idle(&path, now).map_err(|e| e.to_string())? {
-            return Ok(Some("recent write, nested checkout or uncertain ownership"));
-        }
-        if let Some(guard) = &guard {
-            guard.stable()?;
-        }
-        if no_symlink_parents(root, relative)? != path
-            || Self::read_owner(&path, Some(now))?.as_ref() != Some(&owner)
-            || !Self::matches(&path, &handle, &owner)
-            || !Self::reader_gone(owner.reader)
-        {
-            return Ok(Some("identity or reader changed"));
-        }
-        fs::remove_dir_all(&path).map_err(|e| format!("remove interrupted collection: {e}"))?;
-        Ok(None)
+        remove_idle_session(
+            Self::idle(&path, now).map_err(|e| e.to_string()),
+            || guard.as_ref().map_or(Ok(()), |guard| guard.stable()),
+            || {
+                Ok(no_symlink_parents(root, relative)? == path
+                    && Self::read_owner(&path, Some(now))?.as_ref() == Some(&owner)
+                    && matches(&owner)
+                    && Self::reader_gone(owner.reader))
+            },
+            || fs::remove_dir_all(&path).map_err(|e| format!("remove interrupted collection: {e}")),
+        )
     }
 
     // Check the last write at every depth. Only the directory has a custody record.
+    // verus-boundary 9e2fbc9e64e5904f08852609057b117a280b5b7986be261f094b3c7df0561da1 Traverse directory entries without following links and give collection_entry each filename, device and observed modification age.
     fn idle(path: &Path, now: std::time::SystemTime) -> std::io::Result<bool> {
         use std::os::unix::fs::MetadataExt;
         let device = fs::symlink_metadata(path.parent().unwrap())?.dev();
-        let idle = |meta: &fs::Metadata| -> std::io::Result<bool> {
-            Ok(meta.dev() == device
-                && collection_idle(
-                    now.duration_since(meta.modified()?)
-                        .ok()
-                        .map(|age| age.as_secs()),
-                ))
+        let idle = |meta: &fs::Metadata, checkout| -> std::io::Result<bool> {
+            collection_entry(checkout, meta.dev(), device, || {
+                Ok(now
+                    .duration_since(meta.modified()?)
+                    .ok()
+                    .map(|age| age.as_secs()))
+            })
         };
-        if !idle(&fs::symlink_metadata(path)?)? {
+        if !idle(&fs::symlink_metadata(path)?, false)? {
             return Ok(false);
         }
         let mut pending = vec![fs::read_dir(path)?];
@@ -2377,7 +2519,7 @@ impl CollectionSnapshot {
             };
             let entry = entry?;
             let meta = entry.metadata()?;
-            if entry.file_name() == ".git" || !idle(&meta)? {
+            if !idle(&meta, entry.file_name() == ".git")? {
                 return Ok(false);
             }
             if meta.is_dir() {
@@ -2387,13 +2529,19 @@ impl CollectionSnapshot {
         Ok(true)
     }
 
+    // verus-boundary eadd6cdcc57cfce5ccd68810acbb2a0119ba9ecee02f06118d9dd0e42f55751e Map signal zero and its immediate OS error to reader_departed. A missing error code cannot establish departure.
     fn reader_gone(reader: i32) -> bool {
         // Signal 0 only checks existence. Reused PIDs and permission errors defer cleanup.
-        reader > 1
-            && unsafe { libc::kill(reader, 0) } == -1
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        reader_departed(reader, libc::ESRCH, |pid| {
+            if unsafe { libc::kill(pid, 0) } == -1 {
+                std::io::Error::last_os_error().raw_os_error()
+            } else {
+                None
+            }
+        })
     }
 
+    // verus-boundary b9229444b75ce422c172ed4cdfc6ffc891f9cf5ecf2ed00f6737d3655b7650dd Bind no-follow file metadata and marker age to collection_marker before the capped read and JSON decoding.
     fn read_owner(
         path: &Path,
         expiry: Option<std::time::SystemTime>,
@@ -2410,18 +2558,13 @@ impl CollectionSnapshot {
             Err(e) => return Err(e.to_string()),
         };
         let meta = marker.metadata().map_err(|e| e.to_string())?;
-        if !meta.is_file()
-            || meta.nlink() != 1
-            || meta.len() > 1024
-            || expiry.is_some_and(|now| {
-                !collection_expired(
-                    meta.modified()
-                        .ok()
-                        .and_then(|t| now.duration_since(t).ok())
-                        .map(|age| age.as_secs()),
-                )
-            })
-        {
+        let age = expiry.map(|now| {
+            meta.modified()
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .map(|age| age.as_secs())
+        });
+        if !collection_marker(meta.is_file(), meta.nlink(), meta.len(), age) {
             return Ok(None);
         }
         let mut bytes = Vec::new();
@@ -2432,6 +2575,7 @@ impl CollectionSnapshot {
         crate::decode(&bytes).map(Some)
     }
 
+    // verus-boundary e16dd21a31752a7b58df42c0b2b62b3f5c4f9cdf0c8987fdda1d94fb5a157bd0 Give held_session both directory identities and recheck the allowed entries, marker bytes and physical owner record.
     fn matches(path: &Path, handle: &fs::File, owner: &CollectionOwner) -> bool {
         use std::os::unix::fs::MetadataExt;
         let (Ok(held), Ok(current), Ok(entries)) = (
@@ -2441,35 +2585,45 @@ impl CollectionSnapshot {
         ) else {
             return false;
         };
-        current.is_dir()
-            && held.dev() == current.dev()
-            && held.ino() == current.ino()
-            && entries
-                .into_iter()
-                .all(|e| e.is_ok_and(|e| e.file_name() == "tree" || e.file_name() == Self::MARKER))
-            && Self::read_owner(path, None).is_ok_and(|actual| actual.as_ref() == Some(owner))
-            && Self::owner(path, owner.reader).as_ref() == Ok(owner)
+        held_session(
+            current.is_dir(),
+            (held.dev(), held.ino()),
+            (current.dev(), current.ino()),
+            || {
+                entries.into_iter().all(|e| {
+                    e.is_ok_and(|e| {
+                        let name = e.file_name();
+                        name == "tree" || name == Self::MARKER
+                    })
+                }) && Self::read_owner(path, None)
+                    .is_ok_and(|actual| actual.as_ref() == Some(owner))
+                    && Self::owner(path, owner.reader).as_ref() == Ok(owner)
+            },
+        )
     }
 
+    // verus-boundary 9782419e7e59a446b9ba7dd673d2f1ec499a0738845feb97c8722c1ac0726e44 Take the temporary directory once. Only close_session can invoke its explicit close after the identity check.
     pub(crate) fn close(&mut self) -> Result<(), String> {
         let Some(directory) = self.directory.take() else {
             return Ok(());
         };
-        if !Self::matches(directory.path(), &self.handle, &self.owner) {
-            return Err("collection baseline directory changed; preserve it".into());
-        }
-        directory.close().map_err(|error| error.to_string())
+        close_session(
+            Self::matches(directory.path(), &self.handle, &self.owner),
+            || directory.close().map_err(|error| error.to_string()),
+        )
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
 impl Drop for CollectionSnapshot {
+    // verus-boundary 66d1b44866faaca4f7d80f939dbf66c88c093c4180eef3da36ffd6eaa50c0439 Rust Drop invokes the same one-shot close and cannot propagate its result.
     fn drop(&mut self) {
         let _ = self.close();
     }
 }
 
 #[cfg(all(feature = "retention-test", not(verus_keep_ghost)))]
+// verus-boundary aeeee68145d3b78dcfe37e3b0c419986819c1564637f20cbc0313f320c7f18d5 Pass the test clock through to the actual maintenance sweep without a streaming observer.
 pub fn maintain_collection_at(root: &Path, now: std::time::SystemTime) -> Result<(), String> {
     CollectionSnapshot::maintain(root, now, |_| Ok(())).map(|_| ())
 }
