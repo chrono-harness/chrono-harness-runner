@@ -9810,3 +9810,123 @@ fn filemap_siblings_use_same_directory_and_case_sensitive_git_order() {
             .contains("maps/filemap.link.json")
     );
 }
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn lease_creation_checks_the_expected_binding_before_reopening_the_path() {
+    use chrono_harness::ownership::{Lease, identity};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("lease");
+    let parked = root.path().join("parked");
+    let result = Lease::acquire_observed(&path, Some("other"), true, true, None, || {
+        std::fs::rename(&path, &parked).unwrap();
+    });
+    assert_eq!(
+        result.err().unwrap(),
+        "ownership lease identity changed; preserve work"
+    );
+    let original = identity(&parked).unwrap();
+    let held = Lease::acquire_observed(&parked, None, true, false, None, || {
+        panic!("reopened an existing lease")
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(held.id(), original);
+    assert!(!held.newly_created());
+    assert!(Lease::acquire(&parked, Some(&original), true, false, None).is_err());
+}
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn lease_copy_keeps_the_original_lock_but_rejects_replacement() {
+    use chrono_harness::ownership::Lease;
+    use std::time::Duration;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("lease");
+    let parked = root.path().join("parked");
+    let held = Lease::acquire(&path, None, true, false, Some(Duration::ZERO))
+        .unwrap()
+        .unwrap();
+    assert!(held.newly_created());
+    let copy = held.capability().unwrap();
+    let competing = |wait| Lease::acquire(&path, Some(held.id()), false, true, wait);
+    assert!(competing(None).unwrap().is_none());
+    assert_eq!(
+        competing(Some(Duration::ZERO)).err().unwrap(),
+        format!(
+            "automatic cleanup admission remains busy at {}; kernel ownership was not expired",
+            path.display()
+        )
+    );
+    std::fs::rename(&path, &parked).unwrap();
+    std::fs::write(&path, []).unwrap();
+    assert_eq!(
+        held.capability().unwrap_err(),
+        "held ownership lease identity changed"
+    );
+    drop(held);
+    let exclusive = || Lease::acquire(&parked, None, false, true, None).unwrap();
+    assert!(exclusive().is_none());
+    drop(copy);
+    assert!(exclusive().is_some());
+}
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn directory_lease_distinguishes_busy_from_timeout_and_replaced_path() {
+    use chrono_harness::ownership::DirectoryLease;
+    use std::time::Duration;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("object");
+    std::fs::create_dir(&path).unwrap();
+    let held = DirectoryLease::acquire_local(&path, false, Some(Duration::ZERO))
+        .unwrap()
+        .unwrap();
+    assert!(
+        DirectoryLease::acquire(&path, false, None)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        DirectoryLease::acquire(&path, true, None)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        DirectoryLease::acquire(&path, true, Some(Duration::ZERO))
+            .err()
+            .unwrap(),
+        format!(
+            "addressed directory remains busy at {}; ownership was not expired",
+            path.display()
+        )
+    );
+    std::fs::rename(&path, root.path().join("parked")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(
+        held.stable().unwrap_err(),
+        "held metadata directory identity changed"
+    );
+}
+
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn unused_creation_callback_holds_its_reader_through_exclusive_admission() {
+    use chrono_harness::ownership::Lease;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("lease");
+    let reader = Lease::acquire(&path, None, true, false, None)
+        .unwrap()
+        .unwrap();
+    let shared = Lease::acquire(&path, Some(reader.id()), false, false, None)
+        .unwrap()
+        .unwrap();
+    drop(shared);
+    let competing = Lease::acquire_observed(&path, None, true, true, None, move || drop(reader));
+    assert!(competing.unwrap().is_none());
+    assert!(
+        Lease::acquire(&path, None, false, true, None)
+            .unwrap()
+            .is_some()
+    );
+}
