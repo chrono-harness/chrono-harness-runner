@@ -1,9 +1,13 @@
 //! Full-format orchestration: fixed facts, declared DAG, external processes and aggregation.
 #[cfg(verus_keep_ghost)]
+use super::NamedOutput;
+#[cfg(verus_keep_ghost)]
 use super::judge_schedule::{
     Declaration, Error, admitted, check_entry, declaration_index, first_parent, indexed,
     referenced, schedule_result, walk,
 };
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_status::NamedOutput;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_status::judge_schedule::{Declaration, Error, check_entry, first_parent, walk};
 use std::collections::BTreeMap;
@@ -368,6 +372,134 @@ pub fn retained_response<'a>(status: Option<&'a str>, encoding: Option<&str>) ->
     match encoding { Some(e) if e == "chrono-retained-process/v2" => status, _ => None }
 }
 
+/// History excludes the request itself and the local executable lookup.
+fn history_field(key: &str) -> (keep: bool)
+    ensures keep == (key@ != "request"@ && key@ != "executable_index"@),
+{
+    key != "request" && key != "executable_index"
+}
+
+/// A declared codec is checked even on a blocked record with no process.
+/// Without a declaration only scoped predecessors use the plain hex form.
+fn predecessor_format(marker: Option<Option<&str>>, scoped: bool, object: bool)
+    -> (out: Result<Option<bool>,String>)
+    ensures match marker {
+        None => out == Ok::<Option<bool>,String>(if scoped && object { Some(false) } else { None }),
+        Some(kind) => if kind matches Some(s) && s@ == "chrono-retained-process/v2"@ {
+            out == Ok::<Option<bool>,String>(if object { Some(true) } else { None })
+        } else { out is Err && out->Err_0@ == "unsupported predecessor process encoding"@ },
+    },
+{
+    match marker {
+        None => Ok(if scoped && object { Some(false) } else { None }),
+        Some(Some(s)) if s == "chrono-retained-process/v2" =>
+            Ok(if object { Some(true) } else { None }),
+        _ => Err("unsupported predecessor process encoding".to_string()),
+    }
+}
+
+/// Retain the first actual value while all producers agree. Later nulls
+/// still affect the diagnostic even after the first disagreement.
+fn summary_step<T>(state: NamedOutput, first: Option<T>, value: T, null: bool, same: bool)
+    -> (out: (NamedOutput, Option<T>))
+    ensures if null || state is Null { out.0 is Null && out.1 is None }
+        else if state is Missing { out.0 is Common && out.1 == Some(value) }
+        else if state is Conflict || !same { out.0 is Conflict && out.1 is None }
+        else { out.0 is Common && out.1 == first },
+{
+    let next = state.observe(null, same);
+    let source = match (next, state) {
+        (NamedOutput::Common, NamedOutput::Missing) => Some(value),
+        (NamedOutput::Common, _) => first,
+        _ => None,
+    };
+    (next, source)
+}
+
+fn scoped_format(marker: Option<Option<&str>>) -> (out: Result<bool,String>)
+    ensures match marker {
+        None => out == Ok::<bool,String>(false),
+        Some(kind) => if kind matches Some(s) && s@ == "chrono-scoped-report/v1"@ {
+            out == Ok::<bool,String>(true)
+        } else { out is Err && out->Err_0@ == "unsupported scoped report encoding"@ },
+    },
+{
+    match marker {
+        None => Ok(false),
+        Some(Some(s)) if s == "chrono-scoped-report/v1" => Ok(true),
+        _ => Err("unsupported scoped report encoding".to_string()),
+    }
+}
+
+/// Do not discard an independent response or decode a non-v2 process.
+fn compact_response<'a,F>(status: Option<&'a str>, encoding: Option<&str>, equal: F)
+    -> (out: Result<Option<&'a str>,String>)
+    where F: FnOnce() -> Result<bool,String>,
+    requires status is Some && (encoding matches Some(e) && e@ == "chrono-retained-process/v2"@)
+        ==> equal.requires(()),
+    ensures if status is None || !(encoding matches Some(e) && e@ == "chrono-retained-process/v2"@) {
+        out == Ok::<Option<&str>,String>(None)
+    } else { match out {
+        Ok(Some(s)) => status == Some(s) && equal.ensures((),Ok::<bool,String>(true)),
+        Ok(None) => equal.ensures((),Ok::<bool,String>(false)),
+        Err(e) => equal.ensures((),Err::<bool,String>(e)),
+    } },
+{
+    if let Some(s) = retained_response(status, encoding) {
+        if equal()? { return Ok(Some(s)); }
+    }
+    Ok(None)
+}
+
+/// Reject conflicting sources before reading stdout. The decoder supplies
+/// the observed response and its status comparison with the original marker.
+fn restore_response<'a,T,F>(marker: Option<&'a str>, inline: bool, encoding: Option<&str>, read: F)
+    -> (out: Result<T,String>)
+    where F: FnOnce(&'a str) -> Result<(T,bool),String>,
+    requires forall|s:&'a str| marker == Some(s) && !inline &&
+        (encoding matches Some(e) && e@ == "chrono-retained-process/v2"@) ==> read.requires((s,)),
+    ensures if inline || marker is None || !(encoding matches Some(e) && e@ == "chrono-retained-process/v2"@) {
+        out is Err && out->Err_0@ == "conflicting scoped judge response source"@
+    } else { match out {
+        Ok(v) => read.ensures((marker->Some_0,), Ok::<(T,bool),String>((v,true))),
+        Err(e) => read.ensures((marker->Some_0,), Err::<(T,bool),String>(e)) ||
+            (e@ == "scoped judge response status differs from stdout"@ &&
+             exists|v:T| #[trigger] read.ensures((marker->Some_0,), Ok::<(T,bool),String>((v,false)))),
+    } },
+{
+    match retained_response(marker, encoding) {
+        Some(expected) if !inline => {
+            let (response, matches) = read(expected)?;
+            if matches { Ok(response) }
+            else { Err("scoped judge response status differs from stdout".to_string()) }
+        }
+        _ => Err("conflicting scoped judge response source".to_string()),
+    }
+}
+
+/// Reject duplicates before looking up a source. Git facts come only from
+/// the request, named summaries only from the agreeing producer set.
+fn restore_field<T,F>(key: &str, inline: bool, named: bool, read: F)
+    -> (out: Result<T,String>)
+    where F: FnOnce(bool) -> Option<T>,
+    requires !inline && (named || key@ == "git_facts"@) ==> read.requires((key@ == "git_facts"@,)),
+    ensures if inline { out is Err && out->Err_0@ == "conflicting scoped report field sources"@ }
+        else { let git = key@ == "git_facts"@;
+            match out {
+                Ok(v) => (git || named) && read.ensures((git,), Some(v)),
+                Err(e) => e@ == "missing or conflicting scoped report source"@ &&
+                    ((!git && !named) || read.ensures((git,), None)),
+            }
+        },
+{
+    if inline { return Err("conflicting scoped report field sources".to_string()); }
+    let git = key == "git_facts";
+    if git || named {
+        if let Some(value) = read(git) { return Ok(value); }
+    }
+    Err("missing or conflicting scoped report source".to_string())
+}
+
 pub fn collection_idle(age: Option<u64>) -> (ready: bool)
     ensures ready == (age matches Some(seconds) && seconds >= 21600),
 {
@@ -515,13 +647,18 @@ pub(crate) fn schedule_mode(
 }
 /// The single original stdin construction rule. History never contains requests.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4b5c071a0c4b512c9a7781ecdf15f9ceaf7d6845e5134308d222e87fab7c0e52 Traverse the serde object, copying only keys admitted by history_field. Nonobjects have no history fields.
 pub fn predecessor(record: &Value) -> Value {
-    let mut value = record.clone();
-    if let Some(object) = value.as_object_mut() {
-        object.remove("request");
-        object.remove("executable_index");
+    match record.as_object() {
+        Some(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(key, _)| history_field(key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ),
+        None => record.clone(),
     }
-    value
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn judge_request(
@@ -536,18 +673,10 @@ pub fn judge_request(
     judge_request_from_observations(template, binding, &observations)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ce1dd504746167bc88f05e0a287e94c26d4db9ff8658f5cc83c5cfb9bad9a475 Pass the projected JSON through compact_record for live stdin and retained replay. Propagate its first error.
 fn predecessor_observation(record: &Value, template: &Request) -> Result<Value, String> {
     let mut record = predecessor(record);
-    match template.observations.get("process_encoding") {
-        Some(Value::String(encoding)) if encoding == "chrono-retained-process/v2" => {
-            compact_record(&mut record)?
-        }
-        Some(_) => return Err("unsupported predecessor process encoding".into()),
-        None if template.scope.is_some() && record["process"].is_object() => {
-            record["process"] = encode_process(&record["process"], false)?;
-        }
-        None => {} // Historical full stdin used its original inline view.
-    }
+    compact_record(&mut record, template)?;
     Ok(record)
 }
 #[cfg(not(verus_keep_ghost))]
@@ -864,33 +993,55 @@ pub fn expand_process(value: &Value) -> Result<Value, String> {
     Ok(value)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 015bceb5e9e823a556b111bfe0c2bcefd58193034af24877dd75dd5f11c9f6db Rebuild the serde map once, delegating only the process value to expand_process and preserving other fields.
 pub fn expand_record(record: &Value) -> Result<Value, String> {
-    let mut record = record.clone();
-    if let Some(process) = record.get("process") {
-        record["process"] = expand_process(process)?;
+    let Some(fields) = record.as_object() else {
+        return Ok(record.clone());
+    };
+    let mut result = serde_json::Map::new();
+    for (key, value) in fields {
+        let field = if key == "process" {
+            expand_process(value)?
+        } else {
+            value.clone()
+        };
+        result.insert(key.clone(), field);
     }
-    Ok(record)
+    Ok(Value::Object(result))
 }
 #[cfg(not(verus_keep_ghost))]
 const SUMMARIES: [&str; 5] = ["tools", "effective_inputs", "impact", "tests", "costs"];
 
 #[cfg(not(verus_keep_ghost))]
-fn summary_source<'a>(report: &'a Value, key: &str) -> Option<&'a Value> {
-    let mut outputs = report["judges"]
-        .as_array()?
-        .iter()
-        .filter_map(|row| row["response"]["outputs"].get(key));
-    let first = outputs.next()?;
-    (!first.is_null() && outputs.all(|value| value == first)).then_some(first)
+// verus-boundary 076224701b2bb469a54e6c9cd513b4b358ad13bc53d784add2f06e2920a0bb73 Visit present serde outputs in order, reporting each index. summary_step selects the original using JSON null and equality observations.
+fn summary_source<'a>(
+    rows: &'a [Value],
+    key: &str,
+    mut record_source: impl FnMut(usize),
+) -> (NamedOutput, Option<&'a Value>) {
+    let mut state = (NamedOutput::Missing, None);
+    for (index, row) in rows.iter().enumerate() {
+        if let Some(value) = row["response"]["outputs"].get(key) {
+            record_source(index);
+            let same = state.1 == Some(value);
+            state = summary_step(state.0, state.1, value, value.is_null(), same);
+        }
+    }
+    state
 }
 
 /// Scoped publication retains one authoritative copy whenever the physical process
 /// bytes and the materialized JSON agree. Independent or unavailable evidence stays inline.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 64c7c0c6ca4579ddf8c41d1c2cb45c4e87d0ff3094720e311dbe0166199ff707 Compare serde fields with their original sources. Stage only the statuses accepted by compact_response until all stdout reads succeed.
 pub fn compact_scoped_report(report: &mut Value) -> Result<(), String> {
+    let rows = report["judges"].as_array().ok_or("report judges")?;
     let mut derived = Vec::new();
     for key in SUMMARIES {
-        if summary_source(report, key).is_some_and(|source| report.get(key) == Some(source)) {
+        if summary_source(rows, key, |_| {})
+            .1
+            .is_some_and(|source| report.get(key) == Some(source))
+        {
             derived.push(key);
         }
     }
@@ -900,24 +1051,29 @@ pub fn compact_scoped_report(report: &mut Value) -> Result<(), String> {
     {
         derived.push("git_facts");
     }
+    // Validate all retained originals before removing any materialized field.
+    let mut responses = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if let Some(status) = compact_response(
+            row["response"]["status"].as_str(),
+            row["process"]["encoding"].as_str(),
+            || {
+                let bytes = original_stream(&row["process"], "stdout")?;
+                Ok(json(&bytes).ok().as_ref() == row.get("response"))
+            },
+        )? {
+            responses.push((index, status.to_owned()));
+        }
+    }
     for key in &derived {
         report.as_object_mut().ok_or("report object")?.remove(*key);
     }
-    for row in report["judges"].as_array_mut().ok_or("report judges")? {
-        if let Some(status) = retained_response(
-            row["response"]["status"].as_str(),
-            row["process"]["encoding"].as_str(),
-        )
-        .map(str::to_owned)
-        {
-            let bytes = original_stream(&row["process"], "stdout")?;
-            if json(&bytes).ok().as_ref() == row.get("response") {
-                row.as_object_mut()
-                    .ok_or("judge record")?
-                    .remove("response");
-                row["response_from_stdout"] = Value::String(status);
-            }
-        }
+    for (index, status) in responses {
+        let row = &mut report["judges"][index];
+        row.as_object_mut()
+            .ok_or("judge record")?
+            .remove("response");
+        row["response_from_stdout"] = Value::String(status);
     }
     report["report_encoding"] = value!("chrono-scoped-report/v1");
     report["derived_fields"] = value!(derived);
@@ -927,11 +1083,10 @@ pub fn compact_scoped_report(report: &mut Value) -> Result<(), String> {
 /// Restore the original logical report, keeping its retained process encoding.
 /// No reported identity or success state is manufactured by this projection.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 02b9432a3ada2a5351e5d8d93b88c12d181440611c6ba1c12f565dc7ef15d6e7 Adapt serde fields and retained stdout to scoped_format, restore_response and restore_field in wire order. Preserve original read and parse failures.
 pub fn expand_scoped_report(mut report: Value) -> Result<Value, String> {
-    match report.get("report_encoding").and_then(Value::as_str) {
-        None if report.get("report_encoding").is_none() => return Ok(report),
-        Some("chrono-scoped-report/v1") => {}
-        _ => return Err("unsupported scoped report encoding".into()),
+    if !scoped_format(report.get("report_encoding").map(Value::as_str))? {
+        return Ok(report);
     }
     for row in report["judges"].as_array_mut().ok_or("report judges")? {
         if let Some(marker) = row
@@ -939,17 +1094,16 @@ pub fn expand_scoped_report(mut report: Value) -> Result<Value, String> {
             .ok_or("judge record")?
             .remove("response_from_stdout")
         {
-            if !marker.is_string()
-                || row.get("response").is_some()
-                || row["process"]["encoding"] != "chrono-retained-process/v2"
-            {
-                return Err("conflicting scoped judge response source".into());
-            }
-            let response = json(&original_stream(&row["process"], "stdout")?)?;
-            if marker != response["status"] {
-                return Err("scoped judge response status differs from stdout".into());
-            }
-            row["response"] = response;
+            row["response"] = restore_response(
+                marker.as_str(),
+                row.get("response").is_some(),
+                row["process"]["encoding"].as_str(),
+                |expected| {
+                    let response = json(&original_stream(&row["process"], "stdout")?)?;
+                    let same = response["status"].as_str() == Some(expected);
+                    Ok((response, same))
+                },
+            )?;
         }
     }
     let derived: Vec<String> = serde_json::from_value(
@@ -961,19 +1115,19 @@ pub fn expand_scoped_report(mut report: Value) -> Result<Value, String> {
     )
     .map_err(|e| e.to_string())?;
     for key in derived {
-        if report.get(&key).is_some() {
-            return Err("conflicting scoped report field sources".into());
-        }
-        let source = if key == "git_facts" {
-            report["request"]["observations"].get(&key)
-        } else if SUMMARIES.contains(&key.as_str()) {
-            summary_source(&report, &key)
-        } else {
-            None
-        };
-        report[&key] = source
-            .ok_or("missing or conflicting scoped report source")?
-            .clone();
+        let source = restore_field(
+            &key,
+            report.get(&key).is_some(),
+            SUMMARIES.contains(&key.as_str()),
+            |git| {
+                if git {
+                    report["request"]["observations"].get(&key)
+                } else {
+                    summary_source(report["judges"].as_array()?, &key, |_| {}).1
+                }
+            },
+        )?;
+        report[&key] = source.clone();
     }
     report.as_object_mut().unwrap().remove("report_encoding");
     Ok(report)
@@ -1181,11 +1335,18 @@ pub fn retained_judges(
     Ok(parsed)
 }
 #[cfg(not(verus_keep_ghost))]
-fn compact_record(record: &mut Value) -> Result<(), String> {
-    if !record["process"].is_object() {
-        return Ok(());
+// verus-boundary e426b1813df7952e108ad40b5c6d96222604975507b0c0b629d8687016be816e Supply serde marker, scope and object presence to predecessor_format and apply its selected process codec in place.
+fn compact_record(record: &mut Value, template: &Request) -> Result<(), String> {
+    if let Some(compressed) = predecessor_format(
+        template
+            .observations
+            .get("process_encoding")
+            .map(Value::as_str),
+        template.scope.is_some(),
+        record["process"].is_object(),
+    )? {
+        record["process"] = encode_process(&record["process"], compressed)?;
     }
-    record["process"] = compact_process(&record["process"])?;
     Ok(())
 }
 /// Encode each original stream once; retain all process identity and failures.
@@ -2743,29 +2904,12 @@ pub fn check_prepared(
     }
     // Only validated named outputs supply these fields. Configuration and absent
     // producers cannot stand in for observations; conflicting results remain visible.
-    for field in ["tools", "effective_inputs", "impact", "tests", "costs"] {
-        let outputs: Vec<_> = judges
-            .iter()
-            .enumerate()
-            .filter_map(|(index, judge)| {
-                judge["response"]["outputs"]
-                    .get(field)
-                    .map(|output| (index, output))
-            })
-            .collect();
-        sources.insert(
-            format!("/{field}"),
-            outputs
-                .iter()
-                .map(|(index, _)| format!("/judges/{index}/response/outputs/{field}"))
-                .collect(),
-        );
-        use crate::verified_status::NamedOutput;
-        let mut agreement = NamedOutput::Missing;
-        for (_, value) in &outputs {
-            let compare = matches!(agreement, NamedOutput::Common) && !value.is_null();
-            agreement = agreement.observe(value.is_null(), !compare || *value == outputs[0].1);
-        }
+    for field in SUMMARIES {
+        let mut paths = Vec::new();
+        let (agreement, source) = summary_source(&judges, field, |index| {
+            paths.push(format!("/judges/{index}/response/outputs/{field}"));
+        });
+        sources.insert(format!("/{field}"), paths);
         let reason = match agreement {
             NamedOutput::Missing => format!(
                 "no validated judge response supplied outputs.{field}; configured metadata is not an observed result"
@@ -2777,7 +2921,7 @@ pub fn check_prepared(
                 format!("conflicting outputs.{field}; see sources and original judge responses")
             }
             NamedOutput::Common => {
-                report[field] = outputs[0].1.clone();
+                report[field] = source.ok_or("missing agreed output")?.clone();
                 continue;
             }
         };
@@ -2787,10 +2931,7 @@ pub fn check_prepared(
     report["unresolved"] = value!(unresolved);
     report["sources"] = value!(sources);
     for record in report["judges"].as_array_mut().ok_or("report judges")? {
-        let projection = predecessor_observation(record, &req)?;
-        if record["process"].is_object() {
-            record["process"] = projection["process"].clone();
-        }
+        compact_record(record, &req)?;
     }
     let mut originals: Vec<String> = preparation_originals(&report["preparation"])?
         .into_iter()

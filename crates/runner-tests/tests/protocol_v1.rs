@@ -2037,6 +2037,17 @@ fn process_encoding_preserves_actual_binary_failure_and_rejects_conflicting_view
     assert_eq!(process.stderr_bytes, stderr);
     let original = serde_json::to_value(&process).unwrap();
     let compact = chrono_harness::full::compact_process(&original).unwrap();
+    let record = value!({"process":compact,"request":{"id":1},"executable_index":4,"exit_code":17});
+    let mut expanded = record.clone();
+    expanded["process"] = original.clone();
+    assert_eq!(
+        chrono_harness::full::expand_record(&record).unwrap(),
+        expanded
+    );
+    assert_eq!(
+        chrono_harness::full::predecessor(&record),
+        value!({"process":compact,"exit_code":17})
+    );
     assert_eq!(
         chrono_harness::full::expand_process(&compact).unwrap(),
         original
@@ -2274,6 +2285,15 @@ fn original_hex_bytes_cover_empty_and_every_byte_and_reject_corruption() {
 #[test]
 #[cfg(not(verus_keep_ghost))]
 fn scoped_predecessors_keep_exact_originals_through_live_and_retained_dag() {
+    let (_dir, mut req, binding) = fixture(value!({}));
+    req.observations["process_encoding"] = value!(null);
+    let blocked = value!({"state":"blocked"});
+    assert_eq!(
+        chrono_harness::full::judge_request(&req, &binding, &[blocked])
+            .err()
+            .unwrap(),
+        "unsupported predecessor process encoding"
+    );
     for scoped in [true, false] {
         for current in [false, true] {
             predecessor_originals(scoped, current);
@@ -5180,6 +5200,41 @@ fn registry_finding_uses_the_selected_fixed_git_blob_and_its_recorded_bytes() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn scoped_report_requires_agreement_from_every_present_source() {
+    use chrono_harness::full::{compact_scoped_report, expand_scoped_report};
+    let first = value!({"response":{"outputs":{"impact":["A"],"costs":null}}});
+    for (last, derived) in [
+        (value!(["B"]), false),
+        (value!(null), false),
+        (value!(["A"]), true),
+    ] {
+        let original = value!({
+            "judges":[{"state":"blocked"}, first, first, {"response":{"outputs":{"impact":last}}}],
+            "impact":["A"], "costs":null, "tools":[], "extra":17
+        });
+        let mut report = original.clone();
+        compact_scoped_report(&mut report).unwrap();
+        assert_eq!(report.get("impact").is_none(), derived, "{last}");
+        assert_eq!(report.get("costs"), Some(&value!(null)));
+        assert_eq!(report["tools"], value!([]));
+        assert_eq!(expand_scoped_report(report.clone()).unwrap(), original);
+        for key in ["impact", "costs", "tools", "extra"] {
+            if derived && key == "impact" {
+                continue;
+            }
+            let mut forged = report.clone();
+            forged.as_object_mut().unwrap().remove(key);
+            forged["derived_fields"] = value!([key]);
+            assert_eq!(
+                expand_scoped_report(forged).unwrap_err(),
+                "missing or conflicting scoped report source"
+            );
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn scoped_report_roundtrips_only_the_fields_proven_by_originals() {
     use chrono_harness::full::{
         compact_process, compact_scoped_report, expand_scoped_report, report_transport_bytes,
@@ -5195,6 +5250,15 @@ fn scoped_report_roundtrips_only_the_fields_proven_by_originals() {
         "judges":[{"id":"a","response":response,"process":process},{"id":"b","state":"blocked"}],
         "costs":null,"impact":response["outputs"]["impact"],"tests":["independent"]});
     assert_eq!(expand_scoped_report(original.clone()).unwrap(), original);
+    let mut damaged = original.clone();
+    damaged["judges"][1] = original["judges"][0].clone();
+    damaged["judges"][1]["process"]["stdout_sha256"] = value!("00");
+    let before = damaged.clone();
+    assert_eq!(
+        compact_scoped_report(&mut damaged).unwrap_err(),
+        "process original stream digest differs"
+    );
+    assert_eq!(damaged, before);
     let mut encoded = original.clone();
     compact_scoped_report(&mut encoded).unwrap();
     assert!(encoded.get("impact").is_none() && encoded.get("git_facts").is_none());
@@ -5206,6 +5270,23 @@ fn scoped_report_roundtrips_only_the_fields_proven_by_originals() {
         123 + stdout.len() as u64
     );
     assert_eq!(expand_scoped_report(encoded.clone()).unwrap(), original);
+    let mut invalid = encoded.clone();
+    invalid["judges"][0]["process"]["stdout_sha256"] = value!("00");
+    invalid["derived_fields"] = value!(["unknown"]);
+    assert_eq!(
+        expand_scoped_report(invalid.clone()).unwrap_err(),
+        "process original stream digest differs"
+    );
+    invalid["judges"][0]["response"] = value!(null);
+    assert_eq!(
+        expand_scoped_report(invalid.clone()).unwrap_err(),
+        "conflicting scoped judge response source"
+    );
+    invalid["report_encoding"] = value!(null);
+    assert_eq!(
+        expand_scoped_report(invalid).unwrap_err(),
+        "unsupported scoped report encoding"
+    );
     for (pointer, value) in [
         ("/judges/0/process/stdout_sha256", value!("00")),
         ("/judges/0/process/stdout_zlib_hex", value!("00")),
