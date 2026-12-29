@@ -1334,32 +1334,57 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
         "missing",
         "healthy",
         "publication",
+        "publication-retained",
         "publication-both",
         "publication-healthy",
         "healthy-adopted",
         "large-report-adopted",
         "publication-adopted",
         "publication-healthy-adopted",
+        "publication-handoff-adopted",
+        "publication-settlement-adopted",
+        "acquisition-adopted",
         "missing-adopted",
     ] {
         let adopted = case.ends_with("-adopted");
         let case = case.strip_suffix("-adopted").unwrap_or(case);
-        let child_case = if matches!(case, "publication" | "publication-both") {
-            value!({"kind":"raw","consume_request":true,"stdout":[255,0,10],"stderr":[254,0,10],"exit":17,"block_report":".chrono-harness/state/report.json","block_retained_report":case == "publication-both"})
+        let slot = ".chrono-harness/state/report.json";
+        let child_case = if matches!(
+            case,
+            "publication" | "publication-both" | "publication-retained"
+        ) {
+            value!({"kind":"raw","consume_request":true,"stdout":[255,0,10],"stderr":[254,0,10],"exit":17,
+                "block_report":(case != "publication-retained").then_some(slot),
+                "block_retained_report":case != "publication"})
         } else if case == "publication-healthy" {
-            value!({"block_report":".chrono-harness/state/report.json"})
+            value!({"block_report":slot})
         } else {
             value!({})
         };
         let (dir, _, mut binding) = fixture(child_case);
         let root = dir.path();
+        let check_only = matches!(case, "publication-settlement" | "acquisition");
         if adopted {
             // The composed publisher must retain exact originals even when the
             // fixed current-slot write fails after an actual judge failure.
             let policy = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/retention.json");
             fs::create_dir_all(root.join(".chrono-harness")).unwrap();
-            fs::copy(policy, root.join(".chrono-harness/retention.json")).unwrap();
+            let installed = root.join(".chrono-harness/retention.json");
+            if check_only {
+                // A full-original owner would transfer the acquisition to
+                // the report before the local acquisition check runs.
+                let mut config: serde_json::Value =
+                    serde_json::from_slice(&fs::read(policy).unwrap()).unwrap();
+                config["producers"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("full-original")
+                    .unwrap();
+                fs::write(installed, serde_json::to_vec(&config).unwrap()).unwrap();
+            } else {
+                fs::copy(policy, installed).unwrap();
+            }
         }
         let git = |args: &[&str]| {
             let output = Command::new(git_fixture::program())
@@ -1415,6 +1440,32 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
         let base = git(&["rev-parse", "HEAD"]);
         git(&["commit", "--allow-empty", "-qm", "candidate"]);
         let candidate = git(&["rev-parse", "HEAD"]);
+        // A mismatched acquisition can only fail settlement after both
+        // report writes. Keep its pending reader and both write receipts.
+        let acquisition = check_only.then(|| {
+            chrono_harness::prepared::retain_original(
+                root,
+                ".chrono-harness/state/",
+                "acquired",
+                b"acquisition",
+            )
+            .unwrap()
+        });
+        let preparation = if case == "publication-handoff" {
+            // The retained report is sealed before its dependencies are
+            // admitted. An invalid original must leave the slot untouched.
+            Some(value!({"request":{"source":"local"},"receipts":[],
+                "result":{"originals":[{"path":"../invalid","sha256":sha256(b"input")}]}}))
+        } else {
+            acquisition.as_ref().map(|original| {
+                let mut receipt = value!(original);
+                if case == "publication-settlement" {
+                    receipt["sha256"] = sha256(b"different").into();
+                }
+                value!({"request":{"source":"local"}, "result":{"originals":[]},
+                    "receipts":[receipt]})
+            })
+        };
         let check = |entry| {
             chrono_harness::full::check_prepared(
                 root,
@@ -1424,7 +1475,7 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
                 std::path::Path::new(".chrono-harness/state/context.json"),
                 entry,
                 None,
-                None,
+                preparation.clone(),
             )
         };
         if case == "large-report" {
@@ -1500,6 +1551,28 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
             continue;
         }
         let result = check(value!(null));
+        if let Some(original) = &acquisition {
+            let inventory = retention_state::snapshot(root);
+            let output = inventory["outputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["path"] == original.path)
+                .unwrap();
+            let role = format!(
+                "consumer:publication-recheck:{}",
+                output["id"].as_str().unwrap()
+            );
+            assert_eq!(fs::read(root.join(&original.path)).unwrap(), b"acquisition");
+            if case == "acquisition" {
+                let (exit, text) = result.unwrap();
+                assert_eq!(exit, 0);
+                assert_eq!(fs::read_to_string(root.join(slot)).unwrap(), text);
+                assert!(inventory["roots"].get(&role).is_none());
+                continue;
+            }
+            assert_eq!(inventory["roots"][&role], value!([output["id"]]));
+        }
         if case.starts_with("publication") {
             let error = result.unwrap_err();
             let retained: serde_json::Value =
@@ -1512,8 +1585,28 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
                 "chrono-full-report-publication-failure/v1"
             );
             let report = &retained["report"];
-            if case == "publication-healthy" {
+            let original_path = report["report_path"].as_str().unwrap();
+            let original_written = !matches!(case, "publication-retained" | "publication-both");
+            let slot_written = matches!(case, "publication-retained" | "publication-settlement");
+            let writes = [(original_path, original_written), (slot, slot_written)];
+            if check_only || case == "publication-handoff" {
                 assert_eq!(report["status"], "pass");
+                assert_eq!(retained["error"]["error"]["code"], "E_FULL_REPORT_HANDOFF");
+                assert_eq!(retained["error"]["error"]["context"]["path"], slot);
+                if check_only {
+                    assert!(
+                        error.contains("local acquisition differs from its sealed publication")
+                    );
+                } else {
+                    assert!(error.contains("invalid relative path"));
+                    assert!(!root.join(slot).try_exists().unwrap());
+                }
+            } else if case == "publication-healthy" {
+                assert_eq!(report["status"], "pass");
+                assert_eq!(
+                    retained["error"]["error"]["context"]["path"],
+                    value!(root.join(slot))
+                );
                 assert_eq!(
                     retained["error"]["error"]["source"]["source"]["native_code"],
                     libc::EISDIR
@@ -1523,56 +1616,53 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
                     retained["error"]["error"]["source"],
                     report["judges"][0]["transport_diagnostic"]["error"]["error"]
                 );
-                assert_eq!(
-                    retained["error"]["error"]["related"]
-                        .as_array()
-                        .unwrap()
-                        .len(),
-                    if case == "publication-both" { 2 } else { 1 }
-                );
-                for error in retained["error"]["error"]["related"].as_array().unwrap() {
+                let related = retained["error"]["error"]["related"].as_array().unwrap();
+                let failed_paths = writes.iter().filter(|(_, written)| !written);
+                assert_eq!(related.len(), failed_paths.clone().count());
+                for (error, (failed, _)) in related.iter().zip(failed_paths) {
                     assert_eq!(error["role"], "report_publication");
+                    assert_eq!(error["error"]["context"]["path"], value!(root.join(failed)));
+                    assert_eq!(error["error"]["context"]["phase"], "write");
                     assert_eq!(
                         error["error"]["source"]["source"]["native_code"],
                         libc::EISDIR
                     );
                 }
             }
-            assert_eq!(
-                retained["published"].as_array().unwrap().len(),
-                if case == "publication-both" { 0 } else { 1 }
-            );
-            if adopted {
-                let inventory: serde_json::Value = retention_state::snapshot(root);
-                let original = report["report_path"].as_str().unwrap();
-                let output = inventory["outputs"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|output| output["path"] == original)
-                    .unwrap();
-                assert_eq!(output["outcome"]["status"], report["status"]);
-                let id = output["id"].as_str().unwrap();
-                assert!(
-                    inventory["roots"]
-                        .as_object()
-                        .unwrap()
-                        .contains_key(&format!("consumer:report-recheck:{id}"))
+            let published = retained["published"].as_array().unwrap();
+            let successes = writes.iter().filter(|(_, written)| *written);
+            assert_eq!(published.len(), successes.clone().count());
+            for (receipt, (destination, _)) in published.iter().zip(successes) {
+                let path = root.join(destination);
+                let raw = fs::read(&path).unwrap();
+                assert_eq!(
+                    &serde_json::from_slice::<serde_json::Value>(&raw).unwrap(),
+                    report
                 );
-                assert!(
-                    inventory["roots"]
-                        .as_object()
-                        .unwrap()
-                        .values()
-                        .any(|ids| ids.as_array().is_some_and(|ids| ids.contains(&value!(id))))
+                let digest = sha256(&raw);
+                assert_eq!(
+                    *receipt,
+                    value!({"path":path,"length":raw.len(),"sha256":digest})
                 );
+                if *destination == original_path {
+                    assert_eq!(
+                        retained["recovery"],
+                        value!({"operation":"recover-report",
+                        "report":{"path":original_path,"sha256":digest}})
+                    );
+                }
             }
-            if case != "publication-both" {
-                let original: serde_json::Value = serde_json::from_slice(
-                    &fs::read(root.join(report["report_path"].as_str().unwrap())).unwrap(),
-                )
-                .unwrap();
-                assert_eq!(&original, report);
+            if !original_written {
+                assert_eq!(retained.get("recovery"), Some(&serde_json::Value::Null));
+            }
+            if check_only || case == "publication-handoff" {
+                if slot_written {
+                    assert_eq!(
+                        fs::read(root.join(slot)).unwrap(),
+                        fs::read(root.join(original_path)).unwrap()
+                    );
+                }
+                continue;
             }
             let process =
                 chrono_harness::full::expand_process(&report["judges"][0]["process"]).unwrap();
@@ -1591,6 +1681,16 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
                     .find(|output| output["path"] == path)
                     .unwrap();
                 let consumer = format!("report-recheck:{}", output["id"].as_str().unwrap());
+                assert_eq!(output["outcome"]["status"], report["status"]);
+                assert_eq!(
+                    output["outcome"]["request_id"],
+                    report["operation_request_id"]
+                );
+                let roots = inventory["roots"].as_object().unwrap();
+                assert_eq!(
+                    roots[&format!("consumer:{consumer}")],
+                    value!([output["id"]])
+                );
                 let original = chrono_harness::prepared::Original {
                     path: path.into(),
                     sha256: output["sha256"].as_str().unwrap().into(),
@@ -1648,11 +1748,7 @@ fn prelaunch_diagnostics_reach_real_full_reports_with_healthy_control() {
                 fs::remove_file(root.join("judge")).unwrap();
                 fs::write(
                     root.join("recover-report.json"),
-                    serde_json::to_vec(&value!({
-                        "operation":"recover-report",
-                        "report":{"path":path,"sha256":sha256(&raw)}
-                    }))
-                    .unwrap(),
+                    serde_json::to_vec(&retained["recovery"]).unwrap(),
                 )
                 .unwrap();
                 let recover = || {
