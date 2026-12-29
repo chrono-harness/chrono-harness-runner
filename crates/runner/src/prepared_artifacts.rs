@@ -235,7 +235,7 @@ pub(crate) fn check_observation<F>(same: bool, references: F) -> (out: Result<()
 #[cfg(not(verus_keep_ghost))]
 use super::*;
 #[cfg(not(verus_keep_ghost))]
-use std::io::{Read, Write};
+use std::io::Write;
 
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,28 +429,28 @@ pub fn original_path(
     Ok(path)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f64eb28abda79e43482337da6e8a517b37a72115509fb9df73ce9a3f92fa57a7 Bind the transported path, lease, metadata and SHA-256 of bounded_input's bytes to check_digest.
 pub fn read_original(
     root: &Path,
     o: &Original,
     transport: Option<&ArtifactTransport>,
 ) -> Result<Vec<u8>, String> {
+    use crate::retained_artifacts::retention_command::{bounded_input, read_file};
     let path = original_path(o, transport)?;
     let _use = crate::retained_artifacts::retention::read_guard(root, &path)?;
     let target = no_symlink_parents(root, &path)?;
     let meta = fs::symlink_metadata(&target)
         .map_err(|e| format!("missing original evidence {path}: {e}"))?;
-    if !meta.is_file() || meta.len() > 64 * 1024 * 1024 {
-        return Err("original evidence is not a bounded regular file".into());
-    }
-    let mut raw = vec![];
-    fs::File::open(target)
-        .map_err(|e| e.to_string())?
-        .take(64 * 1024 * 1024 + 1)
-        .read_to_end(&mut raw)
-        .map_err(|e| e.to_string())?;
-    if !bounded_original(raw.len(), || sha256(&raw) == o.sha256) {
-        return Err(format!("original evidence digest mismatch: {path}"));
-    }
+    let raw = bounded_input(
+        meta.is_file(),
+        meta.len(),
+        64 * 1024 * 1024,
+        ("original evidence is not a bounded regular file", ""),
+        ("original evidence digest mismatch: ", &path),
+        |max| read_file(&target, max),
+    )?;
+    crate::scoped_report::check_digest(&sha256(&raw), &o.sha256)
+        .map_err(|()| format!("original evidence digest mismatch: {path}"))?;
     Ok(raw)
 }
 /// Resolve a short-check response without replacing the observed stdout or its digest.

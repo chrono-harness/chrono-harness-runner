@@ -5,7 +5,7 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-use super::{identifiers, units};
+use super::{commands as retention_command, identifiers, units};
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
 verus! {
@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
 use std::{
     fs,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -52,6 +52,90 @@ pub(crate) struct Blob {
     pub storage: String,
     pub sha256: String,
     pub length: u64,
+}
+
+/// Only entries without a schema are inline. Limit the materializing reader
+/// before it resolves a path, but keep streaming consumers unrestricted.
+pub(crate) fn select_blob<V, D>(entry: Option<(V, bool)>, address: Option<&str>,
+    materialize: bool, decode: D) -> (out: Result<Option<Blob>, String>)
+    where D: FnOnce(V) -> Result<Blob, String>,
+    requires forall|v: V| entry == Some((v, true)) ==> decode.requires((v,)),
+    ensures match entry {
+        None => out is Err && out->Err_0@ == "missing original artifact"@ +
+            match address { None => Seq::empty(), Some(a) => " "@ + a@ },
+        Some((v, false)) => out == Ok::<Option<Blob>, String>(None),
+        Some((v, true)) => exists|decoded: Result<Blob, String>|
+            #[trigger] decode.ensures((v,), decoded) && match decoded {
+                Err(e) => out == Err::<Option<Blob>, String>(e),
+                Ok(b) => if materialize && b.length > 67108864 {
+                    out is Err && out->Err_0@ == "original JSON/process artifact bound"@
+                } else { out == Ok::<Option<Blob>, String>(Some(b)) },
+            },
+    },
+{
+    let Some((value, external)) = entry else {
+        let mut message = "missing original artifact".to_string();
+        if let Some(key) = address { message.push_str(" "); message.push_str(key); }
+        return Err(message);
+    };
+    if !external { return Ok(None); }
+    let decoded = decode(value);
+    assert(decode.ensures((value,), decoded));
+    let b = decoded?;
+    if materialize && !retention_command::within_bound(b.length, 67108864) {
+        return Err("original JSON/process artifact bound".to_string());
+    }
+    Ok(Some(b))
+}
+
+/// Stream readers return the measured identity, including for an empty file.
+pub(crate) fn stream_identity(b: &Blob, observed: (String, u64), address: Option<&str>)
+    -> (out: Result<(String, u64), String>)
+    ensures if b.sha256@ == observed.0@ && b.length == observed.1 {
+        out == Ok::<(String, u64), String>(observed)
+    } else {
+        out is Err && out->Err_0@ == "original artifact digest/length"@ +
+            match address { None => Seq::empty(), Some(a) => ": "@ + a@ }
+    },
+{
+    if blob_matches(&b.sha256, b.length, &observed.0, observed.1) { return Ok(observed); }
+    let mut error = "original artifact digest/length".to_string();
+    if let Some(key) = address { error.push_str(": "); error.push_str(key); }
+    Err(error)
+}
+
+/// A short or growing file fails before hashing. Only read the declared
+/// length plus one byte, even when the physical file is much larger.
+pub(crate) fn blob_bytes<F, H>(b: &Blob, regular: bool, read: F, hash: H)
+    -> (out: Result<Vec<u8>, String>)
+    where F: FnOnce(u64) -> Result<Vec<u8>, String>, H: FnOnce(&[u8]) -> String,
+    requires regular ==> read.requires((retention_command::probe_limit(b.length),)),
+        forall|raw: Vec<u8>, s: &[u8]| regular && raw.len() == b.length && s@ == raw@
+            && #[trigger] read.ensures((retention_command::probe_limit(b.length),), Ok(raw))
+            ==> #[trigger] hash.requires((s,)),
+    ensures if !regular { out is Err && out->Err_0@ == "original artifact must be regular"@ }
+        else {
+            let max = retention_command::probe_limit(b.length);
+            (out is Err && read.ensures((max,), Err(out->Err_0)))
+            || exists|raw: Vec<u8>| #[trigger] read.ensures((max,), Ok(raw))
+                && if raw.len() != b.length { out is Err && out->Err_0@ == "original artifact digest/length"@ }
+                else { exists|s: &[u8], digest: String| s@ == raw@ && #[trigger] hash.ensures((s,), digest)
+                    && if digest@ == b.sha256@ { out == Ok::<Vec<u8>, String>(raw) }
+                    else { out is Err && out->Err_0@ == "original artifact digest/length"@ } }
+        },
+{
+    if !regular { return Err("original artifact must be regular".to_string()); }
+    let raw = read(retention_command::read_limit(b.length))?;
+    assert(read.ensures((retention_command::probe_limit(b.length),), Ok(raw)));
+    if raw.len() as u64 != b.length { return Err("original artifact digest/length".to_string()); }
+    let slice = raw.as_slice();
+    assert(slice.len() == b.length);
+    let digest = hash(slice);
+    assert(hash.ensures((slice,), digest));
+    if !identifiers::equal_text(&digest, &b.sha256) {
+        return Err("original artifact digest/length".to_string());
+    }
+    Ok(raw)
 }
 
 /// Decode errors precede the wire checks. Only a supported descriptor may supply a path.
@@ -168,6 +252,24 @@ fn target(root: &Path, b: &Blob, transport: Option<&ArtifactTransport>) -> Resul
         )?,
     )
 }
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 6c47325bdb98400c74e5aa084787622014da3ba74b482f7e22a87ecb96b0b5c5 Acquire the native lease for the resolved relative path and return it with that same physical target.
+fn leased_target(
+    root: &Path,
+    b: &Blob,
+    transport: Option<&ArtifactTransport>,
+) -> Result<(PathBuf, Option<crate::ownership::Lease>), String> {
+    let physical = target(root, b, transport)?;
+    let relative = physical
+        .strip_prefix(root)
+        .map_err(|e| e.to_string())?
+        .to_str()
+        .ok_or("original path UTF8")?;
+    let lease = retention::read_guard(root, relative)?;
+    Ok((physical, lease))
+}
+
 /// Originals kept in one portable upload. The read scope holds every enrolled
 /// acquisition through this staging operation and forwards it to the caller.
 #[cfg(not(verus_keep_ghost))]
@@ -334,74 +436,47 @@ pub fn resolve_map(artifacts: &Value, closure: Option<&Value>) -> Result<Value, 
         .map(Value::Object)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5d68e892f40c5b6e17b77cdc8cc714882d30416cd1c21762a726873fc4639ae2 Supply JSON presence to select_blob, hash the inline bytes or pass leased file_identity to stream_identity.
 pub fn identity(
     root: &Path,
     artifacts: &Value,
     address: &str,
     transport: Option<&ArtifactTransport>,
 ) -> Result<(String, u64), String> {
-    let a = artifacts
+    let entry = artifacts
         .get(address)
-        .ok_or_else(|| format!("missing original artifact {address}"))?;
-    if a.get("schema").is_none() {
+        .map(|v| (v, v.get("schema").is_some()));
+    let Some(b) = select_blob(entry, Some(address), false, descriptor)? else {
         let raw = crate::full::artifact_bytes(artifacts, address)?;
         return Ok((crate::sha256(&raw), raw.len() as u64));
-    }
-    let b = descriptor(a)?;
-    let physical = target(root, &b, transport)?;
-    let relative = physical
-        .strip_prefix(root)
-        .map_err(|e| e.to_string())?
-        .to_str()
-        .ok_or("original path UTF8")?;
-    let _use = retention::read_guard(root, relative)?;
-    let observed = file_identity(&physical)?;
-    if !blob_matches(&b.sha256, b.length, &observed.0, observed.1) {
-        return Err(format!("original artifact digest/length: {address}"));
-    }
-    Ok(observed)
+    };
+    let (physical, _lease) = leased_target(root, &b, transport)?;
+    stream_identity(&b, file_identity(&physical)?, Some(address))
 }
 /// JSON/process originals remain bounded. Business blobs use identity(), never this allocation path.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 666b27df1cdd4b0e7f0c4a71993b38fc32ffdb76a9f072b98607430f625f52c0 Supply JSON presence to select_blob and the leased metadata, bounded reader and SHA-256 to blob_bytes.
 pub fn bytes(
     root: &Path,
     artifacts: &Value,
     address: &str,
     transport: Option<&ArtifactTransport>,
 ) -> Result<Vec<u8>, String> {
-    let a = artifacts
+    let entry = artifacts
         .get(address)
-        .ok_or_else(|| format!("missing original artifact {address}"))?;
-    if a.get("schema").is_none() {
+        .map(|v| (v, v.get("schema").is_some()));
+    let Some(b) = select_blob(entry, Some(address), true, descriptor)? else {
         return crate::full::artifact_bytes(artifacts, address);
-    }
-    let b = descriptor(a)?;
-    if b.length > 64 * 1024 * 1024 {
-        return Err("original JSON/process artifact bound".into());
-    }
-    let p = target(root, &b, transport)?;
-    let relative = p
-        .strip_prefix(root)
-        .map_err(|e| e.to_string())?
-        .to_str()
-        .ok_or("original path UTF8")?;
-    let _use = retention::read_guard(root, relative)?;
-    if !fs::symlink_metadata(&p)
-        .map_err(|e| e.to_string())?
-        .is_file()
-    {
-        return Err("original artifact must be regular".into());
-    }
-    let mut raw = Vec::new();
-    fs::File::open(p)
-        .map_err(|e| e.to_string())?
-        .take(64 * 1024 * 1024 + 1)
-        .read_to_end(&mut raw)
-        .map_err(|e| e.to_string())?;
-    if raw.len() as u64 != b.length || crate::sha256(&raw) != b.sha256 {
-        return Err("original artifact digest/length".into());
-    }
-    Ok(raw)
+    };
+    let (path, _lease) = leased_target(root, &b, transport)?;
+    blob_bytes(
+        &b,
+        fs::symlink_metadata(&path)
+            .map_err(|e| e.to_string())?
+            .is_file(),
+        |max| retention_command::read_file(&path, max),
+        crate::sha256,
+    )
 }
 /// Retain every external reference under a new upload root, keyed by its original storage address.
 #[cfg(not(verus_keep_ghost))]
@@ -447,6 +522,7 @@ impl ArtifactCollection<'_> {
 }
 /// Stream an original descriptor to an explicit destination without decoding business bytes.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 81580ce6ca33b088794cebf263921ca41cd037f748f3e9524e5af71352b47372 Bind select_blob to JSON and copy_hashed to the destination, checking external file observations through stream_identity.
 pub fn copy_to(
     root: &Path,
     artifacts: &Value,
@@ -454,26 +530,18 @@ pub fn copy_to(
     transport: Option<&ArtifactTransport>,
     output: &mut impl Write,
 ) -> Result<(String, u64), String> {
-    let a = artifacts.get(address).ok_or("missing original artifact")?;
-    if a.get("schema").is_none() {
+    let entry = artifacts
+        .get(address)
+        .map(|v| (v, v.get("schema").is_some()));
+    let Some(b) = select_blob(entry, None, false, descriptor)? else {
         return copy_hashed(
             crate::full::artifact_bytes(artifacts, address)?.as_slice(),
             output,
         );
-    }
-    let b = descriptor(a)?;
-    let physical = target(root, &b, transport)?;
-    let relative = physical
-        .strip_prefix(root)
-        .map_err(|e| e.to_string())?
-        .to_str()
-        .ok_or("original path UTF8")?;
-    let _use = retention::read_guard(root, relative)?;
+    };
+    let (physical, _lease) = leased_target(root, &b, transport)?;
     let observed = copy_hashed(fs::File::open(physical).map_err(|e| e.to_string())?, output)?;
-    if !blob_matches(&b.sha256, b.length, &observed.0, observed.1) {
-        return Err("original artifact digest/length".into());
-    }
-    Ok(observed)
+    stream_identity(&b, observed, None)
 }
 
 /// Project a declared outer transport for reading, preserving every original logical key.
