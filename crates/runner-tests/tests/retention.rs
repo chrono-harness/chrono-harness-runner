@@ -1792,9 +1792,7 @@ mod retention_state;
 #[cfg(not(verus_keep_ghost))]
 mod retention_frontier;
 #[cfg(not(verus_keep_ghost))]
-fn ledger(root: &Path) -> Value {
-    retention_state::snapshot(root)
-}
+use retention_state::snapshot as ledger;
 #[cfg(not(verus_keep_ghost))]
 fn output_retired(root: &Path, id: &str) -> bool {
     let state: Value =

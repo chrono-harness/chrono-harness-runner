@@ -25,7 +25,6 @@ use serde_json::json;
 #[cfg(not(verus_keep_ghost))]
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
-#[cfg(not(verus_keep_ghost))]
 #[path = "checkout.rs"]
 mod checkout;
 

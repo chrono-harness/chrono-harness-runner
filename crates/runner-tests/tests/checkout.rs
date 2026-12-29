@@ -1,11 +1,50 @@
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
 use super::*;
+#[cfg(not(verus_keep_ghost))]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
-fn payload() -> (tempfile::TempDir, String) {
-    let (dir, _, _) = fixture();
+verus! {
+// One reply per request, including errors. An extra valid frame is still a failure.
+fn reply_sequence<T,E>(rows: &Vec<Result<T,E>>, success: &[bool]) -> (matches: bool)
+    ensures matches == (rows.len() == success.len() &&
+        forall|i:int| 0 <= i < rows.len() ==> (rows[i] is Ok) == success[i]),
+{
+    if rows.len() != success.len() { return false; }
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), rows.len() == success.len(),
+            forall|k:int| 0 <= k < i ==> (rows[k] is Ok) == success[k],
+        decreases rows.len() - i,
+    {
+        if rows[i].is_ok() != success[i] { return false; }
+        i += 1;
+    }
+    true
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn replies(output: &[u8], success: &[bool]) -> Vec<Result<serde_json::Value, String>> {
+    let rows = std::str::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(reply_sequence(&rows, success), "{rows:?}");
+    rows
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn payload() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
     fs::write(dir.path().join("payload"), b"canonical\n").unwrap();
-    let candidate = commit(dir.path());
-    (dir, candidate)
+    dir
 }
 
 #[test]
@@ -15,8 +54,9 @@ fn raw_checkout_rejects_mode_hidden_by_local_git_configuration() {
     ) {
         return;
     }
-    let (dir, candidate) = payload();
+    let dir = payload();
     let root = dir.path();
+    let candidate = commit(root);
     git(root, &["config", "core.filemode", "false"]);
     fs::set_permissions(root.join("payload"), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(git(root, &["diff", "--name-only", &candidate, "--"]).is_empty());
@@ -31,7 +71,7 @@ fn raw_checkout_rejects_bytes_hidden_by_clean_filter_without_running_filter() {
     ) {
         return;
     }
-    let (dir, _) = payload();
+    let dir = payload();
     let root = dir.path();
     fs::write(root.join(".gitattributes"), "payload filter=hide\n").unwrap();
     let filter = env!("CARGO_BIN_EXE_chrono-test-cli-child");
@@ -69,7 +109,7 @@ fn raw_checkout_rejects_line_endings_hidden_by_git_conversion() {
     ) {
         return;
     }
-    let (dir, _) = payload();
+    let dir = payload();
     let root = dir.path();
     fs::write(root.join(".gitattributes"), "payload text\n").unwrap();
     let candidate = commit(root);
@@ -87,7 +127,7 @@ fn raw_checkout_checks_symlinks_types_and_literal_parent_paths() {
         return;
     }
     use std::os::unix::fs::symlink;
-    let (dir, _) = payload();
+    let dir = payload();
     let root = dir.path();
     fs::create_dir(root.join("parent")).unwrap();
     fs::write(root.join("parent/file"), b"contents\0\xff").unwrap();
@@ -162,11 +202,7 @@ fn git_facts_session_rejects_invalid_open_and_incomplete_frames() {
         b"{\"mode\":\"config\",\"config\":\"c\",\"base\":\"dev\",\"candidate\":\"main\"}\n";
     let mut stdout = Vec::new();
     serve(root, invalid.as_slice(), &mut stdout).unwrap();
-    assert!(
-        serde_json::from_slice::<Result<serde_json::Value, String>>(&stdout)
-            .unwrap()
-            .is_err()
-    );
+    replies(&stdout, &[false]);
     assert!(
         serve(root, invalid[..invalid.len() - 1].as_ref(), Vec::new())
             .unwrap_err()
@@ -190,14 +226,8 @@ fn history_sessions_reject_symbolic_inputs_and_endpoints_without_invoking_git() 
         &mut output,
     )
     .unwrap();
-    let replies: Vec<Result<serde_json::Value, String>> = std::str::from_utf8(&output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies = replies(&output, &[true, false, false, false, true]);
     assert_eq!(replies[0], Ok(serde_json::json!({"bound":false})));
-    assert!(replies[1].is_err());
-    assert!(replies[2].is_err());
     assert!(
         replies[3]
             .as_ref()
@@ -216,14 +246,8 @@ fn evidence_frames_keep_original_decoding_and_transport_limits() {
     );
     let mut output = Vec::new();
     chrono_harness::judge_evidence::serve(input.as_bytes(), &mut output).unwrap();
-    let replies: Vec<Result<serde_json::Value, String>> = std::str::from_utf8(&output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert!(replies[0].is_err());
-    assert_eq!(replies[1], Ok(serde_json::json!(26)));
-    assert!(replies[2].is_err());
+    let transport = replies(&output, &[false, true, false]);
+    assert_eq!(transport[1], Ok(serde_json::json!(26)));
     let mut output = Vec::new();
     let query = concat!(
         "{\"operation\":\"validate-schedule\",\"bindings\":[]}\n",
@@ -231,11 +255,7 @@ fn evidence_frames_keep_original_decoding_and_transport_limits() {
         "{\"operation\":\"full-execution-units\",\"profile\":{\"schema_version\":4,\"execution_units\":{}}}\n"
     );
     chrono_harness::judge_evidence::serve(query.as_bytes(), &mut output).unwrap();
-    let replies: Vec<Result<serde_json::Value, String>> = std::str::from_utf8(&output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let replies = replies(&output, &[false, true, false]);
     assert!(
         replies[0]
             .as_ref()
@@ -243,13 +263,12 @@ fn evidence_frames_keep_original_decoding_and_transport_limits() {
             .contains("no configured judges")
     );
     assert_eq!(replies[1], Ok(serde_json::Value::Null));
-    assert!(replies[2].is_err());
     assert!(chrono_harness::judge_evidence::serve(b"{}".as_slice(), Vec::new()).is_err());
 }
 
 #[test]
 fn registration_queries_bind_fixed_documents_and_keep_collection_and_environment_errors() {
-    use serde_json::{Value, json};
+    use serde_json::json;
     let entry = ".chrono-harness/config.json";
     let mut input = Vec::new();
     let definition = json!({
@@ -269,11 +288,7 @@ fn registration_queries_bind_fixed_documents_and_keep_collection_and_environment
     }
     let mut output = Vec::new();
     chrono_harness::judge_evidence::serve(input.as_slice(), &mut output).unwrap();
-    let rows: Vec<Result<Value, String>> = serde_json::Deserializer::from_slice(&output)
-        .into_iter()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(rows.len(), 6);
+    let rows = replies(&output, &[true, false, false, false, false, true]);
     assert_eq!(
         rows[0],
         Ok(json!({"entry_path":entry,"effective_path":entry,"selection":null}))
@@ -284,16 +299,13 @@ fn registration_queries_bind_fixed_documents_and_keep_collection_and_environment
             .unwrap_err()
             .contains("missing configuration entry")
     );
-    assert!(rows[2].is_err());
-    assert!(rows[3].is_err());
-    assert!(rows[4].is_err());
     assert_eq!(rows[5], Ok(json!(["CI_TOKEN"])));
 }
 
 #[test]
 fn scoped_git_endpoints_validate_collection_inputs_before_running_git() {
     use serde_json::{Value, json};
-    fn exchange(requests: &[Value]) -> Vec<Result<Value, String>> {
+    fn exchange(requests: &[Value], success: &[bool]) -> Vec<Result<Value, String>> {
         let mut frames = Vec::new();
         for request in requests {
             serde_json::to_writer(&mut frames, request).unwrap();
@@ -306,20 +318,20 @@ fn scoped_git_endpoints_validate_collection_inputs_before_running_git() {
             &mut output,
         )
         .unwrap();
-        serde_json::Deserializer::from_slice(&output)
-            .into_iter()
-            .collect::<Result<_, _>>()
-            .unwrap()
+        replies(&output, success)
     }
     let candidate = "a".repeat(40);
-    let results = exchange(&[
-        json!({"mode":"scoped","config":null,"base":null,"candidate":candidate}),
-        json!({"op":"tree-entries","endpoint":"base"}),
-        json!({"op":"registry-at","endpoint":"candidate","config":"../outside"}),
-        json!({"op":"blob-batch","endpoint":"candidate","paths":["../outside"]}),
-        json!({"op":"blob-batch","endpoint":"base","paths":[]}),
-        json!({"op":"observation"}),
-    ]);
+    let results = exchange(
+        &[
+            json!({"mode":"scoped","config":null,"base":null,"candidate":candidate}),
+            json!({"op":"tree-entries","endpoint":"base"}),
+            json!({"op":"registry-at","endpoint":"candidate","config":"../outside"}),
+            json!({"op":"blob-batch","endpoint":"candidate","paths":["../outside"]}),
+            json!({"op":"blob-batch","endpoint":"base","paths":[]}),
+            json!({"op":"observation"}),
+        ],
+        &[true, false, false, false, false, true],
+    );
     assert_eq!(results[0], Ok(json!({"bound":false})));
     assert!(
         results[1]
@@ -327,7 +339,6 @@ fn scoped_git_endpoints_validate_collection_inputs_before_running_git() {
             .unwrap_err()
             .contains("no base endpoint")
     );
-    assert!(results[2].is_err() && results[3].is_err());
     assert!(
         results[4]
             .as_ref()
@@ -335,8 +346,10 @@ fn scoped_git_endpoints_validate_collection_inputs_before_running_git() {
             .contains("no base endpoint")
     );
     assert_eq!(results[5], Ok(Value::Null));
-    let invalid = exchange(&[
-        json!({"mode":"prepared-collection","config":"c","base":candidate,"candidate":candidate,"context":"c","scope":{"kind":"unit","unit":"test"},"judge":"ci"}),
-    ]);
-    assert!(invalid[0].is_err());
+    exchange(
+        &[
+            json!({"mode":"prepared-collection","config":"c","base":candidate,"candidate":candidate,"context":"c","scope":{"kind":"unit","unit":"test"},"judge":"ci"}),
+        ],
+        &[false],
+    );
 }
