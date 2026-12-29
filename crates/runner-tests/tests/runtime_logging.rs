@@ -172,6 +172,16 @@ fn every_session_describes_each_site_before_using_its_ids() {
 
 #[test]
 fn trace_keeps_write_then_flush_errors_after_invalid_acknowledgment() {
+    // The original protocol error takes precedence over the child exit code.
+    // Require an independent observation from the double after it checks EOF.
+    if !chrono_test_process::run_isolated_test(
+        "trace_keeps_write_then_flush_errors_after_invalid_acknowledgment",
+        "CHRONO_TEST_TRACE_ACK",
+        &[],
+        true,
+    ) {
+        return;
+    }
     use std::io::{self, Write};
     struct Sink(bool);
     impl Write for Sink {

@@ -168,7 +168,16 @@ fn trace(input: &mut impl BufRead) -> u8 {
                         }})
                     );
                     send(json!("ready"));
-                    assert!(input.fill_buf().unwrap().is_empty());
+                    let remaining = input.fill_buf().unwrap();
+                    assert!(
+                        remaining.is_empty(),
+                        "unexpected frame after rejection: {remaining:?}"
+                    );
+                    eprintln!(
+                        "{}{}",
+                        chrono_test_process::OBSERVATION_PREFIX,
+                        json!({"after_invalid_ack":remaining})
+                    );
                     return 2;
                 }
                 if reason == Some("observed before session disconnect") {
