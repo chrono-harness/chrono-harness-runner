@@ -171,6 +171,50 @@ fn every_session_describes_each_site_before_using_its_ids() {
 }
 
 #[test]
+fn trace_keeps_write_then_flush_errors_after_invalid_acknowledgment() {
+    use std::io::{self, Write};
+    struct Sink(bool);
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let row: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(row["event"], "runner.output_publication_failed");
+            assert_eq!(row["error"]["error"]["code"], "E_OUTPUT_PUBLISH");
+            assert!(!self.0);
+            self.0 = true;
+            Err(io::Error::other("write before invalid acknowledgment"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if self.0 {
+                return Err(io::Error::from_raw_os_error(5));
+            }
+            Ok(())
+        }
+    }
+    let output = chrono_harness::CliOutput {
+        exit_code: 1,
+        stdout: "business".into(),
+        stderr: String::new(),
+    };
+    let mut full = &mut [][..];
+    let failure = chrono_harness::publish_output(&output, &mut full, Sink(false)).unwrap_err();
+    assert_eq!(failure.record().error.code, "E_OUTPUT_PUBLISH");
+    let related: Vec<_> = failure.related().collect();
+    assert_eq!(related.len(), 3);
+    let native = |i: usize| {
+        let (role, cause) = related[i];
+        assert_eq!(role, "diagnostic_publication");
+        assert_eq!(cause.error_node().code, "E_LOG_PROTOCOL");
+        cause.source().unwrap().downcast_ref::<io::Error>().unwrap()
+    };
+    assert_eq!(
+        native(0).to_string(),
+        "missing diagnostic trace acknowledgment"
+    );
+    assert_eq!(native(1).to_string(), "write before invalid acknowledgment");
+    assert_eq!(native(2).raw_os_error(), Some(5));
+}
+
+#[test]
 fn trace_exit_disagreement_follows_the_original_writer_error() {
     use std::io::{self, Write};
     use std::os::unix::process::ExitStatusExt;

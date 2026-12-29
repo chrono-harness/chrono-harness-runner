@@ -149,6 +149,28 @@ fn trace(input: &mut impl BufRead) -> u8 {
             let ack = receive(input);
             if ack != "ok" {
                 let reason = ack.pointer("/error/message").and_then(Value::as_str);
+                if reason == Some("write before invalid acknowledgment") {
+                    assert_eq!(
+                        ack,
+                        json!({"error":{
+                            "native_code":null, "kind":"Other", "custom_source":true,
+                            "message":"write before invalid acknowledgment"
+                        }})
+                    );
+                    send(json!("flush"));
+                    let flushed = receive(input);
+                    let error = io::Error::from_raw_os_error(5);
+                    assert_eq!(
+                        flushed,
+                        json!({"error":{
+                            "native_code":5, "kind":format!("{:?}",error.kind()),
+                            "custom_source":false, "message":error.to_string()
+                        }})
+                    );
+                    send(json!("ready"));
+                    assert!(input.fill_buf().unwrap().is_empty());
+                    return 2;
+                }
                 if reason == Some("observed before session disconnect") {
                     return 2;
                 }
