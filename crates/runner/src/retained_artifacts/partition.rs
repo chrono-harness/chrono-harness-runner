@@ -892,27 +892,33 @@ impl Inventory {
         fs::remove_dir(directory).map_err(|e| e.to_string())
     }
 
-    fn path_metadata_occupied(&self, directory: &Path, path: &str) -> Result<bool, String> {
-        let address: Address = self
-            .read_metadata(&no_symlink_parents(directory, "address.json")?)?
-            .ok_or("path metadata declaration missing")?;
-        if address.path != path {
-            return Err("path metadata identity differs".into());
-        }
-        if address.output.is_some() {
-            return Ok(true);
-        }
+    // verus-boundary 915785f88303572da1d3dc031c01e0a67f3313a872ecc07c7227e27fcca978a4 Project ReadDir in iteration order to the first foreign OsStr or the first I/O error, without consuming later entries.
+    fn other_member(directory: &Path, marker: &str) -> Result<bool, String> {
         for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
-            if entry.map_err(|e| e.to_string())?.file_name() != "address.json" {
+            if entry.map_err(|e| e.to_string())?.file_name() != marker {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
+    // verus-boundary 5eaad71f9e634becd683cd22a4e110937b58976f9d1c2a840a02bacaf4195058 Bind the on-disk address, output presence and lazy directory scan to path_occupied.
+    fn path_metadata_occupied(&self, directory: &Path, path: &str) -> Result<bool, String> {
+        let address =
+            self.read_metadata::<Address>(&no_symlink_parents(directory, "address.json")?)?;
+        verified::path_occupied(
+            path,
+            address
+                .as_ref()
+                .map(|a| (a.path.as_str(), a.output.is_some())),
+            || Self::other_member(directory, "address.json"),
+        )
+    }
+
     // Only the owner can publish into this namespace. The name carries both
     // physical identities, including across interruption after unlinking the
     // marker. No replacement directory at the original address is touched.
+    // verus-boundary e8a2a41eedddc588e302e0918935b31d2e99d32b365956d549c892c036feb607 Decode the native retiring name and marker under the directory lease. Bind identity reads to retirement_entry, location and digest checks to declaration_location and retired_mapping, and each dispose_entry to retire_metadata.
     fn finish_metadata_retirement(
         &self,
         pending: &Path,
@@ -942,74 +948,90 @@ impl Inventory {
         let marker_id = fields
             .next()
             .ok_or("retiring path marker identity missing")?;
-        if fields.next().is_some()
-            || path_digest.len() != 64
-            || !path_digest.bytes().all(|b| b.is_ascii_hexdigit())
-            || !marker_id
+        let valid = fields.next().is_none()
+            && path_digest.len() == 64
+            && path_digest.bytes().all(|b| b.is_ascii_hexdigit())
+            && marker_id
                 .strip_suffix(":file")
                 .or_else(|| marker_id.strip_suffix(":directory"))
                 .and_then(|id| id.split_once(':'))
-                .is_some_and(|(dev, ino)| dev.parse::<u64>().is_ok() && ino.parse::<u64>().is_ok())
-            || identity(pending)? != dir_id
-        {
-            return Err("retiring path identity changed".into());
-        }
+                .is_some_and(|(dev, ino)| dev.parse::<u64>().is_ok() && ino.parse::<u64>().is_ok());
+        verified::retirement_entry(
+            valid,
+            || identity(pending),
+            dir_id,
+            "retiring path identity changed",
+        )?;
         let parent = pending.parent().ok_or("retiring metadata parent")?;
-        let transient_name = format!("removal-{path_digest}");
-        let marker_name =
-            if marker_id.ends_with(":directory") && parent == self.directory.join("paths") {
-                transient_name.as_str()
-            } else if parent == self.directory.join("roles") {
-                "record.json"
-            } else if parent == self.directory.join("paths") {
-                "address.json"
-            } else {
-                return Err("unknown metadata retirement namespace".into());
-            };
+        let transient = marker_id
+            .ends_with(":directory")
+            .then(|| format!("removal-{path_digest}"));
+        let marker_name = verified::retirement_marker(
+            parent == self.directory.join("paths"),
+            parent == self.directory.join("roles"),
+            transient.as_deref(),
+        )?;
         let marker = pending.join(marker_name);
         let mut has_marker = false;
         for entry in fs::read_dir(pending).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            if entry.file_name() != marker_name || identity(&marker)? != marker_id {
-                return Err("retiring metadata contains an unknown or replaced member".into());
-            }
+            verified::retirement_entry(
+                entry.file_name() == marker_name,
+                || identity(&marker),
+                marker_id,
+                "retiring metadata contains an unknown or replaced member",
+            )?;
             has_marker = true;
         }
         if has_marker {
-            let matches = if marker_name == transient_name {
+            let matches = if Some(marker_name) == transient.as_deref() {
                 self.empty_removal_marker(pending, marker_name)?
             } else if marker_name == "record.json" {
                 self.read_metadata::<Role>(&marker)?.is_some_and(|role| {
-                    role.schema == "chrono-retained-role/v2"
-                        && role.volume_attachment == self.volume_attachment
-                        && role.directory_identity == dir_id
-                        && role.ids.is_empty()
-                        && role.attached.is_empty()
-                        && sha256(role.role.as_bytes()) == path_digest
+                    verified::retired_mapping(
+                        role.schema != "chrono-retained-role/v2"
+                            || declarations::declaration_location(
+                                dir_id,
+                                &role.directory_identity,
+                                role.volume_attachment.as_deref(),
+                                self.volume_attachment.as_deref(),
+                            )
+                            .is_err()
+                            || !role.ids.is_empty()
+                            || !role.attached.is_empty(),
+                        || sha256(role.role.as_bytes()),
+                        path_digest,
+                    )
                 })
             } else {
                 self.read_metadata::<Address>(&marker)?
                     .is_some_and(|address| {
-                        address.output.is_none() && sha256(address.path.as_bytes()) == path_digest
+                        verified::retired_mapping(
+                            address.output.is_some(),
+                            || sha256(address.path.as_bytes()),
+                            path_digest,
+                        )
                     })
             };
             if !matches {
                 return Err("retiring metadata mapping differs".into());
             }
-            if !self.metadata_step_available(*nodes) {
+            if verified::retire_metadata(nodes, self.metadata_step_available(*nodes), || {
+                crate::artifact_disposal::dispose_entry(pending, marker_name, marker_id, || {
+                    self.stable(&gate)
+                })
+            })?
+            .is_none()
+            {
                 return Ok(false);
             }
-            crate::artifact_disposal::dispose_entry(pending, marker_name, marker_id, || {
-                self.stable(&gate)
-            })?;
-            *nodes += 1;
         }
-        if !self.metadata_step_available(*nodes) {
-            return Ok(false);
-        }
-        crate::artifact_disposal::dispose_entry(parent, name, dir_id, || self.stable(&gate))?;
-        *nodes += 1;
-        Ok(true)
+        Ok(
+            verified::retire_metadata(nodes, self.metadata_step_available(*nodes), || {
+                crate::artifact_disposal::dispose_entry(parent, name, dir_id, || self.stable(&gate))
+            })?
+            .is_some(),
+        )
     }
 
     // verus-boundary abb9130cad7a51e9e848a1ae06fa9e9c1674a56e0b4f6162135a7d46bbe4550b Supply the live allowance and monotonic clock to metadata_step after the node check.
@@ -1056,30 +1078,30 @@ impl Inventory {
         })
     }
 
-    fn stage_removal_scope(&self, directory: &Path, nodes: &mut usize) -> Result<bool, String> {
-        let name = self.removal_marker(directory)?;
+    // verus-boundary 2da7204aad832b1f0a9ff9750b359c6685fe6a5c8a54fedb135cc6c08e32714c Supply the exclusive lease, live address and marker observations to removable_scope and detach_path_metadata.
+    fn stage_removal_scope(
+        &self,
+        directory: &Path,
+        name: &str,
+        nodes: &mut usize,
+    ) -> Result<bool, String> {
         let Some(gate) = DirectoryLease::acquire_local(directory, true, None)? else {
             return Ok(false);
         };
-        if directory
-            .join("address.json")
-            .try_exists()
-            .map_err(|e| e.to_string())?
-        {
+        if !verified::removable_scope(
+            directory
+                .join("address.json")
+                .try_exists()
+                .map_err(|e| e.to_string())?,
+            || self.empty_removal_marker(directory, name),
+            || Self::other_member(directory, name),
+        )? {
             return Ok(false);
-        }
-        if !self.empty_removal_marker(directory, &name)? {
-            return Err("path address declaration missing".into());
-        }
-        for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
-            if entry.map_err(|e| e.to_string())?.file_name() != name.as_str() {
-                return Ok(false);
-            }
         }
         Ok(self
             .detach_path_metadata(
                 directory,
-                &name,
+                name,
                 name.strip_prefix("removal-").unwrap(),
                 &gate,
                 nodes,
@@ -1087,9 +1109,11 @@ impl Inventory {
             .is_some())
     }
 
+    // verus-boundary aa809096a62514125bb9a45bf72d88c7b15fd4d1618471ca3df66547eeff94f1 Bind marker promotion, creation time and lock-protected rechecks to removal_marker_empty, path_expired, retirement_identity and detach_vacant.
     fn stage_empty_path(
         &self,
         directory: &Path,
+        transient: &str,
         observed: u64,
         nodes: &mut usize,
     ) -> Result<bool, String> {
@@ -1099,10 +1123,9 @@ impl Inventory {
         let dir_id = identity(directory)?;
         let marker = directory.join("address.json");
         if !marker.try_exists().map_err(|e| e.to_string())? {
-            return self.stage_removal_scope(directory, nodes);
+            return self.stage_removal_scope(directory, transient, nodes);
         }
-        let transient = self.removal_marker(directory)?;
-        if self.empty_removal_marker(directory, &transient)? {
+        if self.empty_removal_marker(directory, transient)? {
             // A promotion interrupted after publishing its durable address can
             // leave the former empty marker. The live publisher's lease wins.
             let Some(gate) = DirectoryLease::acquire_local(directory, true, None)? else {
@@ -1112,12 +1135,12 @@ impl Inventory {
                 .read_metadata(&marker)?
                 .ok_or("promoted address missing")?;
             if self.path_directory(&current.path)? != directory
-                || !self.empty_removal_marker(directory, &transient)?
+                || !self.empty_removal_marker(directory, transient)?
             {
                 return Err("promoted removal scope identity changed".into());
             }
-            let id = identity(&directory.join(&transient))?;
-            crate::artifact_disposal::dispose_entry(directory, &transient, &id, || {
+            let id = identity(&directory.join(transient))?;
+            crate::artifact_disposal::dispose_entry(directory, transient, &id, || {
                 self.stable(&gate)
             })?;
             *nodes += 1;
@@ -1127,43 +1150,37 @@ impl Inventory {
         let initial_address: Address = self
             .read_metadata(&marker)?
             .ok_or("path address declaration missing")?;
-        if self.path_directory(&initial_address.path)? != directory {
-            return Err("path declaration address changed".into());
-        }
-        if initial_address.output.is_some() {
-            return Ok(false);
-        }
-        let deadline = match initial_address.metadata_expires {
-            Some(deadline) => deadline,
-            None => {
-                // Older markers only have the directory's birth time. A zero
-                // window also works on file systems that lack birth times.
-                let keep = self
-                    .policy
-                    .metadata_keep_seconds
-                    .min(self.policy.max_lifetime_seconds.unwrap_or(u64::MAX));
-                if keep == 0 {
-                    0
-                } else {
-                    fs::symlink_metadata(directory)
-                        .and_then(|entry| entry.created())
-                        .map_err(|e| e.to_string())?
-                        .duration_since(UNIX_EPOCH)
-                        .map_err(|e| e.to_string())?
-                        .as_secs()
-                        .saturating_add(keep)
-                }
-            }
-        };
-        if observed < deadline {
+        if !verified::path_expired(
+            self.path_directory(&initial_address.path)? == directory,
+            initial_address.output.is_some(),
+            initial_address.metadata_expires,
+            observed,
+            declarations::metadata_expiry(
+                0,
+                self.policy.metadata_keep_seconds,
+                self.policy.max_lifetime_seconds,
+            ),
+            || {
+                Ok(fs::symlink_metadata(directory)
+                    .and_then(|entry| entry.created())
+                    .map_err(|e| e.to_string())?
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|e| e.to_string())?
+                    .as_secs())
+            },
+        )? {
             return Ok(false);
         }
         let Some(gate) = DirectoryLease::acquire_local(directory, true, None)? else {
             return Ok(false);
         };
-        if identity(directory)? != dir_id || identity(&marker)? != marker_id {
-            return Err("path identity changed during exclusion".into());
-        }
+        verified::retirement_identity(
+            identity(directory),
+            &dir_id,
+            || identity(&marker),
+            &marker_id,
+            "path identity changed during exclusion",
+        )?;
         Ok(self
             .detach_empty_path(directory, &initial_address.path, &gate, nodes)?
             .is_some())
@@ -1193,7 +1210,7 @@ impl Inventory {
         )
     }
 
-    // verus-boundary 914ee0c4ddf63d0cc7fcf6857379349c557bfc5a8c4086b21af1143e5ef18dd1 Build the pending pathname and bind retire_metadata, charge_before and retirement_identity to lease checks, physical IDs and atomic publication.
+    // verus-boundary ae7e4e3cee2ec32af4aa6acc75f9c2f6dd34879d302cba42aa7c944ac1ed6c32 Build the pending pathname and bind retire_metadata, charge_before and retirement_identity to lease checks, physical IDs and atomic publication.
     fn detach_path_metadata(
         &self,
         directory: &Path,
@@ -1222,6 +1239,7 @@ impl Inventory {
                         &dir_id,
                         || identity(&marker),
                         &marker_id,
+                        "empty path identity changed before retirement",
                     ),
                     || {
                         crate::artifact_disposal::publish_entry(directory, &pending)?;
@@ -1235,6 +1253,7 @@ impl Inventory {
     // Stream the registered hash tree bottom-up. Revalidate each mapping in
     // its own bounded round. A queued directory retains its marker until the
     // owner can finish it; the queue also covers a previous interrupted pass.
+    // verus-boundary 12571d8fbe3a81969c709f1bb27f95c407dd1abb3e180f6cd923ed99a3fc0901 Traverse native directories bottom up, supplying actual names to skip_path_entry and forwarding metadata_result observations and I/O errors to the sweep and observer.
     fn sweep_path_metadata(
         &self,
         sweep: &mut SweepReport,
@@ -1244,36 +1263,16 @@ impl Inventory {
         let root = no_symlink_parents(&self.directory, "paths")?;
         let mut record = |scope: &str,
                           path: &Path,
-                          mut round: Result<Value, String>|
+                          round: Result<(Value, bool), String>|
          -> Result<(), String> {
             let address = path
                 .strip_prefix(&self.directory)
                 .map_err(|e| e.to_string())?
                 .to_string_lossy();
-            // Detaching the canonical address leaves actual bytes in custody.
-            // Only removal of the pending directory discharges that obligation.
-            if let Ok(original) = &mut round {
-                if scope == "paths"
-                    && original["disposed"]
-                        .as_array()
-                        .is_some_and(|v| !v.is_empty())
-                {
-                    original["disposed"] = json!([]);
-                    original["retirement_pending"] = json!(true);
-                }
-            }
             if let Some(observer) = observer.as_deref_mut() {
                 let row = match &round {
-                    Ok(round)
-                        if round["retirement_pending"] != true
-                            && round["disposed"].as_array().is_some_and(|v| v.is_empty())
-                            && round["accounting_errors"]
-                                .as_array()
-                                .is_some_and(|v| v.is_empty()) =>
-                    {
-                        None
-                    }
-                    Ok(round) => Some(
+                    Ok((_, false)) => None,
+                    Ok((round, true)) => Some(
                         json!({"kind":"round","namespace":scope,"address":address,"original":round}),
                     ),
                     Err(error) => Some(
@@ -1284,33 +1283,21 @@ impl Inventory {
                     observer(&row)?;
                 }
             }
-            sweep.round(scope, &address, round)
+            sweep.round(scope, &address, round.map(|(original, _)| original))
         };
         let mut stack = Vec::new();
         match fs::read_dir(&root) {
-            Ok(entries) => stack.push((root.clone(), entries)),
+            Ok(entries) => stack.push((root.clone(), entries, None)),
             Err(error) => record("paths", &root, Err(error.to_string()))?,
         }
-        while let Some((_, entries)) = stack.last_mut() {
+        while let Some((_, entries, removal)) = stack.last_mut() {
             match entries.next() {
                 Some(Ok(entry)) => {
                     let child = entry.path();
                     let name = entry.file_name();
-                    if child.parent() == Some(root.as_path())
-                        && name.to_str().is_some_and(|s| s.starts_with("retiring-"))
-                    {
-                        continue;
-                    }
-                    if child.parent() != Some(root.as_path())
-                        && name.to_str()
-                            == Some(
-                                &self
-                                    .removal_marker(child.parent().ok_or("path address parent")?)?,
-                            )
-                    {
-                        continue;
-                    }
-                    if name == "address.json" || name == "address.pending" {
+                    if name.to_str().is_some_and(|s| {
+                        verified::skip_path_entry(s, removal.as_deref(), s.starts_with("retiring-"))
+                    }) {
                         continue;
                     }
                     let child_directory = (|| {
@@ -1329,22 +1316,25 @@ impl Inventory {
                         fs::read_dir(verified).map_err(|e| e.to_string())
                     })();
                     match child_directory {
-                        Ok(entries) => stack.push((child, entries)),
+                        Ok(entries) => {
+                            let marker = self.removal_marker(&child)?;
+                            stack.push((child, entries, Some(marker)));
+                        }
                         Err(error) => record("paths", &child, Err(error))?,
                     }
                 }
                 Some(Err(error)) => {
-                    let (path, _) = stack.pop().unwrap();
+                    let (path, _, _) = stack.pop().unwrap();
                     record("paths", &path, Err(error.to_string()))?;
                 }
                 None => {
-                    let (path, _) = stack.pop().unwrap();
-                    if path != root {
+                    let (path, _, removal) = stack.pop().unwrap();
+                    if let Some(marker) = removal {
                         record(
                             "paths",
                             &path,
-                            self.metadata_round(|nodes| {
-                                self.stage_empty_path(&path, observed, nodes)
+                            self.metadata_round(true, |nodes| {
+                                self.stage_empty_path(&path, &marker, observed, nodes)
                             }),
                         )?;
                     }
@@ -1369,7 +1359,9 @@ impl Inventory {
                     record(
                         "retiring-paths",
                         &path,
-                        self.metadata_round(|nodes| self.finish_metadata_retirement(&path, nodes)),
+                        self.metadata_round(false, |nodes| {
+                            self.finish_metadata_retirement(&path, nodes)
+                        }),
                     )?;
                 }
                 Err(error) => record("retiring-paths", &root, Err(error.to_string()))?,
@@ -1378,6 +1370,7 @@ impl Inventory {
         Ok(())
     }
 
+    // verus-boundary a830f0b2878d6e0bb63b02421f7ad5ae54a4fa2b3524178d6b8c1ffc7373520d Bind the live object to unreferenced_object and metadata_step, recheck detach_vacant under exclusive lease, and deliver the actual path cursor to prune_checkpoint.
     fn prune_object(
         &self,
         id: &str,
@@ -1390,12 +1383,13 @@ impl Inventory {
             return Ok(());
         };
         let mut record = self.read_object(id, &directory)?;
-        if record.output.is_some()
-            || !record.incoming.is_empty()
-            || !record.roles.is_empty()
-            || !record.retired_leases.is_empty()
-            || self.directory.join(id).exists()
-        {
+        if !verified::unreferenced_object(
+            record.output.is_some(),
+            record.incoming.len(),
+            record.roles.len(),
+            record.retired_leases.len(),
+            || self.directory.join(id).exists(),
+        ) {
             return Ok(());
         }
         let deadline =
@@ -1414,20 +1408,16 @@ impl Inventory {
         }
         let previous_deadline = record.metadata_expires;
         record.metadata_expires = deadline;
-        let initial_prune_path = record.prune_path.clone();
-        while let Some(path) = record.prune_path.clone() {
-            if *nodes + 4 > self.policy.max_nodes_per_round
-                || !self.metadata_room()
-                || self.round_began.get().unwrap().elapsed().as_millis()
-                    >= self.policy.max_millis_per_round as u128
-            {
+        let mut advanced = false;
+        while let Some(path) = record.prune_path.as_mut() {
+            // A visit needs room for detach, marker removal and rmdir.
+            if !self.metadata_step_available(nodes.saturating_add(3)) {
                 break;
             }
             *nodes += 1;
-            let path_directory = self.path_directory(&path)?;
-            let next = path.rsplit_once('/').map(|(parent, _)| parent.to_owned());
+            let path_directory = self.path_directory(path)?;
             match fs::symlink_metadata(&path_directory) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => record.prune_path = next,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                 Err(e) => return Err(e.to_string()),
                 Ok(_) => {
                     // A populated ancestor cannot be removed. Observe it under
@@ -1438,11 +1428,12 @@ impl Inventory {
                     else {
                         break;
                     };
-                    let occupied = self.path_metadata_occupied(&path_directory, &path)?;
+                    let occupied = self.path_metadata_occupied(&path_directory, path)?;
                     self.stable(&observation)?;
                     drop(observation);
                     if occupied {
                         record.prune_path = None;
+                        advanced = true;
                         break;
                     }
                     let Some(path_gate) =
@@ -1453,7 +1444,7 @@ impl Inventory {
                     // The shared observation may already be stale. Recheck the
                     // actual mapping and members under the original exclusion.
                     let Some(pending) =
-                        self.detach_empty_path(&path_directory, &path, &path_gate, nodes)?
+                        self.detach_empty_path(&path_directory, path, &path_gate, nodes)?
                     else {
                         break;
                     };
@@ -1461,24 +1452,32 @@ impl Inventory {
                     // The pending name now owns any work left by this pass or
                     // an interruption, even after the object cursor is retired.
                     self.finish_metadata_retirement(&pending, nodes)?;
-                    record.prune_path = next;
                 }
             }
+            advanced = true;
+            match path.rfind('/') {
+                Some(end) => path.truncate(end),
+                None => record.prune_path = None,
+            }
         }
-        if record.prune_path.is_none() && *nodes + 3 <= self.policy.max_nodes_per_round {
-            self.remove_metadata_directory(&directory, &gate, &["record.json", "record.pending"])?;
-            *nodes += 3;
-            retired.push(id.to_owned());
-        } else if record.prune_path != initial_prune_path
-            || record.metadata_expires != previous_deadline
-        {
-            // Missing path declarations are recoverable from the old cursor:
-            // every resumed step checks its current identity, occupancy and
-            // exclusion again. Persist once when this bounded pass pauses;
-            // completed retirement needs no intermediate record rewrite.
-            self.write_metadata(&directory.join("record.json"), &record)?;
-        }
-        Ok(())
+        verified::prune_checkpoint(
+            record.prune_path.is_some(),
+            *nodes,
+            self.policy.max_nodes_per_round,
+            advanced,
+            record.metadata_expires != previous_deadline,
+            || {
+                self.remove_metadata_directory(
+                    &directory,
+                    &gate,
+                    &["record.json", "record.pending"],
+                )?;
+                *nodes += 3;
+                retired.push(id.to_owned());
+                Ok(())
+            },
+            || self.write_metadata(&directory.join("record.json"), &record),
+        )
     }
     fn prune_role(
         &self,
@@ -1622,11 +1621,12 @@ impl Inventory {
         Ok(errors)
     }
 
-    // verus-boundary 61eecc5d465176d941b43e6a8cf542bebdd7356df02f79b47f67fb7b1b3f6588 Expose the actual budgeted metadata attempt to metadata_result and render the selected fact with the native usage counters.
+    // verus-boundary 20c53708b17d96ae01e53db6f92214d2f0ecf3af6fb82eaaa1e56a005cc34bc8 Render the metadata_result decision and path reporting flag with the original bounded I/O counters.
     fn metadata_round(
         &self,
+        staging: bool,
         action: impl FnOnce(&mut usize) -> Result<bool, String>,
-    ) -> Result<Value, String> {
+    ) -> Result<(Value, bool), String> {
         self.with_round_budget(|| {
             let mut nodes = 0;
             let attempt = action(&mut nodes);
@@ -1634,14 +1634,16 @@ impl Inventory {
                 self.policy.max_metadata_bytes_per_round - self.round_metadata.get().unwrap_or(0),
                 "verified_bytes":0,"removed_logical_bytes":0,
                 "disposed":[],"protected":[],"accounting_errors":[]});
-            let (field, fact) = verified::metadata_result(
+            let ((field, fact), report_path) = verified::metadata_result(
                 attempt,
-                || ("disposed", json!({"kind":"metadata","original":"verified-absent"})),
-                || ("protected", json!({"kind":"metadata","reason":"preserved by existing owner guards or round budget"})),
-                |error| ("accounting_errors", json!({"reason":error,"completion":"not-established"})),
+                staging,
+                || ("retirement_pending", json!(true)),
+                || ("disposed", json!([{"kind":"metadata","original":"verified-absent"}])),
+                || ("protected", json!([{"kind":"metadata","reason":"preserved by existing owner guards or round budget"}])),
+                |error| ("accounting_errors", json!([{"reason":error,"completion":"not-established"}])),
             );
-            round[field] = json!([fact]);
-            Ok(round)
+            round[field] = fact;
+            Ok((round, report_path))
         })
     }
 
@@ -2091,10 +2093,12 @@ impl Inventory {
                     observer(&declaration)?;
                 }
                 let mut round = match namespace {
-                    "transaction-gates" => self.metadata_round(|nodes| {
-                        *nodes = 1;
-                        self.retire_transaction(&address)
-                    }),
+                    "transaction-gates" => self
+                        .metadata_round(false, |nodes| {
+                            *nodes = 1;
+                            self.retire_transaction(&address)
+                        })
+                        .map(|(round, _)| round),
                     // This address came from the declaration namespace, not
                     // an explicit caller selection. Let the same nonblocking
                     // reader refuse non-files, links and oversized metadata.
@@ -2111,9 +2115,11 @@ impl Inventory {
                             self.maintain_round(observed, Some(std::slice::from_ref(&address)))
                         }
                     }
-                    _ => {
-                        self.metadata_round(|nodes| self.prune_role(&entry.path(), observed, nodes))
-                    }
+                    _ => self
+                        .metadata_round(false, |nodes| {
+                            self.prune_role(&entry.path(), observed, nodes)
+                        })
+                        .map(|(round, _)| round),
                 };
                 if let Some(observer) = observer.as_deref_mut() {
                     if let Ok(round) = &mut round {
