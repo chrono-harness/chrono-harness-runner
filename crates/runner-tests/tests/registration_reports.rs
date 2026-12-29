@@ -1,6 +1,9 @@
 //! Exercise the runner's real initial/full execution and reporting with external judges modeled at the process boundary.
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
+#[path = "support/registration_judge.rs"]
+mod registration_judge;
+#[cfg(verus_keep_ghost)]
 use super::policy as report_policy;
 #[cfg(not(verus_keep_ghost))]
 use chrono_harness::verified_status as report_policy;
@@ -10,6 +13,21 @@ use verus_builtin_macros::verus;
 use vstd::{prelude::*, vpanic as panic};
 
 verus! {
+#[cfg(verus_keep_ghost)]
+fn conflicting_sources_keep_their_own_request() {
+    use registration_judge::request_name;
+    proof { reveal_strlit("conflict"); reveal_strlit("broken"); reveal_strlit("named"); }
+    let late = request_name("conflict", "late");
+    let second = request_name("conflict", "second");
+    let wrong_mode = request_name("named", "late");
+    let dependent = request_name("broken", "dependent");
+    proof { reveal_strlit("late"); reveal_strlit("observations"); }
+    assert(late == Some("late"));
+    assert(second == Some("second"));
+    assert(wrong_mode is None);
+    assert(dependent == Some("broken"));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn named_report_fields_preserve_null_over_conflict_and_repeated_values() {
     use report_policy::NamedOutput::*;
@@ -1076,6 +1094,31 @@ fn full_report_missing_responses_and_conflicting_outputs_remain_unresolved() {
     assert_eq!(report["sources"]["/impact"].as_array().unwrap().len(), 2);
     assert_eq!(report["costs"], json!({"unknown":["fixture"]}));
     assert_eq!(report["sources"]["/costs"].as_array().unwrap().len(), 2);
+
+    // A third producer changes both decisions. Its null overrides an earlier
+    // conflict, and its independent cost rules out the first two producers' value.
+    install_report_fixture(
+        &mut h,
+        "conflict",
+        &[("first", vec![]), ("second", vec![]), ("late", vec![])],
+    );
+    let (exit, report) = h.run();
+    assert_eq!(exit, 0, "{report:#}");
+    assert_report_contract(&h, &report);
+    for (field, reason) in [("impact", "supplied null"), ("costs", "conflicting")] {
+        assert_unresolved(&report, field);
+        let key = format!("/{field}");
+        assert!(
+            report["unresolved"][&key]
+                .as_str()
+                .unwrap()
+                .contains(reason)
+        );
+        assert_eq!(
+            report["sources"][&key],
+            json!([0, 1, 2].map(|index| format!("/judges/{index}/response/outputs/{field}")))
+        );
+    }
 }
 
 #[test]

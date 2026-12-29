@@ -1,11 +1,44 @@
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+/// Keep distinct requests for every producer of a conflicting report.
+/// The intentionally broken chain uses a single failure observation.
+pub(crate) fn request_name<'a>(mode: &str, id: &'a str) -> (out: Option<&'a str>)
+    ensures out == if mode@ == "broken"@ && (id@ == "broken"@ || id@ == "dependent"@) {
+        Some("broken")
+    } else if (mode@ == "named"@ && id@ == "observations"@) ||
+        (mode@ == "conflict"@ && (id@ == "first"@ || id@ == "second"@ || id@ == "late"@)) {
+        Some(id)
+    } else { None },
+{
+    if mode == "conflict" && (id == "first" || id == "second" || id == "late") {
+        Some(id)
+    } else if mode == "broken" && (id == "broken" || id == "dependent") {
+        Some("broken")
+    } else if mode == "named" && id == "observations" {
+        Some(id)
+    } else {
+        None
+    }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use chrono_harness::{facts, initial, sha256, wire};
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 use std::{
     fs,
     io::{self, Read, Write},
     process::{Command, ExitCode},
 };
 
+#[cfg(not(verus_keep_ghost))]
 fn observe_checkout(
     reader: &facts::Reader,
     candidate: &wire::Endpoint,
@@ -44,6 +77,7 @@ fn observe_checkout(
     Ok(())
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn run(mode: &str, bytes: &[u8]) -> Result<u8, String> {
     let value = chrono_harness::json(bytes)?;
     if matches!(mode, "chrono-judge/v1" | "chrono-initial-judge/v1") {
@@ -165,14 +199,7 @@ fn run(mode: &str, bytes: &[u8]) -> Result<u8, String> {
     let request: wire::Request = serde_json::from_value(value).map_err(|e| e.to_string())?;
     request.validate()?;
     fs::create_dir_all(".chrono-harness/state").map_err(|e| e.to_string())?;
-    // Separate original requests are retained even when producers disagree.
-    let name = match (mode, request.judge_id.as_str()) {
-        ("named", "observations") => "observations",
-        ("broken", "broken" | "dependent") => "broken",
-        ("conflict", "first") => "first",
-        ("conflict", "second") => "second",
-        _ => return Err("unsupported report consumer".into()),
-    };
+    let name = request_name(mode, &request.judge_id).ok_or("unsupported report consumer")?;
     fs::write(format!(".chrono-harness/state/{name}.request.json"), bytes)
         .map_err(|e| e.to_string())?;
     if mode == "broken" {
@@ -182,7 +209,9 @@ fn run(mode: &str, bytes: &[u8]) -> Result<u8, String> {
         return Ok(9);
     }
     let mut response = request.response(wire::Status::Pass);
-    let outputs = if mode == "conflict" {
+    let outputs = if name == "late" {
+        json!({"impact":null,"costs":{"unknown":["late"]}})
+    } else if mode == "conflict" {
         json!({"impact":{"seeds":[request.judge_id]},"tests":null,"costs":{"unknown":["fixture"]}})
     } else {
         // Observe the actual fixture executable without a host interpreter dependency.
@@ -228,6 +257,7 @@ fn run(mode: &str, bytes: &[u8]) -> Result<u8, String> {
     Ok(0)
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.as_slice() == ["--version"] {
