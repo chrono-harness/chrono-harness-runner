@@ -393,6 +393,120 @@ pub fn admit_artifact(path: &str, relative: Result<(), String>) -> (out: Result<
     relative
 }
 
+pub(crate) open spec fn directory_ending(path: &str) -> bool {
+    path.spec_bytes().len() > 0 && path.spec_bytes().last() == 47
+}
+
+/// The path error wins over a missing final separator, even for an empty path.
+pub(crate) fn artifact_directory(path: &str, admitted: Result<(), String>, error: &str)
+    -> (out: Result<(), String>)
+    ensures if admitted is Err || directory_ending(path) { out == admitted }
+        else { out is Err && out->Err_0@ == error@ },
+{
+    admitted?;
+    let bytes = path.as_bytes();
+    if bytes.len() == 0 || bytes[bytes.len()-1] != 47 { return Err(error.to_string()); }
+    Ok(())
+}
+
+pub(crate) open spec fn upload_error(path: &str, admitted: Result<(), String>) -> Option<Seq<char>> {
+    if admitted is Err { Some(admitted->Err_0@) }
+    else if directory_ending(path) { None }
+    else { Some("artifact directory must end /"@) }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn member_result<F: FnOnce(&str) -> Result<(), String>>(
+    path: &str, source: &str, destination: &str, validate: F, out: Result<String, String>,
+) -> bool {
+    if !byte_prefix(path.spec_bytes(), source.spec_bytes()) {
+        out is Err && out->Err_0@ == "original evidence outside selected native upload root"@
+    } else {
+        exists|tail: &str, result: Result<(), String>|
+            tail.spec_bytes() == path.spec_bytes().skip(source.spec_bytes().len() as int)
+            && #[trigger] validate.ensures((tail,), result)
+            && match result {
+                Err(e) => out == Err::<String, String>(e),
+                Ok(()) => out is Ok && out->Ok_0@ == destination@ + tail@,
+            }
+    }
+}
+
+/// Validate the logical address first. A local read never consults either root.
+pub(crate) fn mapped_path<A, F>(path: &str, mapping: Option<(&str, &str)>, artifact: A, relative: F)
+    -> (out: Result<String, String>)
+    where A: Fn(&str) -> Result<(), String>, F: FnOnce(&str) -> Result<(), String>,
+    requires forall|s: &str| artifact.requires((s,)), forall|s: &str| relative.requires((s,)),
+    ensures exists|p: Result<(), String>| #[trigger] artifact.ensures((path,), p)
+        && match p {
+            Err(e) => out == Err::<String, String>(e),
+            Ok(()) => match mapping {
+                None => out is Ok && out->Ok_0@ == path@,
+                Some((src, dst)) => exists|a: Result<(), String>| #[trigger] artifact.ensures((src,), a)
+                    && match upload_error(src, a) {
+                        Some(e) => out is Err && out->Err_0@ == e,
+                        None => exists|b: Result<(), String>| #[trigger] artifact.ensures((dst,), b)
+                            && match upload_error(dst, b) {
+                                Some(e) => out is Err && out->Err_0@ == e,
+                                None => member_result(path, src, dst, relative, out),
+                            },
+                    },
+            },
+        },
+{
+    let p = artifact(path);
+    assert(artifact.ensures((path,), p));
+    p?;
+    let Some((src, dst)) = mapping else { return Ok(path.to_string()); };
+    let a = artifact(src);
+    assert(artifact.ensures((src,), a));
+    artifact_directory(src, a, "artifact directory must end /")?;
+    let b = artifact(dst);
+    assert(artifact.ensures((dst,), b));
+    artifact_directory(dst, b, "artifact directory must end /")?;
+    move_member(path, src, dst, relative)
+}
+
+/// Split only at the final slash of the exact source prefix. The relative
+/// member has its own admission rule, independent of the two upload roots.
+fn move_member<F>(path: &str, source: &str, destination: &str, validate: F)
+    -> (out: Result<String, String>)
+    where F: FnOnce(&str) -> Result<(), String>,
+    requires directory_ending(source), forall|s: &str| validate.requires((s,)),
+    ensures member_result(path, source, destination, validate, out),
+{
+    let bytes = path.as_bytes();
+    let prefix = source.as_bytes();
+    if !literal_prefix(bytes, prefix) {
+        return Err("original evidence outside selected native upload root".to_string());
+    }
+    let slash = prefix.len() - 1;
+    proof {
+        assert(prefix@[slash as int] == 47);
+        assert(bytes@.take(prefix@.len() as int)[slash as int] == bytes@[slash as int]);
+        assert(bytes@[slash as int] == 47);
+        vstd::utf8::encode_utf8_valid_utf8(path@);
+        vstd::utf8::is_char_boundary_iff_not_is_continuation_byte(bytes@, slash as int);
+        assert(!vstd::utf8::is_continuation_byte(bytes@[slash as int]));
+    }
+    let (_, rest) = path.split_at(slash);
+    proof {
+        vstd::utf8::encode_utf8_valid_utf8(rest@);
+        assert(rest.spec_bytes()[0] == 47);
+        assert(vstd::utf8::length_of_first_scalar(rest.spec_bytes()) == 1);
+        reveal_with_fuel(vstd::utf8::is_char_boundary, 2);
+        assert(vstd::utf8::is_char_boundary(rest.spec_bytes(), 1));
+    }
+    let (_, tail) = rest.split_at(1);
+    assert(tail.spec_bytes() =~= bytes@.skip(source.spec_bytes().len() as int));
+    let result = validate(tail);
+    assert(validate.ensures((tail,), result));
+    result?;
+    let mut moved = destination.to_string();
+    moved.push_str(tail);
+    Ok(moved)
+}
+
 #[verifier::prophetic]
 pub open spec fn projected<'a, F>(split: F, value: String, parts: Vec<&'a [u8]>) -> bool
     where F: Fn(&'a str) -> Vec<&'a [u8]>,
