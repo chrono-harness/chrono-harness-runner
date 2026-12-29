@@ -1396,6 +1396,79 @@ fn producer_quota_expires_the_older_output_only_after_addressed_maintenance() {
 }
 
 #[test]
+fn explicit_quota_charges_bytes_in_priority_order_and_stops_on_observer_error() {
+    if !isolated_capability_test(
+        "explicit_quota_charges_bytes_in_priority_order_and_stops_on_observer_error",
+    ) {
+        return;
+    }
+    let h = host(64, 8);
+    let config = h.path().join(POLICY_PATH);
+    let mut policy: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    policy["keep_seconds"] = json!(3600);
+    policy["terminal_limits"] = json!({"fixture": {
+        "keep_seconds": 3600, "metadata_keep_seconds": 0, "max_count": 2, "max_bytes": 4
+    }});
+    fs::write(config, policy.to_string()).unwrap();
+    let owner = inventory(h.path());
+    let mut members = Vec::new();
+    for name in ["a", "b"] {
+        let path = format!(".chrono-harness/state/fixtures/{name}");
+        let file = h.path().join(&path);
+        let output = retained_artifacts::retention::create_adopted(
+            h.path(),
+            "fixture",
+            &file,
+            false,
+            json!({}),
+        )
+        .unwrap()
+        .unwrap();
+        let id = output.id().to_owned();
+        fs::write(&file, b"abc").unwrap();
+        output.complete_sealed(json!({})).unwrap();
+        let status = owner.producer_status("fixture", Some(&path)).unwrap();
+        members.push((status["records"][0]["expires"].as_u64().unwrap(), id, file));
+    }
+    members.sort();
+    let mut seen = Vec::new();
+    let error = owner
+        .maintain_explicit_observed(|row| {
+            seen.push(row["id"].clone());
+            Err("observer stopped".into())
+        })
+        .unwrap_err();
+    assert_eq!(error, "observer stopped");
+    assert_eq!(seen, [json!(members[1].1)]);
+    let mut rows = Vec::new();
+    let round = owner
+        .maintain_explicit_observed(|row| {
+            if row["kind"] == "quota-member" {
+                rows.push(row.clone());
+            }
+            Ok(())
+        })
+        .unwrap();
+    let quota = &round["terminal_quotas"]["fixture"];
+    assert_eq!(quota["expired"], json!([members[0].1]));
+    assert_eq!(quota["expired_count"], 1);
+    assert_eq!(quota["expired_list_complete"], true);
+    assert_eq!(quota["scope_complete"], true);
+    assert_eq!(rows.len(), 2);
+    for (row, (expires, id, _)) in rows.iter().zip(members.iter().rev()) {
+        assert_eq!(row["id"], id.as_str());
+        assert_eq!(row["observed_expires"], *expires);
+        assert_eq!(row["producer"], "fixture");
+        assert_eq!(row["logical_bytes"], 3);
+        assert_eq!(row["disposal"], "not-claimed");
+    }
+    assert_eq!(rows[0]["decision"], "within-quota");
+    assert_eq!(rows[1]["decision"], "expired");
+    assert_eq!(fs::read(&members[1].2).unwrap(), b"abc");
+    assert!(!members[0].2.try_exists().unwrap());
+}
+
+#[test]
 fn explicit_quota_observes_more_members_than_one_address_budget() {
     if !isolated_capability_test("explicit_quota_observes_more_members_than_one_address_budget") {
         return;
@@ -1436,6 +1509,10 @@ fn explicit_quota_observes_more_members_than_one_address_budget() {
             .unwrap();
     fs::write(&live, b"active producer").unwrap();
     let round = owner.maintain_explicit().unwrap();
+    let quota = &round["terminal_quotas"]["fixture"];
+    assert_eq!(quota["expired_count"], 38, "{round}");
+    assert_eq!(quota["expired"].as_array().unwrap().len(), 32);
+    assert_eq!(quota["expired_list_complete"], false);
     assert_eq!(
         round["terminal_quotas"]["fixture"]["scope_complete"], true,
         "{round}"
@@ -1498,6 +1575,19 @@ fn unknown_quota_member_preserves_other_outputs_until_its_scope_is_known() {
         .join("record.json");
     let original = fs::read(&record).unwrap();
     fs::write(&record, b"unknown declaration").unwrap();
+    let mut decisions = Vec::new();
+    owner
+        .maintain_explicit_observed(|row| {
+            if row["kind"] == "quota-member" {
+                decisions.push(row["decision"].clone());
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        decisions,
+        ["unknown-scope-preserved", "unknown-scope-preserved"]
+    );
     let round = owner.maintain_explicit().unwrap();
     assert_eq!(
         round["terminal_quotas"]["fixture"]["scope_complete"], false,
@@ -13415,6 +13505,9 @@ fn observation_order_keeps_newer_facts_pending_unknown_and_independent_objects()
     let newer = owner.reserve_observation("pr42", &b, 1).unwrap();
     let independent = owner.reserve_observation("pr43", &other, 1).unwrap();
     let failed_final = owner.reserve_observation("pr42", &a, 3).unwrap();
+    assert_eq!(failed_final.attempt, 3);
+    assert_eq!(failed_final.original, first.original);
+    assert_eq!(failed_final.binding().attempt, 3);
     assert!(first.serial < newer.serial && newer.serial < failed_final.serial);
     assert_eq!(independent.serial, 1);
     assert_ne!(first.epoch, independent.epoch);
@@ -13432,6 +13525,16 @@ fn observation_order_keeps_newer_facts_pending_unknown_and_independent_objects()
     owner
         .settle_observation(&failed_final, Some((&first, true)))
         .unwrap();
+    let (missing, pending) = observation_publication(h.path(), "no-valid-observation");
+    let returned = owner.reserve_observation("pr42", &missing, 1).unwrap();
+    pending.complete(json!({})).unwrap();
+    owner.settle_observation(&returned, None).unwrap();
+    let record = retention_state::role_path(h.path(), "pr42");
+    let role: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+    assert_eq!(role["ids"], json!([newer.original.id]));
+    assert_eq!(role["observation"]["current"], newer.original.id.as_str());
+    assert_eq!(role["observation"]["accepted"], newer.serial);
+    assert_eq!(role["observation"]["issued"], returned.serial);
     let (unknown, pu) = observation_publication(h.path(), "unknown");
     owner.reserve_observation("pr42", &unknown, 1).unwrap();
     drop(pu); // Missing domain completion remains unknown, never manufactured.
