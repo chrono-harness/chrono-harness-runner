@@ -450,6 +450,9 @@ fn failed_verification_locates_original_without_disclosing_its_streams() {
             mock(0,"E_VERUS_RESULT: missing or malformed typed report"),
             mock(0,"E_VERUS_RESULT: verifier arguments rejected"),
             mock(0,"E_VERUS_RESULT: incomplete, failed or mismatched verification"),
+            mock(1,"E_VERUS_RESULT: proof errors reported"),
+            mock(2,"E_VERUS_RESULT: process execution failed"),
+            mock(1,"E_VERUS_RESULT: proof errors reported\nprivate detail"),
             mock(1,"E_VERUS_RESULT: private detail")],
             "blocked":[{"operation":"package","status":"blocked","receipt":null}]}
     });
@@ -465,6 +468,18 @@ fn failed_verification_locates_original_without_disclosing_its_streams() {
     assert!(summary.contains("missing or malformed typed report"));
     assert!(summary.contains("verifier arguments rejected"));
     assert!(summary.contains("incomplete, failed or mismatched verification"));
+    assert!(summary.contains(
+        "exit 1 | state/operation-1/result.json | E_VERUS_RESULT: proof errors reported\n"
+    ));
+    assert!(summary.contains(
+        "exit 2 | state/operation-1/result.json | E_VERUS_RESULT: process execution failed\n"
+    ));
+    assert_eq!(
+        summary
+            .matches("state/operation-1/result.json | see original\n")
+            .count(),
+        2
+    );
     assert!(summary.ends_with("Original report: original.json\n"));
     assert!(!summary.contains("private"));
     assert!(!summary.contains("GLIBC"));
@@ -485,6 +500,51 @@ fn failed_verification_locates_original_without_disclosing_its_streams() {
     ] {
         assert!(compact.contains(&format!("expand-scoped-report {pointer}")));
         assert_eq!(restored.pointer(pointer).unwrap()["operation"], name);
+    }
+}
+
+#[test]
+fn short_rows_share_one_limit_across_sources_and_count_every_omission() {
+    use chrono_harness::verified_cli::completed;
+    let mut data = json!({
+        "report_path":"saved", "transport_failure":"transport issue",
+        "judges":[{"id":"j1", "state":"blocked", "transport_failure":"spawn", "blocked_by":["dep"]},
+                  {"id":"j2", "state":"completed", "response_from_stdout":"warn"}],
+        "findings":[{"code":"E_PATH","message":"a\nb","level":"error","delta_refs":["here"],"causes":[]}],
+        "response":{"results":[{"id":"skip","status":"passed","cause":"ignored"},
+                               {"id":"run","status":"error","cause":"bad data"}]}
+    });
+    let failure = json!({"operation":"x","status":"failed","original":{"path":"x\tfile"}});
+    for n in [0, 6, 7, 10, 12, 13] {
+        data["tests"] = json!({"executed":vec![failure.clone();n]});
+        let mut expected = (0..n)
+            .map(|i| {
+                format!("failed | x | no process receipt | /tests/executed/{i} | see original")
+            })
+            .collect::<Vec<_>>();
+        expected.extend(
+            [
+                "transport | transport issue",
+                "transport | j1 | spawn",
+                "blocked | j1 | dep",
+                "judge | j2 | warn",
+                "error | E_PATH | a b | here",
+                "error | run | bad data",
+            ]
+            .map(str::to_owned),
+        );
+        let omitted = (n + 6).saturating_sub(12usize);
+        expected.truncate(12);
+        if omitted != 0 {
+            expected.push(format!(
+                "{omitted} diagnostic rows omitted; see original report."
+            ));
+        }
+        let body = expected.join("\n");
+        assert_eq!(
+            completed(1, &data.to_string()).unwrap(),
+            format!("check: unavailable (exit 1)\n{body}\nOriginal report: saved\n")
+        );
     }
 }
 

@@ -45,7 +45,7 @@ pub use publication::{channel_failures, needs_separator};
 
 #[cfg(verus_keep_ghost)]
 #[path = "short_console.rs"]
-mod short_console;
+pub(crate) mod short_console;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::short_console::{completed, display_operation, original_locator};
 #[cfg(verus_keep_ghost)]

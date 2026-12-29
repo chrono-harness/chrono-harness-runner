@@ -2961,6 +2961,10 @@
           {
             "path": "crates/runner-tests/tests/git_object_ids.rs",
             "operation": "verify.git-object-ids"
+          },
+          {
+            "path": "crates/runner-tests/tests/verified_fixture.rs",
+            "operation": "runner.verify"
           }
         ]
       }
@@ -3115,6 +3119,10 @@
           {
             "path": "crates/runner-tests/tests/git_object_ids.rs",
             "operation": "verify.git-object-ids"
+          },
+          {
+            "path": "crates/runner-tests/tests/verified_fixture.rs",
+            "operation": "runner.verify"
           }
         ]
       }
