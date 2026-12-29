@@ -9,11 +9,27 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Each position contributes its own ID exactly once on failure and nothing on success.
+#[verifier::prophetic]
+pub(crate) open spec fn blocked_prefix<F: Fn(&String) -> bool>(
+    ids: Seq<String>, passed: F, n: int, blocked: Seq<&String>,
+) -> bool
+    decreases n,
+{
+    if n <= 0 { blocked.len() == 0 } else {
+        let id = &ids[n - 1];
+        (passed.ensures((id,), true) && blocked_prefix(ids, passed, n - 1, blocked)) ||
+        (passed.ensures((id,), false) && blocked.len() > 0 && blocked.last() == id &&
+            blocked_prefix(ids, passed, n - 1, blocked.drop_last()))
+    }
+}
+
 /// Preserve the order of missing or failed prerequisites for the blocked record.
 pub(crate) fn blocked_by<'a,F>(ids: &'a [String], passed: F) -> (blocked: Vec<&'a String>)
     where F: Fn(&String) -> bool,
     requires forall|i: int| 0 <= i < ids.len() ==> passed.requires((&(#[trigger] ids@[i]),)),
     ensures blocked.len() <= ids.len(),
+        blocked_prefix(ids@, passed, ids.len() as int, blocked@),
         forall|i: int| 0 <= i < ids.len() ==>
             passed.ensures((&(#[trigger] ids@[i]),), true)
                 || (passed.ensures((&ids@[i],), false) && blocked@.contains(&ids@[i])),
@@ -24,6 +40,7 @@ pub(crate) fn blocked_by<'a,F>(ids: &'a [String], passed: F) -> (blocked: Vec<&'
     let mut i = 0;
     while i < ids.len()
         invariant i <= ids.len(), blocked.len() <= i,
+            blocked_prefix(ids@, passed, i as int, blocked@),
             forall|j: int| 0 <= j < ids.len() ==> passed.requires((&(#[trigger] ids@[j]),)),
             forall|j: int| 0 <= j < i ==> passed.ensures((&(#[trigger] ids@[j]),), true)
                 || (passed.ensures((&ids@[j],), false) && blocked@.contains(&ids@[j])),
@@ -37,6 +54,7 @@ pub(crate) fn blocked_by<'a,F>(ids: &'a [String], passed: F) -> (blocked: Vec<&'
             blocked.push(&ids[i]);
             proof {
                 assert(blocked@[before.len() as int] == &ids@[i as int]);
+                assert(blocked@.drop_last() =~= before);
                 assert(blocked@.contains(&ids@[i as int]));
                 assert forall|j: int| 0 <= j < i && before.contains(&(#[trigger] ids@[j]))
                     implies blocked@.contains(&ids@[j]) by {
@@ -45,6 +63,7 @@ pub(crate) fn blocked_by<'a,F>(ids: &'a [String], passed: F) -> (blocked: Vec<&'
                 }
             }
         }
+        assert(blocked_prefix(ids@, passed, i + 1, blocked@));
         i += 1;
     }
     blocked
@@ -201,8 +220,13 @@ pub struct Profile {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Profile {
-    // verus-boundary d032a5f0a1854b94ba182b16baf604de92cd7118102b5c9774c2c08cebf72b74 Supply profile values to profile_limits, path validation and schedule_mode.
+    // verus-boundary 4b724f83b63f47e3f78483ddf010a62d9d88ce9b563b07a8da7edd138dc65c85 Discard only the validated native binding list for callers requesting validation alone.
     pub fn validate(&self) -> Result<(), String> {
+        self.scheduled().map(drop)
+    }
+
+    // verus-boundary e8894d6159915ad02d60845c5ba8a405079b00e6c92aea15ac061ab06afb265e Supply profile values to profile_limits, path validation and schedule_mode, returning the checked inventory order.
+    fn scheduled(&self) -> Result<Vec<Binding>, String> {
         crate::relative_path(&self.host_config)?;
         if !profile_limits(
             &self.schema,
@@ -216,8 +240,7 @@ impl Profile {
         for binding in &self.judges {
             crate::relative_path(&binding.executable)?;
         }
-        full::schedule_mode(&self.judges, "every-initial", "inventory")?;
-        Ok(())
+        full::schedule_mode(&self.judges, "every-initial", "inventory")
     }
 }
 
@@ -336,7 +359,7 @@ pub fn invoke(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 12eb9e0be24c16464783496edbf7a055fbd632b2a35a4e7518defe3588d49411 Supply Git state, environment and scheduled process observations to blocked_by, report_directory and publish_once.
+// verus-boundary cfd13be6b7f1f92a5c4c58e6005a4f4b27956cea871e548b72aaf9dbf85f8d93 Supply Git state, environment and scheduled process observations to blocked_by, report_directory and publish_once.
 pub fn check(
     root: &Path,
     profile_path: &str,
@@ -345,7 +368,7 @@ pub fn check(
 ) -> Result<(u8, String), String> {
     let bytes = fs::read(no_symlink_parents(root, profile_path)?).map_err(|e| e.to_string())?;
     let profile: Profile = decode(&bytes)?;
-    profile.validate()?;
+    let ordered = profile.scheduled()?;
     let reader = facts::Reader::for_config(root, &profile.host_config)?;
     reader.verify_config(root, candidate)?;
     let tree = reader.verify_oid(root, candidate)?;
@@ -427,7 +450,7 @@ pub fn check(
     let mut responses = BTreeMap::<String, Response>::new();
     let mut records = vec![];
     let mut status = Status::Pass;
-    for binding in full::schedule_mode(&profile.judges, "every-initial", "inventory")? {
+    for binding in ordered {
         let blocked = blocked_by(&binding.after, |id| {
             responses.get(id).is_some_and(|r| r.status < Status::Fail)
         });

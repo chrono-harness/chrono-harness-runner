@@ -34,23 +34,23 @@ pub fn read_admitted<'a, F: FnOnce(&'a str) -> Result<Vec<u8>, String>>(
 }
 
 #[verifier::prophetic]
-pub open spec fn first_read_error<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
-    paths: &'a [String], read: F, prefix: Seq<Vec<u8>>, e: String,
+pub open spec fn first_read_error<'a, A: 'a, T, F: Fn(&'a A) -> Result<T, String>>(
+    paths: &'a [A], read: F, prefix: Seq<T>, e: String,
 ) -> bool {
     let i = prefix.len() as int;
-    0 <= i < paths.len() && read.ensures((&paths@[i],), Err::<Vec<u8>, String>(e))
+    0 <= i < paths.len() && read.ensures((&paths@[i],), Err::<T, String>(e))
         && (forall|j: int| 0 <= j < i ==>
-            read.ensures((&paths@[j],), Ok::<Vec<u8>, String>(prefix[j])))
+            read.ensures((&paths@[j],), Ok::<T, String>(prefix[j])))
 }
 
 #[verifier::prophetic]
-pub open spec fn ordered_read_result<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
-    paths: &'a [String], read: F, out: Result<Vec<Vec<u8>>, String>,
+pub open spec fn ordered_read_result<'a, A: 'a, T, F: Fn(&'a A) -> Result<T, String>>(
+    paths: &'a [A], read: F, out: Result<Vec<T>, String>,
 ) -> bool {
     match out {
         Ok(rows) => rows.len() == paths.len() && (forall|i: int| 0 <= i < paths.len()
-            ==> read.ensures((&paths@[i],), Ok::<Vec<u8>, String>(rows@[i]))),
-        Err(e) => exists|prefix: Seq<Vec<u8>>| #[trigger] first_read_error(paths, read, prefix, e),
+            ==> read.ensures((&paths@[i],), Ok::<T, String>(rows@[i]))),
+        Err(e) => exists|prefix: Seq<T>| #[trigger] first_read_error(paths, read, prefix, e),
     }
 }
 
@@ -61,21 +61,32 @@ pub fn read_each<'a, F: Fn(&'a String) -> Result<Vec<u8>, String>>(
     requires forall|i: int| 0 <= i < paths.len() ==> read.requires((&paths@[i],)),
     ensures ordered_read_result(paths, read, out),
 {
+    read_ordered(paths, read)
+}
+
+/// Blob paths, history records and declared predecessors all preserve duplicates
+/// and stop at the first failed read, even if a later row would be valid.
+pub(crate) fn read_ordered<'a, A: 'a, T, F: Fn(&'a A) -> Result<T, String>>(
+    paths: &'a [A], read: F,
+) -> (out: Result<Vec<T>, String>)
+    requires forall|i: int| 0 <= i < paths.len() ==> read.requires((&paths@[i],)),
+    ensures ordered_read_result(paths, read, out),
+{
     let mut rows = Vec::with_capacity(paths.len());
     let mut i = 0;
     while i < paths.len()
         invariant
             i <= paths.len(), rows.len() == i,
             forall|j: int| 0 <= j < paths.len() ==> read.requires((&paths@[j],)),
-            forall|j: int| 0 <= j < i ==> read.ensures((&paths@[j],), Ok::<Vec<u8>, String>(rows@[j])),
+            forall|j: int| 0 <= j < i ==> read.ensures((&paths@[j],), Ok::<T, String>(rows@[j])),
         decreases paths.len() - i,
     {
         match read(&paths[i]) {
-            Ok(bytes) => rows.push(bytes),
+            Ok(row) => rows.push(row),
             Err(e) => {
                 let result = Err(e);
                 assert(first_read_error(paths, read, rows@, result->Err_0));
-                assert(exists|p: Seq<Vec<u8>>| #[trigger] first_read_error(paths, read, p, result->Err_0));
+                assert(exists|p: Seq<T>| #[trigger] first_read_error(paths, read, p, result->Err_0));
                 assert(ordered_read_result(paths, read, result)) by { reveal(ordered_read_result); }
                 return result;
             },
