@@ -461,6 +461,80 @@ fn initial_fixture(
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn scoped_report_queries_preserve_schema_and_scope_error_order() {
+    let mut config = value!({
+        "schema":"chrono-ci-check/v2",
+        "judge":{"program":"judge","timeout_seconds":1,"output_limit_bytes":10},
+        "policy":{"units":{
+            "selected":{"tests":["t"],"report_path":".chrono-harness/state/a.json"},
+            "other":{"report_path":".chrono-harness/state/b.json"}
+        }},
+        "report_path":".chrono-harness/state/report.json"
+    });
+    let query = |config: &serde_json::Value, scope| -> Result<serde_json::Value, String> {
+        let mut input = serde_json::to_vec(
+            &value!({"operation":"scoped-report-path","config":config,"scope":scope}),
+        )
+        .unwrap();
+        input.push(b'\n');
+        let mut output = Vec::new();
+        chrono_harness::judge_evidence::serve(input.as_slice(), &mut output).unwrap();
+        serde_json::from_slice(&output).unwrap()
+    };
+    let bad_unit = value!({"kind":"unit","unit":"bad id"});
+    let selected = value!({"kind":"unit","unit":"selected"});
+    let invalid_manifest = value!({"kind":"collect","manifest":"../manifest.json"});
+    assert_eq!(
+        query(&config, bad_unit.clone()),
+        Err("unit/collect selection requires chrono-ci-check/v3".into())
+    );
+    assert_eq!(
+        query(&config, invalid_manifest.clone()),
+        Err("unit/collect selection requires chrono-ci-check/v3".into())
+    );
+    config["schema"] = value!("chrono-ci-check/v3");
+    assert_eq!(
+        query(&config, bad_unit),
+        Err("invalid CI unit ID: \"bad id\"".into())
+    );
+    assert!(
+        query(&config, selected.clone())
+            .unwrap_err()
+            .contains("missing field `tests`")
+    );
+    assert_eq!(
+        query(
+            &config,
+            value!({"kind":"collect","manifest":".chrono-harness/state/manifest.json"})
+        ),
+        Ok(value!(".chrono-harness/state/report.json"))
+    );
+    config["policy"]["units"]["other"]["tests"] = value!(["t"]);
+    assert_eq!(
+        query(&config, selected),
+        Ok(value!(".chrono-harness/state/a.json"))
+    );
+    config["policy"]["units"]["other"]["report_path"] = value!(null);
+    assert_eq!(
+        query(&config, invalid_manifest.clone()),
+        Err("unit report path".into())
+    );
+    config["policy"]["units"]["other"]["report_path"] = value!(".chrono-harness/state/b.json");
+    assert_eq!(
+        query(&config, invalid_manifest),
+        Err("invalid relative path: \"../manifest.json\"".into())
+    );
+    assert_eq!(
+        query(
+            &config,
+            value!({"kind":"collect","manifest":".chrono-harness/state/b.json"})
+        ),
+        Err("collection manifest overlaps publication path".into())
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn scoped_ci_queries_use_the_registered_report_and_publication_policy() {
     let mut config = value!({"schema":"chrono-ci-check/v3","judge":{"program":"judge","timeout_seconds":1,"output_limit_bytes":10},"policy":{"units":{"a":{"tests":["t"],"report_path":".chrono-harness/state/a.json"}},"report_publication":"retained-reference/v2"},"report_path":".chrono-harness/state/report.json"});
     let unit = value!({"kind":"unit","unit":"a"});

@@ -37,7 +37,7 @@ use crate::{CheckConfig, relative_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(verus_keep_ghost)]
-use vstd::std_specs::btree::{btree_map_wf, btree_set_inv};
+use vstd::std_specs::btree::{btree_map_inv, btree_map_wf, btree_set_inv};
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::cmp::OrdSpec;
 #[cfg(verus_keep_ghost)]
@@ -736,6 +736,152 @@ pub fn artifact_path(path: &str) -> Result<(), String> {
     admit_artifact(path, relative_path(path))
 }
 
+verus! {
+
+fn admit_report_schema(schema: &str) -> (out: Result<(), String>)
+    ensures if schema@ == PROFILE@ { out is Ok } else {
+        out is Err && out->Err_0@ == "unit/collect selection requires chrono-ci-check/v3"@
+    },
+{
+    if identifiers::equal_text(schema, PROFILE) {
+        Ok(())
+    } else {
+        Err("unit/collect selection requires chrono-ci-check/v3".to_string())
+    }
+}
+
+/// Decode the complete unit map before selecting a report from it.
+fn unit_scope_report<D, I, R>(schema: &str, unit: &String, decode: D, invalid: I, relative: R)
+    -> (out: Result<String, String>)
+    where
+        D: FnOnce() -> Result<BTreeMap<String, Unit>, String>,
+        I: FnOnce(&String) -> String,
+        R: FnOnce(&str) -> Result<(), String>,
+    requires
+        vstd::laws_cmp::obeys_cmp::<String>(),
+        invalid.requires((unit,)),
+        decode.requires(()),
+        forall|units: BTreeMap<String, Unit>|
+            #[trigger] decode.ensures((), Ok(units)) ==> btree_map_inv(&units),
+        forall|path: &str| relative.requires((path,)),
+    ensures if schema@ != PROFILE@ {
+        out is Err && out->Err_0@ == "unit/collect selection requires chrono-ci-check/v3"@
+    } else if !identifiers::identifier(vstd::utf8::encode_utf8(unit@)) {
+        out is Err && invalid.ensures((unit,), out->Err_0)
+    } else {
+        exists|decoded: Result<BTreeMap<String, Unit>, String>|
+            #[trigger] decode.ensures((), decoded) && match decoded {
+                Err(error) => out == Err::<String, String>(error),
+                Ok(units) => if !units.deep_view().contains_key(unit@) {
+                    out is Err && out->Err_0@ == "unregistered CI unit"@
+                } else {
+                    let path = units.deep_view()[unit@].1;
+                    exists|text: &str, checked: Result<(), String>, admitted: Result<(), String>|
+                        text@ == path && relative.ensures((text,), checked)
+                        && #[trigger] artifact_result(text, checked, admitted)
+                        && match admitted {
+                            Err(error) => out == Err::<String, String>(error),
+                            Ok(()) => out is Ok && out->Ok_0@ == path,
+                        }
+                },
+            }
+    },
+{
+    admit_report_schema(schema)?;
+    broadcast use vstd::std_specs::btree::lemma_btree_map_get_ensures_if_obeys_cmp_deep_eq;
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    if admit_id(unit.as_str()).is_err() {
+        return Err(invalid(unit));
+    }
+    let decoded = decode();
+    assert(decode.ensures((), decoded));
+    let units = decoded?;
+    let Some(row) = units.get::<String>(unit) else {
+        return Err("unregistered CI unit".to_string());
+    };
+    let path = row.report_path.as_str();
+    assert(path@ == units.deep_view()[unit@].1);
+    let checked = relative(path);
+    assert(relative.ensures((path,), checked));
+    let admitted = admit_artifact(path, checked);
+    assert(artifact_result(path, checked, admitted));
+    admitted?;
+    Ok(row.report_path.clone())
+}
+
+/// Obtain every unit path before validating the manifest and publication set.
+fn collect_scope_report<'a, D, C>(schema: &str, manifest: &'a str, report: &'a str, read: D, check: C)
+    -> (out: Result<String, String>)
+    where
+        D: FnOnce() -> Option<Vec<Option<&'a str>>>,
+        C: FnOnce(&'a str, &'a str, Vec<String>) -> Result<(), String>,
+    requires
+        read.requires(()),
+        forall|paths: Vec<String>| check.requires((manifest, report, paths)),
+    ensures if schema@ != PROFILE@ {
+        out is Err && out->Err_0@ == "unit/collect selection requires chrono-ci-check/v3"@
+    } else { exists|observed: Option<Vec<Option<&'a str>>>|
+        #[trigger] read.ensures((), observed) && match observed {
+            None => out is Err && out->Err_0@ == "unit definitions"@,
+            Some(fields) => if exists|i: int| 0 <= i < fields.len()
+                && (#[trigger] fields@[i]) is None {
+                out is Err && out->Err_0@ == "unit report path"@
+            } else {
+                exists|paths: Vec<String>, checked: Result<(), String>|
+                    paths.len() == fields.len()
+                    && (forall|i: int| 0 <= i < paths.len() ==> (#[trigger] paths@[i])@
+                        == fields@[i]->Some_0@)
+                    && #[trigger] check.ensures((manifest, report, paths), checked)
+                    && match checked {
+                        Err(error) => out == Err::<String, String>(error),
+                        Ok(()) => out is Ok && out->Ok_0@ == report@,
+                    }
+            },
+        } },
+{
+    admit_report_schema(schema)?;
+    let observed = read();
+    assert(read.ensures((), observed));
+    let Some(fields) = observed else {
+        return Err("unit definitions".to_string());
+    };
+    let mut paths: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < fields.len()
+        invariant
+            schema@ == PROFILE@, i <= fields.len(), paths.len() == i, read.ensures((), Some(fields)),
+            forall|paths: Vec<String>| check.requires((manifest, report, paths)),
+            forall|j: int| 0 <= j < i ==> (#[trigger] fields@[j]) is Some,
+            forall|j: int| 0 <= j < i ==> (#[trigger] paths@[j])@ == fields@[j]->Some_0@,
+        decreases fields.len() - i,
+    {
+        let Some(path) = fields[i] else {
+            assert(fields@[i as int] is None);
+            return Err("unit report path".to_string());
+        };
+        assert(fields@[i as int] == Some(path));
+        let ghost previous = paths@;
+        paths.push(path.to_string());
+        assert forall|j: int| 0 <= j <= i implies
+            (#[trigger] paths@[j])@ == fields@[j]->Some_0@ by {
+            if j < i {
+                assert(paths@[j] == previous[j]);
+            }
+        }
+        i += 1;
+    }
+    let checked = check(manifest, report, paths);
+    assert(check.ensures((manifest, report, paths), checked));
+    checked?;
+    Ok(report.to_string())
+}
+
+}
+
 #[cfg(not(verus_keep_ghost))]
 impl Scope {
     // verus-boundary 3915267d64e20b8a62651b6d3c81deee96fbdec9e3481a4d8922772b8d4008b2 Decode the integer schema version in the JSON profile for profile_argv.
@@ -744,33 +890,28 @@ impl Scope {
     }
 
     pub fn report_path(&self, c: &CheckConfig) -> Result<String, String> {
-        if c.schema != PROFILE {
-            return Err("unit/collect selection requires chrono-ci-check/v3".into());
-        }
         match self {
-            Self::Unit { unit } => {
-                id(unit)?;
-                let units: BTreeMap<String, Unit> =
-                    serde_json::from_value(c.policy["units"].clone()).map_err(|e| e.to_string())?;
-                let path = &units.get(unit).ok_or("unregistered CI unit")?.report_path;
-                artifact_path(path)?;
-                Ok(path.clone())
-            }
-            Self::Collect { manifest } => {
-                let units: Vec<String> = c.policy["units"]
-                    .as_object()
-                    .ok_or("unit definitions")?
-                    .values()
-                    .map(|unit| {
-                        unit["report_path"]
-                            .as_str()
-                            .ok_or("unit report path")
-                            .map(str::to_owned)
+            Self::Unit { unit } => unit_scope_report(
+                &c.schema,
+                unit,
+                || serde_json::from_value(c.policy["units"].clone()).map_err(|e| e.to_string()),
+                |bad| invalid_id(bad),
+                relative_path,
+            ),
+            Self::Collect { manifest } => collect_scope_report(
+                &c.schema,
+                manifest,
+                &c.report_path,
+                || {
+                    c.policy["units"].as_object().map(|units| {
+                        units
+                            .values()
+                            .map(|unit| unit["report_path"].as_str())
+                            .collect()
                     })
-                    .collect::<Result<_, _>>()?;
-                validate_collection_paths(manifest, &c.report_path, &units)?;
-                Ok(c.report_path.clone())
-            }
+                },
+                |manifest, report, paths| validate_collection_paths(manifest, report, &paths),
+            ),
         }
     }
 }
