@@ -590,23 +590,6 @@ pub fn prepare_publication(root: &Path, relative: &str) -> Result<PathBuf, Strin
     })
 }
 
-#[cfg(not(verus_keep_ghost))]
-fn invocation_template(template: &[String], binding: &Value) -> Vec<String> {
-    template
-        .iter()
-        .map(|value| match value.as_str() {
-            "{base}" => binding["base"].as_str().unwrap_or("").into(),
-            "{candidate}" => binding["candidate"].as_str().unwrap_or("").into(),
-            _ => value.clone(),
-        })
-        .collect()
-}
-
-#[cfg(not(verus_keep_ghost))]
-fn invocation_path(index: usize, expected: &[String]) -> bool {
-    index == 0 || index > 0 && matches!(expected[index - 1].as_str(), "--config" | "--context")
-}
-
 /// Resolve the canonical path identities used by the live route validator.
 /// Raw argv/cwd remain in the entry; this value is an additional retained
 /// observation for portable offline comparison after the original root is gone.
@@ -624,19 +607,22 @@ pub fn resolve_invocation(
             .as_str()
             .ok_or("E_ROUTE_MISSING: observed cwd")?,
     );
-    let expected = invocation_template(template, binding);
+    let expected = wire::binding_args(
+        template,
+        binding["base"].as_str().unwrap_or(""),
+        binding["candidate"].as_str().unwrap_or(""),
+    );
     if argv.len() != expected.len() || argv.is_empty() {
         return Err("E_ROUTE_MISSING: canonical argv differs".into());
     }
     let mut paths = vec![Value::Null; argv.len()];
     for (index, (actual, want)) in argv.iter().zip(&expected).enumerate() {
-        if invocation_path(index, &expected) {
-            let actual_path =
-                fs::canonicalize(if index > 0 && expected[index - 1] == "--context" {
-                    root.join(actual)
-                } else {
-                    cwd.join(actual)
-                })
+        if let Some(base) = wire::invocation_path(index, &expected) {
+            let directory = match base {
+                wire::InvocationBase::Root => root,
+                wire::InvocationBase::Cwd => cwd,
+            };
+            let actual_path = fs::canonicalize(directory.join(actual))
                 .map_err(|error| format!("E_ROUTE_MISSING: {error}"))?;
             let expected_path = fs::canonicalize(root.join(want))
                 .map_err(|error| format!("E_ROUTE_MISSING: {error}"))?;
@@ -672,7 +658,11 @@ pub fn validate_invocation_observation(
     let cwd = entry["cwd"]
         .as_str()
         .ok_or("E_ROUTE_MISSING: observed cwd")?;
-    let expected = invocation_template(template, binding);
+    let expected = wire::binding_args(
+        template,
+        binding["base"].as_str().unwrap_or(""),
+        binding["candidate"].as_str().unwrap_or(""),
+    );
     let resolved = entry["resolved_paths"]
         .as_object()
         .ok_or("E_ROUTE_MISSING: resolved entry paths")?;
@@ -693,7 +683,7 @@ pub fn validate_invocation_observation(
         return Err("E_ROUTE_MISSING: canonical argv differs".into());
     }
     for (index, (actual, want)) in argv.iter().zip(&expected).enumerate() {
-        if invocation_path(index, &expected) {
+        if wire::invocation_path(index, &expected).is_some() {
             let identity = paths[index]
                 .as_object()
                 .ok_or("E_ROUTE_MISSING: resolved path identity")?;
