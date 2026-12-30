@@ -1216,33 +1216,27 @@ struct OwnedProcess {
     joined: bool,
 }
 #[cfg(not(verus_keep_ghost))]
-impl std::ops::Deref for OwnedProcess {
-    type Target = process_child::DirectChild;
-    fn deref(&self) -> &Self::Target {
-        &self.child
-    }
-}
-#[cfg(not(verus_keep_ghost))]
-impl std::ops::DerefMut for OwnedProcess {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.child
-    }
-}
-#[cfg(not(verus_keep_ghost))]
 impl Drop for OwnedProcess {
+    // verus-boundary e901a03337633aa9afb47f90f527ea62bee2f977a89833b3bf4467c6c8b99a96 Bind cleanup_child to Unix owner drain and group termination, then direct child termination and wait.
     fn drop(&mut self) {
-        if self.joined {
-            return;
-        }
-        #[cfg(unix)]
-        {
-            self.ownership.drain();
-            unsafe {
-                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
-            }
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        process_child::cleanup_child(
+            self.joined,
+            self,
+            |owner| {
+                #[cfg(unix)]
+                {
+                    owner.ownership.drain();
+                    unsafe {
+                        libc::kill(-(owner.child.id() as i32), libc::SIGKILL);
+                    }
+                }
+                let _ = owner.child.kill();
+                owner
+            },
+            |owner| {
+                let _ = owner.child.wait();
+            },
+        );
     }
 }
 /// Acquire explicitly bounded input data on stdout without increasing stderr's
@@ -1589,13 +1583,13 @@ fn run_process_inner_with_stdout(
                 return Err(failure);
             }
         };
-        let mut child = OwnedProcess {
+        let mut owner = OwnedProcess {
             child: process_child::DirectChild::new(child),
             #[cfg(unix)]
             ownership,
             joined: false,
         };
-        let pid = child.id();
+        let pid = owner.child.id();
         span.record("child_pid", pid);
         tracing::debug!(
             event_id = "process.launched",
@@ -1606,7 +1600,7 @@ fn run_process_inner_with_stdout(
             "actual child started; no terminal result established",
         );
         #[cfg(unix)]
-        child.ownership.log_identity();
+        owner.ownership.log_identity();
         let publication_failure = evidence.as_ref().and_then(|paths| {
             let mut record = launch_record.as_ref().expect("prepared launch record").clone();
             record["child_pid"] = serde_json::json!(pid);
@@ -1636,7 +1630,7 @@ fn run_process_inner_with_stdout(
                 .err()
                 .map(|error| Failure::wrap("E_PROCESS_EVIDENCE", format!("{error}; launch evidence: {record}"), error).at("launch", record))
         });
-        let stdin = child.stdin.take().ok_or("missing process stdin")?;
+        let stdin = owner.child.stdin.take().ok_or("missing process stdin")?;
         let writer = if input.is_empty() {
             // Preserve the child's input pipe and publish EOF directly; there
             // are no bytes whose delivery requires a concurrent writer.
@@ -1660,7 +1654,7 @@ fn run_process_inner_with_stdout(
         let exceeded = Arc::new(AtomicBool::new(false));
         let limit = s.output_limit_bytes;
         #[cfg(unix)]
-        let wake = child.ownership.wake();
+        let wake = owner.ownership.wake();
         #[cfg(not(unix))]
         let wake = std::thread::current();
         let monitor = move || {
@@ -1773,7 +1767,7 @@ fn run_process_inner_with_stdout(
         );
         let stdout = reader(
             scope,
-            child.stdout.take().ok_or("missing stdout")?,
+            owner.child.stdout.take().ok_or("missing stdout")?,
             stdout_limit,
             exceeded.clone(),
             monitor.clone(),
@@ -1784,7 +1778,7 @@ fn run_process_inner_with_stdout(
         );
         let stderr = reader(
             scope,
-            child.stderr.take().ok_or("missing stderr")?,
+            owner.child.stderr.take().ok_or("missing stderr")?,
             limit,
             exceeded.clone(),
             monitor,
@@ -1817,7 +1811,7 @@ fn run_process_inner_with_stdout(
         );
         let mut status = loop {
             #[cfg(unix)]
-            if child.ownership.cancelled() {
+            if owner.ownership.cancelled() {
                 failure = Some("process cancelled by enclosing owner".to_string());
                 break None;
             }
@@ -1827,7 +1821,7 @@ fn run_process_inner_with_stdout(
             }
             let expired = start.elapsed() >= timeout;
             #[cfg(unix)]
-            let timely_exit = child.ownership.observed_exit_before(terminal_deadline);
+            let timely_exit = owner.ownership.observed_exit_before(terminal_deadline);
             #[cfg(not(unix))]
             let timely_exit = false;
             if expired && !timely_exit {
@@ -1835,10 +1829,10 @@ fn run_process_inner_with_stdout(
                 break None;
             }
             #[cfg(unix)]
-            let joined_wake = child.ownership.wake();
+            let joined_wake = owner.ownership.wake();
             #[cfg(not(unix))]
             let joined_wake = std::thread::current();
-            match child.probe(timely_exit, expired, move || {
+            match owner.child.probe(timely_exit, expired, move || {
                 #[cfg(unix)]
                 joined_wake.notify();
                 #[cfg(not(unix))]
@@ -1863,7 +1857,7 @@ fn run_process_inner_with_stdout(
                 }
             }
             #[cfg(unix)]
-            child
+            owner
                 .ownership
                 .wait_for_wake(timeout.saturating_sub(start.elapsed()));
             #[cfg(not(unix))]
@@ -1877,7 +1871,7 @@ fn run_process_inner_with_stdout(
                     .unwrap_or_else(|| Failure::new("E_PROCESS", message.clone()))
                     .at(
                         "ownership_at_monitor_end",
-                        child.ownership.monitor_observation(),
+                        owner.ownership.monitor_observation(),
                     )
                     .at("monitor_elapsed_millis", start.elapsed().as_millis() as u64)
                     .at("monitor_timeout_millis", timeout.as_millis() as u64)
@@ -1903,7 +1897,7 @@ fn run_process_inner_with_stdout(
             "entering owned descendant drain"
         );
         #[cfg(unix)]
-        let descendants_joined = child.ownership.drain();
+        let descendants_joined = owner.ownership.drain();
         #[cfg(not(unix))]
         let descendants_joined = false;
         #[cfg(unix)]
@@ -1919,7 +1913,7 @@ fn run_process_inner_with_stdout(
             .at("child_joined", status.is_some())
             .at(
                 "ownership_after_cleanup",
-                child.ownership.monitor_observation(),
+                owner.ownership.monitor_observation(),
             );
             failure_detail = Some(process_failures::subsequent(
                 failure_detail,
@@ -1943,8 +1937,8 @@ fn run_process_inner_with_stdout(
                 event_id = "process.child_join",
                 "joining child after cancellation or monitor failure"
             );
-            let _ = child.kill();
-            match child.wait() {
+            let _ = owner.child.kill();
+            match owner.child.wait() {
                 Ok(v) => status = Some(v),
                 Err(e) => {
                     let original = failure.take().unwrap_or_default();
@@ -1967,10 +1961,10 @@ fn run_process_inner_with_stdout(
                 }
             }
         }
-        child.joined = status.is_some();
+        owner.joined = status.is_some();
         tracing::debug!(
             event_id = "process.streams_join",
-            child_joined = child.joined,
+            child_joined = owner.joined,
             "joining original stdout/stderr readers and stdin writer"
         );
         let stdout_result = stdout.join();
@@ -2069,7 +2063,7 @@ fn run_process_inner_with_stdout(
             stderr_complete,
             failure: failure.clone(),
             exit_code: status.and_then(|s| s.code()).unwrap_or(-1),
-            owned_work_joined: child.joined && descendants_joined,
+            owned_work_joined: owner.joined && descendants_joined,
             exit_signal: {
                 #[cfg(unix)]
                 {

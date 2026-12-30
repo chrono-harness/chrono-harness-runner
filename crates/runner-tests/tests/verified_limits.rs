@@ -20,6 +20,37 @@ use vstd::vpanic as panic;
 fn recorded_failure_retains_original_io_and_ordered_secondary_errors() {
     use chrono_harness::process_error::{Failure, NativeIoError, ReceivedError, RecordedError};
     use std::{error::Error, io};
+    let plain = Failure::new("E_PLAIN", "plain");
+    assert!(plain.source().is_none());
+    assert!(plain.related().next().is_none());
+    assert_eq!(
+        serde_json::to_value(plain.record()).unwrap(),
+        serde_json::json!({
+            "schema": "chrono-error/v1",
+            "error": {
+                "type": std::any::type_name::<Failure>(),
+                "code": "E_PLAIN", "message": "plain", "context": {}, "source": null
+            }
+        })
+    );
+    let nested = io::Error::other(Failure::new("E_INNER", "source"));
+    let original = std::ptr::from_ref(nested.get_ref().unwrap());
+    let wrapped = Failure::wrap("E_OUTER", "outer", NativeIoError::new(nested));
+    let received = wrapped
+        .source()
+        .unwrap()
+        .source()
+        .unwrap()
+        .downcast_ref::<io::Error>()
+        .unwrap();
+    assert_eq!(received.to_string(), "source");
+    assert!(received.get_ref().unwrap().is::<Failure>());
+    assert!(std::ptr::addr_eq(original, received.get_ref().unwrap()));
+    let encoded = serde_json::to_value(wrapped.record()).unwrap();
+    let projected = &encoded["error"]["source"]["source"]["source"];
+    assert_eq!(projected["code"], "E_INNER");
+    assert_eq!(projected["message"], "source");
+
     let failure = Failure::wrap(
         "E_PRIMARY",
         "primary",
@@ -38,6 +69,10 @@ fn recorded_failure_retains_original_io_and_ordered_secondary_errors() {
         .unwrap();
     assert_eq!(raw.raw_os_error(), Some(5));
     let record = failure.record();
+    assert_eq!(record.error.code, "E_PRIMARY");
+    assert_eq!(record.error.error_type, std::any::type_name::<Failure>());
+    assert_eq!(record.error.native_code, None);
+    assert_eq!(record.error.traceback, None);
     assert_eq!(failure.to_string(), "primary");
     assert_eq!(record.error.to_string(), failure.to_string());
     assert_eq!(record.error.context["path"], "actual");
@@ -184,6 +219,17 @@ fn terminal_and_pending_paths_do_not_touch_the_other_owner() {
         |_| panic!("killed twice"),
         |_| panic!("waited twice"),
     );
+    let mut waited = false;
+    policy::cleanup_child(
+        false,
+        Ok(()),
+        |_| Err(std::io::ErrorKind::PermissionDenied),
+        |termination| {
+            assert_eq!(termination, Err(std::io::ErrorKind::PermissionDenied));
+            waited = true;
+        },
+    );
+    assert!(waited);
     let mut reaped = false;
     let direct = policy::apply_probe::<_, (), _, _, _>(
         policy::ProbeAction::Reaped(19),
@@ -563,6 +609,9 @@ fn only_a_live_direct_owner_can_signal_and_failed_wait_does_not_disarm_cleanup()
         ensures r == Err::<(), u8>(pid)
     { Err(pid) });
     expect_limit_true(done.is_ok() && moved.is_ok());
+    policy::cleanup_child(joined, 1u8,
+        |_: u8| -> u8 requires false, { panic!() },
+        |_: u8| requires false, { panic!() });
     policy::cleanup_child(false, 1u8,
         |i: u8| -> (j: u8) requires i == 1, ensures j == 2, { expect_limit_true(i == 1); 2 },
         |i: u8| requires i == 2, { expect_limit_true(i == 2); });

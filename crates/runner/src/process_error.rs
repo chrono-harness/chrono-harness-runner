@@ -66,6 +66,7 @@ pub struct RelatedError {
 }
 #[cfg(not(verus_keep_ghost))]
 impl ErrorNode {
+    // verus-boundary 05afdac7323688e59e99d1b78a7b6fc84d430bf5415397fea001cb13592fbca2 Convert native strings to the initial serde node with no optional observations.
     fn new(kind: &str, code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             error_type: kind.into(),
@@ -158,6 +159,7 @@ pub struct Failure {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Failure {
+    // verus-boundary b5e8b62cac1728a8b0378ac8ba4481d49ea92b48c1d3ceea6c60855da62c3678 Use the Rust type name for the initial wire node with no dynamic source or secondary errors.
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             node: ErrorNode::new(std::any::type_name::<Self>(), code, message),
@@ -170,6 +172,7 @@ impl Failure {
         self.node.context.insert(key.into(), value.into());
         self
     }
+    // verus-boundary 55fe79aa3d398c5bfc5c5df3a11653b16e1f906bbc13c9584303ff55bbe63aff Box the original dynamic RecordedError as the source without re-creating it from the message.
     pub fn wrap(
         code: impl Into<String>,
         message: impl Into<String>,
