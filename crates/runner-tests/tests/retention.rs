@@ -3549,6 +3549,24 @@ fn creation_scope_recovery_requires_the_exact_role_producer_and_pending_phase() 
         "original is not an interrupted directory creation"
     );
     assert_eq!(ledger(root), published);
+
+    // This is an ordinary producer key, even when serde_json enables raw_value.
+    let other = host(256, 16);
+    let outcome = json!({
+        "recovery_role": role,
+        "operation": "create",
+        "payload": {"$serde_json::private::RawValue": "0"},
+    });
+    let pending = inventory(other.path())
+        .plan_rooted("fixture", path, outcome.clone(), role)
+        .unwrap();
+    let id = pending.id().to_owned();
+    drop(pending);
+    let inv = inventory(other.path());
+    assert_eq!(
+        inv.rooted_original("fixture", role).unwrap(),
+        Some((id, path.into(), "creating".into(), outcome))
+    );
 }
 
 #[test]
@@ -8915,6 +8933,96 @@ fn native_delivery_acknowledgement_releases_only_its_exact_original_and_keeps_fa
             .any(|key| key.starts_with("current-report:"))
     );
     assert!(h.path().join(path).exists());
+
+    // A later role write must preserve the acknowledgement already on disk.
+    let second = report_host();
+    let root = second.path();
+    let outcome = json!({"exit":1,"payload":{"$serde_json::private::RawValue":"0"}});
+    publish_owned_original(root, "check-original", path, &raw, outcome.clone()).unwrap();
+    let owner = reference_report(root, slot, path, &[], Some("native-1")).unwrap();
+    settle_report(root, slot, path).unwrap();
+    drop(owner);
+    let open = || Inventory::adopted(root).unwrap().unwrap();
+    let receipt = open()
+        .acknowledge_delivery(path, &chrono_harness::sha256(&raw), 55, &"a".repeat(64))
+        .unwrap();
+    assert_eq!(receipt["original_outcome"], outcome);
+    let status = open()
+        .producer_status("check-original", Some(path))
+        .unwrap();
+    let id = status["records"][0]["id"].as_str().unwrap();
+    let record = retention_state::object_path(root, id);
+    let read = || chrono_harness::json(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(read()["summaries"][0], receipt);
+    open().reference("other", &[id.to_owned()]).unwrap();
+    let saved = read();
+    assert_eq!(fs::read(root.join(path)).unwrap(), raw);
+    assert_eq!(saved["output"]["outcome"], outcome);
+    assert_eq!(saved["summaries"][0], receipt);
+
+    // A reported return is independent of the original delivery outcome.
+    // Check the encoded limit before addressing a missing original.
+    let too_large = Value::String("x".repeat(16383));
+    assert_eq!(
+        open()
+            .observe_producer_return("check-original", "missing", too_large)
+            .unwrap_err(),
+        "producer return observation byte bound"
+    );
+    open()
+        .observe_producer_return("check-original", path, Value::String("x".repeat(16382)))
+        .unwrap();
+    assert_eq!(read()["output"]["observed_return"], "x".repeat(16382));
+
+    let observed = json!({"$serde_json::private::RawValue":"null"});
+    inventory
+        .observe_producer_return("check-original", path, observed.clone())
+        .unwrap();
+    let reload = || Inventory::adopted(h.path()).unwrap().unwrap();
+    let exact = reload()
+        .producer_status("check-original", Some(path))
+        .unwrap();
+    let full = reload().producer_status("check-original", None).unwrap();
+    assert_eq!(exact["records"].as_array().unwrap().len(), 1);
+    assert_eq!(full["records"], exact["records"]);
+    assert_eq!(
+        reload()
+            .observe_producer_return("check-original", path, json!({"overwrite":true}))
+            .unwrap_err(),
+        "original producer return already observed"
+    );
+    assert_eq!(exact["records"][0]["observed_return"], observed);
+    assert_eq!(
+        reload()
+            .producer_status("check-original", Some(path))
+            .unwrap(),
+        exact
+    );
+    assert_eq!(fs::read(h.path().join(path)).unwrap(), raw);
+
+    // A missing field admits a first return. An explicit null is already a return.
+    let third = report_host();
+    let root = third.path();
+    publish_owned_original(root, "check-original", path, &raw, json!({"exit":1})).unwrap();
+    let open = || Inventory::adopted(root).unwrap().unwrap();
+    let status = open()
+        .producer_status("check-original", Some(path))
+        .unwrap();
+    let record = retention_state::object_path(root, status["records"][0]["id"].as_str().unwrap());
+    let read = || chrono_harness::json(&fs::read(&record).unwrap()).unwrap();
+    assert!(read()["output"].get("observed_return").is_none());
+    open()
+        .observe_producer_return("check-original", path, Value::Null)
+        .unwrap();
+    assert_eq!(read()["output"].get("observed_return"), Some(&Value::Null));
+    let first = fs::read(&record).unwrap();
+    assert_eq!(
+        open()
+            .observe_producer_return("check-original", path, json!({"overwrite":true}))
+            .unwrap_err(),
+        "original producer return already observed"
+    );
+    assert_eq!(fs::read(&record).unwrap(), first);
 }
 
 #[test]
@@ -12305,6 +12413,52 @@ fn addressed_decoder_keeps_duplicate_unknown_and_opaque_json_refusals() {
         assert_eq!(fs::read_to_string(&file).unwrap(), raw);
         assert!(h.path().join(&path).exists());
     }
+    // Unknown fields are checked after the entire document has been decoded.
+    let conflict = original.replacen('{', "{\"unknown\":true,", 1).replacen(
+        "\"exit\":101",
+        "\"exit\":0,\"exit\":101",
+        1,
+    );
+    fs::write(&file, &conflict).unwrap();
+    let round = maintenance(h.path());
+    let error = &round["accounting_errors"][0];
+    assert_eq!(error["id"], id, "{round}");
+    assert!(
+        error["reason"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate JSON member exit at line "),
+        "{round}"
+    );
+    assert!(round["protected"].as_array().unwrap().contains(error));
+    assert_eq!(round["scope"]["complete"], false);
+    assert_eq!(round.get("remaining_outputs"), Some(&Value::Null));
+    assert_eq!(fs::read_to_string(&file).unwrap(), conflict);
+    assert!(h.path().join(&path).exists());
+    fs::write(&file, &original).unwrap();
+
+    let root = inventory(h.path());
+    root.reference("current", std::slice::from_ref(&id))
+        .unwrap();
+    let role = retention_state::role_path(h.path(), "current");
+    let valid = fs::read_to_string(&role).unwrap();
+    for (summaries, reason) in [
+        (
+            r#"[{"exit":0,"exit":101}]"#,
+            "duplicate JSON member exit at line ",
+        ),
+        ("{}", "expected a sequence"),
+    ] {
+        let raw = valid.replacen("\"summaries\":[]", &format!("\"summaries\":{summaries}"), 1);
+        assert_ne!(raw, valid);
+        fs::write(&role, &raw).unwrap();
+        let error = root.reference("current", &[]).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(fs::read_to_string(&role).unwrap(), raw);
+        assert!(h.path().join(&path).exists());
+    }
+    fs::write(&role, valid).unwrap();
+    root.reference("current", &[]).unwrap();
     fs::write(file, original).unwrap();
     assert_eq!(maintain_fixture_to(h.path(), 0), 0);
     assert!(!h.path().join(path).exists());

@@ -34,6 +34,28 @@ pub fn accounting_releases(completing: bool, sealed: bool) -> (released: bool)
 {
     completing && sealed
 }
+
+fn return_bound(bytes: usize) -> (out: Result<(), String>)
+    ensures if bytes <= 16384 { out is Ok } else {
+        out is Err && out->Err_0@ == "producer return observation byte bound"@
+    },
+{
+    if bytes > 16384 { return Err("producer return observation byte bound".to_string()); }
+    Ok(())
+}
+
+/// Presence, not the contents of the first return, excludes a second observation.
+fn record_return<T>(slot: &mut Option<T>, value: T) -> (out: Result<(), String>)
+    ensures match *old(slot) {
+        Some(_) => *final(slot) == *old(slot) && out is Err
+            && out->Err_0@ == "original producer return already observed"@,
+        None => *final(slot) == Some(value) && out is Ok,
+    },
+{
+    if slot.is_some() { return Err("original producer return already observed".to_string()); }
+    *slot = Some(value);
+    Ok(())
+}
 }
 #[cfg(any(not(verus_keep_ghost), feature = "linked-identifiers"))]
 pub use manifest::seal_policy::{bounded_expiry, within_creation_window};
@@ -212,12 +234,17 @@ struct Output {
     length: Option<u64>,
     lease: String,
     lease_id: String,
+    // Keep producer keys opaque, including the private raw-value key used by serde_json.
     #[serde(deserialize_with = "crate::strict_json_value")]
     outcome: Value,
     phase: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expiring_slot: Option<ArchivedSlot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "strict_return",
+        skip_serializing_if = "Option::is_none"
+    )]
     observed_return: Option<Value>,
     expires: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,8 +403,25 @@ fn caller_scope(root: &Path, owner: ScopeOwner<&Publication>) -> Result<ReadScop
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// Serde calls this only when the field is present. Even JSON null occupies
+// the slot. The field default supplies None only when the key is absent.
+// verus-boundary 632fbc012b3e27c044ee6d7a89e4d63a5b3b284d87cfa4702206324f6fbbd3f7 Pass the present field through strict_json_value and use project_json to wrap only a successful decode in Some.
+fn strict_return<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    crate::project_json(crate::strict_json_value(d), |value| Ok(Some(value)))
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 992c4bb0f95669ccd6712e94b3d4d348c94ca131b1b6274c3b6631ac97cd4790 Decode a Serde sequence with strict_json_value per element. Use project_json to propagate the first error before unwrapping the opaque values in order.
 fn strict_summaries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
-    serde_json::from_value(crate::strict_json_value(d)?).map_err(serde::de::Error::custom)
+    // Decode each element as opaque JSON. A second Value conversion would
+    // treat a producer's private raw-value key as a serde_json instruction.
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Summary(#[serde(deserialize_with = "crate::strict_json_value")] Value);
+
+    crate::project_json(Vec::<Summary>::deserialize(d), |rows| {
+        Ok(rows.into_iter().map(|row| row.0).collect())
+    })
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1452,30 +1496,25 @@ impl Inventory {
 
     /// The enclosing caller observed this evaluator return. This is separate
     /// from publication facts, API transport and an unobserved process exit.
+    // verus-boundary 6d0f4d1152eda20dd4b596b3fdfeb4b99ea9d917919fd5986d8be7449ec02a5f Supply the encoded byte count to return_bound. Under the addressed gate, locate the output with status_member and persist the slot only after record_return accepts the opaque value.
     pub fn observe_producer_return(
         &self,
         producer: &str,
         path: &str,
         result: Value,
     ) -> Result<(), String> {
-        if serde_json::to_vec(&result)
+        let bytes = serde_json::to_vec(&result)
             .map_err(|e| e.to_string())?
-            .len()
-            > 16384
-        {
-            return Err("producer return observation byte bound".into());
-        }
+            .len();
+        return_bound(bytes)?;
         let gate = self.addressed_gate(&[], &[path.into()], &[], None, false, true)?;
         let mut ledger = self.load(&gate)?;
         let output = ledger
             .outputs
             .iter_mut()
-            .find(|o| o.producer == producer && o.path == path)
+            .find(|o| release::status_member(&o.producer, &o.path, producer, path))
             .ok_or("producer return original unavailable")?;
-        if output.observed_return.is_some() {
-            return Err("original producer return already observed".into());
-        }
-        output.observed_return = Some(result);
+        record_return(&mut output.observed_return, result)?;
         self.save(&ledger, &gate)
     }
 

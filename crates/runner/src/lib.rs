@@ -706,21 +706,47 @@ pub fn validate_invocation_observation(
     }
     Ok(())
 }
+
+verus! {
+/// Only a successfully decoded value can be converted. In particular a
+/// conversion error must never replace a duplicate-member or framing error.
+fn project_json<T,U,E,F>(decoded: Result<T,E>, convert: F) -> (out: Result<U,E>)
+    where F: FnOnce(T) -> Result<U,E>,
+    requires decoded is Ok ==> convert.requires((decoded->Ok_0,)),
+    ensures match decoded {
+        Err(error) => out == Err::<U,E>(error),
+        Ok(value) => convert.ensures((value,),out),
+    },
+{
+    convert(decoded?)
+}
+
+/// A quoted key can itself contain " at line ". A trailing quote means
+/// there is no location suffix, even if the text search found a match.
+fn duplicate_key_end(tail: &[u8], location: Option<usize>) -> (end: usize)
+    requires location is Some ==> location->Some_0 <= tail.len(),
+    ensures
+        end <= tail.len(),
+        end == if tail.len() > 0 && tail[tail.len() - 1] == b'"' {
+            tail.len()
+        } else { match location { Some(i) => i, None => tail.len() } },
+{
+    if !tail.is_empty() && tail[tail.len() - 1] == b'"' { tail.len() }
+    else { match location { Some(i) => i, None => tail.len() } }
+}
+}
+
 /// Deserialize an opaque JSON value while rejecting duplicate members recursively.
 /// Typed consumers can apply this at dynamic fields without a second whole-document tree.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary bd376b26fbb43dd567906b764969abc3f696f271c049f088a5c7f24ed2cd5b89 Bind Serde recursion, literal parsing and diagnostic text to duplicate_key_end and project_json.
 pub fn strict_json_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Value, D::Error> {
     use serde::de::Error;
 
     let document = serde_yaml_ng::Value::deserialize(d).map_err(|error| {
         let message = error.to_string();
         if let Some(tail) = message.strip_prefix("duplicate entry with key ") {
-            // serde_json adds a location when a JSON source is available.
-            let end = if tail.ends_with('"') {
-                tail.len()
-            } else {
-                tail.rfind(" at line ").unwrap_or(tail.len())
-            };
+            let end = duplicate_key_end(tail.as_bytes(), tail.rfind(" at line "));
             if let Ok(key) = litrs::StringLit::parse(&tail[..end]) {
                 return D::Error::custom(format!(
                     "duplicate JSON member {}{}",
@@ -730,19 +756,24 @@ pub fn strict_json_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Value
             }
         }
         error
-    })?;
-    serde_json::to_value(document).map_err(D::Error::custom)
+    });
+    project_json(document, |value| {
+        serde_json::to_value(value).map_err(D::Error::custom)
+    })
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d611c7162ec4e159ebf41f55251f28c8d39d7eedcac8a718ccd4d88f3d1489eb Supply the actual strict value and serde_json end check to checked_value and render the first native error.
 pub fn json(bytes: &[u8]) -> Result<Value, String> {
     let mut d = serde_json::Deserializer::from_slice(bytes);
-    let v = strict_json_value(&mut d).map_err(|e| e.to_string())?;
-    d.end().map_err(|e| e.to_string())?;
-    Ok(v)
+    let parsed = strict_json_value(&mut d);
+    verified_git_binding::checked_value(parsed, |_| d.end()).map_err(|e| e.to_string())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 409700a4705a75a70e0f8369eae77c6e7444e429b595a135123b563dbd5b279b Pass the complete document and Serde target conversion to project_json.
 pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
-    serde_json::from_value(json(bytes)?).map_err(|e| e.to_string())
+    project_json(json(bytes), |value| {
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    })
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn load_config(path: &Path) -> Result<CheckConfig, String> {
