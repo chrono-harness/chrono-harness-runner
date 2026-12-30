@@ -1167,6 +1167,31 @@ fn execution_self_diagnostic_rejects_forged_transport_failure_for_valid_executio
     )
     .unwrap_err();
     assert!(error.starts_with("E_SELF_DIAGNOSTIC:"), "{error}");
+    assert_eq!(
+        error,
+        "E_SELF_DIAGNOSTIC: record fixture: transport failure accompanies a valid protocol response"
+    );
+
+    // A process can fail after emitting a valid response. Its own failure takes precedence.
+    forged[0]["process"]["failure"] = value!("forged transport failure");
+    chrono_harness::full::validate_execution(
+        &request,
+        std::slice::from_ref(&binding),
+        &wire::Status::Error,
+        &forged,
+    )
+    .unwrap();
+    forged[0]["process"]["failure"] = value!("different failure");
+    assert_eq!(
+        chrono_harness::full::validate_execution(
+            &request,
+            std::slice::from_ref(&binding),
+            &wire::Status::Error,
+            &forged,
+        )
+        .unwrap_err(),
+        "E_SELF_DIAGNOSTIC: record fixture: transport failure differs from process failure evidence"
+    );
 }
 
 #[test]
@@ -1869,7 +1894,34 @@ fn prelaunch_diagnostics_keep_executed_originals_and_strict_judge_v1() {
         row["transport_diagnostic"]["error"]["error"]["context"]["operation_started"],
         true
     );
-    chrono_harness::full::validate_execution(&request, &[binding], &status, &rows).unwrap();
+    chrono_harness::full::validate_execution(
+        &request,
+        std::slice::from_ref(&binding),
+        &status,
+        &rows,
+    )
+    .unwrap();
+    // The two original streams differ, but both first bytes are replaced by U+FFFD.
+    // Only change stderr's receipt. Keep the invalid stdout and error status intact.
+    for (field, different) in [
+        ("stderr_sha256", row["process"]["stdout_sha256"].clone()),
+        ("stderr", value!("?\0\n")),
+    ] {
+        let mut changed = rows.clone();
+        assert_ne!(changed[0]["process"][field], different);
+        changed[0]["process"][field] = different;
+        let error = chrono_harness::full::validate_execution(
+            &request,
+            std::slice::from_ref(&binding),
+            &status,
+            &changed,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error, "E_SELF_DIAGNOSTIC: record fixture output receipt differs from retained bytes",
+            "{field}"
+        );
+    }
     let mut response = value!(request.response(wire::Status::Pass));
     response["transport_diagnostic"] = row["transport_diagnostic"].clone();
     assert!(
@@ -2138,6 +2190,20 @@ fn invalid_response_retains_actual_process_exit_in_report() {
     // while still checking the process stdin identity.
     chrono_harness::full::validate_execution(&r, std::slice::from_ref(&b), &status, &records)
         .unwrap();
+
+    // Bad JSON is independent of a contradictory process failure.
+    let mut inconsistent = records.clone();
+    inconsistent[0]["process"]["failure"] = value!("different failure");
+    assert_eq!(
+        chrono_harness::full::validate_execution(
+            &r,
+            std::slice::from_ref(&b),
+            &status,
+            &inconsistent,
+        )
+        .unwrap_err(),
+        "E_SELF_DIAGNOSTIC: record fixture: transport failure differs from process failure evidence"
+    );
 
     let mut forged_digest = records.clone();
     forged_digest[0]["request_digest"] = value!("forged");

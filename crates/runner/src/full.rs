@@ -322,6 +322,59 @@ pub(crate) fn transport_bytes<T,F>(rows:&[T], metadata:u64, read:F)
     Ok(total)
 }
 
+/// Check the two hashes before asking for either potentially large text projection.
+pub(crate) fn output_receipt<'a, D, T>(
+    stdout: &'a [u8], stderr: &'a [u8], stdout_digest: &'a str, stderr_digest: &'a str,
+    stdout_text: &'a str, stderr_text: &'a str, digest: D, text: T,
+) -> (out: Result<(), &'static str>)
+    where D: Fn(&'a [u8]) -> String, T: Fn(&'a [u8], &'a str) -> bool,
+    requires digest.requires((stdout,)), digest.requires((stderr,)),
+        text.requires((stdout,stdout_text)), text.requires((stderr,stderr_text)),
+    ensures out is Err ==> out == Err::<(),&str>("output receipt differs from retained bytes"),
+        exists|a: String| #[trigger] digest.ensures((stdout,), a) &&
+        (if a@ != stdout_digest@ { out is Err } else {
+            exists|b: String| #[trigger] digest.ensures((stderr,), b) &&
+                (if b@ != stderr_digest@ { out is Err } else {
+                    exists|first: bool| #[trigger] text.ensures((stdout,stdout_text),first)
+                        && if first { text.ensures((stderr,stderr_text),out is Ok) } else { out is Err }
+                })
+        }),
+{
+    if digest(stdout).as_str() != stdout_digest || digest(stderr).as_str() != stderr_digest
+        || !text(stdout,stdout_text) || !text(stderr,stderr_text) {
+        Err("output receipt differs from retained bytes")
+    } else {
+        Ok(())
+    }
+}
+
+/// A process failure owns its message. Replay the protocol only in its absence.
+pub(crate) fn transport_evidence<F>(
+    message: &str, failure: Option<&str>, replay: F,
+) -> (out: Result<(), &'static str>)
+    where F: FnOnce() -> Result<(),String>,
+    requires failure is None ==> replay.requires(()),
+    ensures match failure {
+        Some(reason) => if message@ == reason@ { out is Ok } else {
+            out == Err::<(),&str>("transport failure differs from process failure evidence")
+        },
+        None => exists|response: Result<(),String>| #[trigger] replay.ensures((),response)
+            && if response is Err { out is Ok } else {
+                out == Err::<(),&str>("transport failure accompanies a valid protocol response")
+            },
+    },
+{
+    if let Some(reason) = failure {
+        if message != reason {
+            return Err("transport failure differs from process failure evidence");
+        }
+    } else if replay().is_ok() {
+        return Err("transport failure accompanies a valid protocol response");
+    }
+    Ok(())
+}
+
+
 /// Count compact JSON bytes without making a second copy of a rejected report.
 pub(crate) fn count_bytes(size:u64, bytes:u64) -> (out:Result<u64,&'static str>)
     ensures if size + bytes <= u64::MAX {
@@ -2299,20 +2352,22 @@ pub fn validate_execution(
 /// deliberately derive facts from retained bytes rather than enumerating
 /// possible runtime error strings.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9bc68be55f366de4ab0ccc57ae904eafaf9c51af4dd1449c5983623d5d2e3ed9 Supply retained bytes, SHA-256 and lossy UTF-8 to output_receipt and add the caller label to its error.
 pub(crate) fn validate_process_receipt(
     process: &crate::ProcessResult,
     label: &str,
 ) -> Result<(), String> {
-    if process.stdout_sha256 != sha256(&process.stdout_bytes)
-        || process.stderr_sha256 != sha256(&process.stderr_bytes)
-        || process.stdout != String::from_utf8_lossy(&process.stdout_bytes)
-        || process.stderr != String::from_utf8_lossy(&process.stderr_bytes)
-    {
-        return Err(format!(
-            "{label} output receipt differs from retained bytes"
-        ));
-    }
-    Ok(())
+    output_receipt(
+        &process.stdout_bytes,
+        &process.stderr_bytes,
+        &process.stdout_sha256,
+        &process.stderr_sha256,
+        &process.stdout,
+        &process.stderr,
+        sha256,
+        |raw, shown| shown == String::from_utf8_lossy(raw),
+    )
+    .map_err(|error| format!("{label} {error}"))
 }
 
 /// Validate the relation between a transport failure and the independently
@@ -2320,26 +2375,17 @@ pub(crate) fn validate_process_receipt(
 /// protocol failures are checked by replaying the protocol predicate over the
 /// captured bytes, without maintaining a list of expected error messages.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f9a51297eae5601315ad3a3bf692c69d3f588b2baef9505df5e39950d8789af3 Supply the process failure and a decoder for the original stdout, request and exit code to transport_evidence.
 fn validate_transport_failure(
     message: &str,
     process: &crate::ProcessResult,
     request: &Request,
 ) -> Result<(), String> {
-    if let Some(failure) = process.failure.as_deref() {
-        if message != failure {
-            return Err("transport failure differs from process failure evidence".into());
-        }
-        return Ok(());
-    }
-
-    let protocol_result = decode::<Response>(&process.stdout_bytes).and_then(|response| {
-        wire::validate_response(request, &response, process.exit_code)?;
-        Ok(())
-    });
-    if protocol_result.is_ok() {
-        return Err("transport failure accompanies a valid protocol response".into());
-    }
-    Ok(())
+    transport_evidence(message, process.failure.as_deref(), || {
+        let response = decode::<Response>(&process.stdout_bytes)?;
+        wire::validate_response(request, &response, process.exit_code)
+    })
+    .map_err(str::to_string)
 }
 
 /// Independent Kahn walk used only by the report audit.  Keeping this small

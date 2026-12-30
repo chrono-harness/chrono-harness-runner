@@ -40,6 +40,39 @@ use vstd::vpanic as panic;
 verus! {
 
 #[cfg(verus_keep_ghost)]
+fn output_receipt_binds_both_streams() {
+    let stdout = [11u8];
+    let stderr = [23u8];
+    let digest = |input: &[u8]| -> (out: String)
+        ensures out@ == if input.len() == 1 && input[0] == 11u8 { "first"@ } else { "second"@ },
+    { if input.len() == 1 && input[0] == 11u8 { "first".to_string() } else { "second".to_string() } };
+    let text = |input: &[u8], shown: &str| -> (ok: bool)
+        ensures ok == (shown@ == if input.len() == 1 && input[0] == 11u8 { "out"@ } else { "err"@ }),
+    { if input.len() == 1 && input[0] == 11u8 { shown == "out" } else { shown == "err" } };
+    let original = streams::output_receipt(&stdout,&stderr,"first","second","out","err",digest,text);
+    let mixed = streams::output_receipt(&stdout,&stderr,"first","first","out","err",digest,text);
+    let wrong = streams::output_receipt(&stdout,&stderr,"first","second","out","out",digest,text);
+    assert(original is Ok);
+    assert(mixed == Err::<(),&str>("output receipt differs from retained bytes"));
+    assert(wrong == Err::<(),&str>("output receipt differs from retained bytes"));
+}
+
+#[cfg(verus_keep_ghost)]
+fn process_failure_precedes_response_replay() {
+    let same = streams::transport_evidence("exit",Some("exit"),
+        || -> Result<(),String> requires false, { Ok(()) });
+    let other = streams::transport_evidence("exit",Some("timeout"),
+        || -> Result<(),String> requires false, { Ok(()) });
+    let valid = streams::transport_evidence("invalid",None,
+        || -> (r: Result<(),String>) ensures r is Ok, { Ok(()) });
+    let bad = streams::transport_evidence("invalid",None,
+        || -> (r: Result<(),String>) ensures r is Err, { Err("bad JSON".to_string()) });
+    assert(same is Ok && bad is Ok);
+    assert(other == Err::<(),&str>("transport failure differs from process failure evidence"));
+    assert(valid == Err::<(),&str>("transport failure accompanies a valid protocol response"));
+}
+
+#[cfg(verus_keep_ghost)]
 fn report_diagnostics_are_lazy_and_preserve_the_first_failure() {
     let exact = streams::report_limit(Ok(4),4,1,0,
         |_:u64| -> Result<String,String> requires false, { Err(String::new()) });
