@@ -8959,6 +8959,70 @@ fn native_delivery_acknowledgement_releases_only_its_exact_original_and_keeps_fa
     assert_eq!(fs::read(root.join(path)).unwrap(), raw);
     assert_eq!(saved["output"]["outcome"], outcome);
     assert_eq!(saved["summaries"][0], receipt);
+
+    // A reported return is independent of the original delivery outcome.
+    // Check the encoded limit before addressing a missing original.
+    let too_large = Value::String("x".repeat(16383));
+    assert_eq!(
+        open()
+            .observe_producer_return("check-original", "missing", too_large)
+            .unwrap_err(),
+        "producer return observation byte bound"
+    );
+    open()
+        .observe_producer_return("check-original", path, Value::String("x".repeat(16382)))
+        .unwrap();
+    assert_eq!(read()["output"]["observed_return"], "x".repeat(16382));
+
+    let observed = json!({"$serde_json::private::RawValue":"null"});
+    inventory
+        .observe_producer_return("check-original", path, observed.clone())
+        .unwrap();
+    let reload = || Inventory::adopted(h.path()).unwrap().unwrap();
+    let exact = reload()
+        .producer_status("check-original", Some(path))
+        .unwrap();
+    let full = reload().producer_status("check-original", None).unwrap();
+    assert_eq!(exact["records"].as_array().unwrap().len(), 1);
+    assert_eq!(full["records"], exact["records"]);
+    assert_eq!(
+        reload()
+            .observe_producer_return("check-original", path, json!({"overwrite":true}))
+            .unwrap_err(),
+        "original producer return already observed"
+    );
+    assert_eq!(exact["records"][0]["observed_return"], observed);
+    assert_eq!(
+        reload()
+            .producer_status("check-original", Some(path))
+            .unwrap(),
+        exact
+    );
+    assert_eq!(fs::read(h.path().join(path)).unwrap(), raw);
+
+    // A missing field admits a first return. An explicit null is already a return.
+    let third = report_host();
+    let root = third.path();
+    publish_owned_original(root, "check-original", path, &raw, json!({"exit":1})).unwrap();
+    let open = || Inventory::adopted(root).unwrap().unwrap();
+    let status = open()
+        .producer_status("check-original", Some(path))
+        .unwrap();
+    let record = retention_state::object_path(root, status["records"][0]["id"].as_str().unwrap());
+    let read = || chrono_harness::json(&fs::read(&record).unwrap()).unwrap();
+    assert!(read()["output"].get("observed_return").is_none());
+    open()
+        .observe_producer_return("check-original", path, Value::Null)
+        .unwrap();
+    assert_eq!(read()["output"].get("observed_return"), Some(&Value::Null));
+    let first = fs::read(&record).unwrap();
+    assert_eq!(
+        open()
+            .observe_producer_return("check-original", path, json!({"overwrite":true}))
+            .unwrap_err(),
+        "original producer return already observed"
+    );
+    assert_eq!(fs::read(&record).unwrap(), first);
 }
 
 #[test]
