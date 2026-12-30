@@ -430,7 +430,7 @@ pub struct Request {
     /// in the sealed request and therefore cannot silently become a full run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<crate::units::Scope>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::strict_json_value")]
     pub observations: Value,
     pub protocol: String,
     pub request_id: String,
@@ -441,6 +441,7 @@ pub struct Request {
     pub delta: Vec<Delta>,
     pub registries: Registries,
     pub context: Context,
+    #[serde(deserialize_with = "crate::strict_json_value")]
     pub impact: Value,
     pub prior_results: Vec<Response>,
     pub config_path: String,

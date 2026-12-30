@@ -258,7 +258,7 @@ pub struct CheckConfig {
 pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<units::Scope>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "strict_json_value")]
     pub observations: Value,
     pub protocol: String,
     pub request_id: String,

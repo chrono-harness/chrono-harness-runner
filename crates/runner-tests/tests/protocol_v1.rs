@@ -114,6 +114,11 @@ fn prepared_response_original_preserves_stdout_and_rejects_conflicting_evidence(
         }
     }))
     .unwrap();
+    let note = value!({"$serde_json::private::RawValue":"0"});
+    let mut stored = serde_json::to_value(&req).unwrap();
+    stored["observations"]["note"] = note.clone();
+    let stored: Request = chrono_harness::decode(&serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert_eq!(stored.observations["note"], note);
     let mut full = value!({
         "protocol":req.protocol,"request_id":req.request_id,"status":"passed",
         "results":[{"id":"actual","cause":"success","exit_code":0,"status":"passed"}],
@@ -993,6 +998,34 @@ fn request_identity_matches_original_projection_for_scopes_and_opaque_evidence()
         changed.observations["bytes"][255] = value!(254);
         assert!(changed.validate().is_err());
     }
+
+    let literal = value!({"note":{"$serde_json::private::RawValue":"0"}});
+    let mut found = Vec::new();
+    for impact in [false, true] {
+        let mut original = request.clone();
+        if impact {
+            original.impact = literal.clone();
+        } else {
+            original.observations = literal.clone();
+        }
+        original.seal().unwrap();
+        original.validate().unwrap();
+        let bytes = original.canonical().unwrap();
+        // Canonical JSON writes -0.0 as 0. Compare with the values on the wire.
+        let expected = chrono_harness::json(&bytes).unwrap();
+        assert_eq!(
+            expected[if impact { "impact" } else { "observations" }],
+            literal
+        );
+        let received: wire::Request = chrono_harness::decode(&bytes).unwrap();
+        found.push((
+            received.observations == expected["observations"],
+            received.impact == expected["impact"],
+            received.canonical().unwrap() == bytes,
+            received.validate(),
+        ));
+    }
+    assert_eq!(found, vec![(true, true, true, Ok(())); 2]);
 }
 
 #[test]
