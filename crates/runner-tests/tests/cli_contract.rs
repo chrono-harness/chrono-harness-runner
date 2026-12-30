@@ -2990,6 +2990,76 @@ fn full_execution_units_preserve_path_boundaries() {
             }
         })
     };
+    let overlap = "execution report paths overlap reserved evidence or another report";
+    let mut grouped = profile("collection.json", "one", "extra/child");
+    let reserved = ".chrono-harness/state/extra";
+    let neighbor = ".chrono-harness/state/extra-neighbor";
+    for (first, second) in [(reserved, neighbor), (neighbor, reserved)] {
+        grouped["canonical_check"] = json!({"argv": [
+            "check", "--context", first, "--context", second
+        ]});
+        assert_eq!(
+            chrono_harness::units::full_execution_units(&grouped),
+            Err(overlap.to_owned())
+        );
+    }
+    grouped["canonical_check"]["argv"] = json!([
+        "check",
+        "--config",
+        reserved,
+        "--context",
+        null,
+        "--context",
+        neighbor,
+        "--context"
+    ]);
+    let expected = grouped["execution_units"].clone();
+    assert_eq!(
+        chrono_harness::units::full_execution_units(&grouped),
+        Ok(Some(expected))
+    );
+
+    // The workflow can reserve an additional input after the profile check.
+    let query = |body: &serde_json::Value, evidence: Option<&str>| {
+        let mut line =
+            json!({"operation":"report-paths", "profile":body, "evidence":evidence}).to_string();
+        line.push('\n');
+        let mut output = Vec::new();
+        chrono_harness::judge_evidence::serve(line.as_bytes(), &mut output).unwrap();
+        serde_json::from_slice::<Result<serde_json::Value, String>>(&output).unwrap()
+    };
+    assert_eq!(query(&grouped, None), Ok(json!(null)));
+    assert_eq!(query(&grouped, Some(neighbor)), Ok(json!(null)));
+    assert_eq!(query(&grouped, Some(reserved)), Err(overlap.to_owned()));
+    for protected in [
+        "integration.json",
+        "context.json",
+        "inputs.json",
+        "run-abc",
+        "import-x",
+        "base-0",
+    ] {
+        let forbidden = profile("collection.json", "one", protected);
+        assert_eq!(query(&forbidden, None), Err(overlap.to_owned()));
+    }
+    let mut missing = profile("report.json", "one", "two");
+    missing["execution_units"]["units"]["two"]["report_path"] = json!(null);
+    assert_eq!(query(&missing, None), Err("unit report path".to_owned()));
+    missing["execution_units"]["units"] = json!(null);
+    assert_eq!(query(&missing, None), Err("unit definitions".to_owned()));
+    missing["execution_units"]["report_path"] = json!(null);
+    assert_eq!(
+        query(&missing, None),
+        Err("collection report path".to_owned())
+    );
+    assert_eq!(query(&json!({}), Some(reserved)), Ok(json!(null)));
+    // A missing argument separates the flag from the unrelated path.
+    grouped["canonical_check"]["argv"] = json!(["check", "--context", null, reserved]);
+    assert_eq!(query(&grouped, None), Ok(json!(null)));
+    // The second flag is both the previous value and the next flag.
+    grouped["canonical_check"]["argv"] = json!(["--context", "--context", reserved]);
+    assert_eq!(query(&grouped, None), Err(overlap.to_owned()));
+
     for (collection, one, two, accepted) in [
         ("collection.json", "one.json", "two.json", true),
         ("collection.json", "unit", "unit-other", true),

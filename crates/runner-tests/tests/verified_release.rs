@@ -112,6 +112,52 @@ fn full_unit_limits_include_both_endpoints() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn report_names_preserve_all_contexts_and_first_errors<'a>(evidence: &'a str, a: &'a str, b: &'a str) {
+    use policy::units::{report_outputs, reserved_inputs, reserved_through};
+    let args = [Some("--context"), Some(a), None, Some("--context"), Some(b), None, Some("--context")];
+    let reserved = reserved_inputs(Some(evidence), &args);
+    proof { reveal_with_fuel(reserved_through, 8); }
+    assert(reserved@ == seq![".chrono-harness/state/report.json", ".chrono-harness/state/integration.json",
+        ".chrono-harness/state/context.json", ".chrono-harness/state/inputs.json", evidence, a, b]);
+    let adjacent = reserved_inputs(None, &[Some("--context"), Some("--context"), Some(b)]);
+    assert(adjacent.len() == 6 && adjacent@[4] == "--context" && adjacent@[5] == b);
+    let units = vec![a, b];
+    let outputs = report_outputs(Some(evidence), Some(Some(units)));
+    assert(outputs is Ok && outputs.unwrap()@ =~= seq![evidence, a, b]);
+    let no_collection = report_outputs(None, None);
+    let no_units = report_outputs(Some(a), None);
+    let no_path = report_outputs(Some(b), Some(None));
+    assert(no_collection == Err::<Vec<&str>, &str>("collection report path"));
+    assert(no_units == Err::<Vec<&str>, &str>("unit definitions"));
+    assert(no_path == Err::<Vec<&str>, &str>("unit report path"));
+}
+
+#[cfg(verus_keep_ghost)]
+fn last_publication_must_avoid_the_reserved_input<'a>(first: &'a str, last: &'a str) {
+    use vstd::string::StringSliceAdditionalSpecFns;
+    let names = [first, last];
+    let reserved = [last];
+    use policy::units::{admit_publications, component_overlap, disjoint_before, parts_of};
+    let split = |name:&'a str| -> (out:Vec<&'a [u8]>)
+        ensures out.len() == 1, out@[0]@ == name.spec_bytes(), { vec![name.as_bytes()] };
+    let ok = admit_publications(&names, &reserved, split);
+    assert(!ok) by {
+        if ok {
+            let (outputs, inputs) = choose|outputs:Seq<Vec<&'a [u8]>>, inputs:Seq<Vec<&'a [u8]>>|
+                #[trigger] parts_of(names@, split, outputs) && #[trigger] parts_of(reserved@, split, inputs)
+                && (forall|j:int| 0 <= j < outputs.len() ==>
+                    disjoint_before((#[trigger] outputs[j])@, outputs, j)
+                    && disjoint_before(outputs[j]@, inputs, inputs.len() as int));
+            assert(split.ensures((last,), outputs[1]));
+            assert(split.ensures((last,), inputs[0]));
+            assert(outputs[1]@[0]@ == inputs[0]@[0]@);
+            assert(component_overlap(outputs[1]@, inputs[0]@));
+            assert(disjoint_before(outputs[1]@, inputs, 1));
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
 fn collection_admission_keeps_errors_and_accepts_the_exact_state_prefix(path: &str, error: String) {
     use policy::units::{admit_artifact, admit_id};
     let rejected = admit_artifact(path, Err(error));

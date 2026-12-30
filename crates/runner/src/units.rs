@@ -351,10 +351,14 @@ fn literal_prefix(path: &[u8], prefix: &[u8]) -> (matches: bool)
     identifiers::equal_bytes(start, prefix)
 }
 
+pub open spec fn family_prefix(path: Seq<u8>) -> bool {
+    (byte_prefix(path, vstd::utf8::encode_utf8(".chrono-harness/state/run-"@))
+        || byte_prefix(path, vstd::utf8::encode_utf8(".chrono-harness/state/import-"@))
+        || byte_prefix(path, vstd::utf8::encode_utf8(".chrono-harness/state/base-"@)))
+}
+
 pub fn reserved_family(path: &[u8]) -> (reserved: bool)
-    ensures reserved == (byte_prefix(path@, vstd::utf8::encode_utf8(".chrono-harness/state/run-"@))
-        || byte_prefix(path@, vstd::utf8::encode_utf8(".chrono-harness/state/import-"@))
-        || byte_prefix(path@, vstd::utf8::encode_utf8(".chrono-harness/state/base-"@))),
+    ensures reserved == family_prefix(path@),
 {
     literal_prefix(path, ".chrono-harness/state/run-".as_bytes())
         || literal_prefix(path, ".chrono-harness/state/import-".as_bytes())
@@ -582,6 +586,133 @@ pub fn admit_collection<'a, R, F>(manifest: &'a str, report: &'a str, units: &'a
     out
 }
 
+/// Preserve every adjacent --context pair, including repeated options.
+pub(crate) open spec fn reserved_through<'a>(
+    evidence: Option<&'a str>, args: Seq<Option<&'a str>>, end: int,
+) -> Seq<&'a str>
+    decreases end,
+{
+    if end <= 1 || end > args.len() {
+        let fixed = seq![".chrono-harness/state/report.json", ".chrono-harness/state/integration.json",
+            ".chrono-harness/state/context.json", ".chrono-harness/state/inputs.json"];
+        match evidence { Some(path) => fixed.push(path), None => fixed }
+    } else {
+        let prior = reserved_through(evidence, args, end - 1);
+        match (args[end - 2], args[end - 1]) {
+            (Some(flag), Some(path)) if flag@ == "--context"@ => prior.push(path),
+            _ => prior,
+        }
+    }
+}
+
+pub(crate) fn reserved_inputs<'a>(evidence: Option<&'a str>, args: &[Option<&'a str>])
+    -> (paths: Vec<&'a str>)
+    ensures paths@ == reserved_through(evidence, args@, args.len() as int),
+{
+    let mut paths = vec![".chrono-harness/state/report.json", ".chrono-harness/state/integration.json",
+        ".chrono-harness/state/context.json", ".chrono-harness/state/inputs.json"];
+    if let Some(path) = evidence { paths.push(path); }
+    if args.is_empty() { return paths; }
+    let mut i = 1usize;
+    while i < args.len()
+        invariant 1 <= i <= args.len(), paths@ == reserved_through(evidence, args@, i as int),
+        decreases args.len() - i,
+    {
+        if let (Some(flag), Some(path)) = (args[i-1], args[i]) {
+            if identifiers::equal_text(flag, "--context") { paths.push(path); }
+        }
+        i += 1;
+    }
+    paths
+}
+
+/// The outer option describes the unit map. The inner one requires a path on every unit.
+pub(crate) fn report_outputs<'a>(collection: Option<&'a str>, units: Option<Option<Vec<&'a str>>>)
+    -> (out: Result<Vec<&'a str>, &'static str>)
+    ensures match (collection, units) {
+        (None, _) => out == Err::<Vec<&str>, &str>("collection report path"),
+        (_, None) => out == Err::<Vec<&str>, &str>("unit definitions"),
+        (_, Some(None)) => out == Err::<Vec<&str>, &str>("unit report path"),
+        (Some(path), Some(Some(paths))) => out matches Ok(list) && list@ == seq![path] + paths@,
+    },
+{
+    let Some(path) = collection else { return Err("collection report path"); };
+    let Some(units) = units else { return Err("unit definitions"); };
+    let Some(mut paths) = units else { return Err("unit report path"); };
+    let ghost original = paths@;
+    paths.insert(0, path);
+    assert(paths@ =~= seq![path] + original);
+    Ok(paths)
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn parts_of<'a,F: Fn(&'a str) -> Vec<&'a [u8]>>(
+    names: Seq<&'a str>, split: F, parts: Seq<Vec<&'a [u8]>>,
+) -> bool {
+    parts.len() == names.len() &&
+    forall|i:int| 0 <= i < names.len() ==> #[trigger] split.ensures((names[i],), parts[i])
+}
+
+fn report_components<'a,F: Fn(&'a str) -> Vec<&'a [u8]>>(names: &[&'a str], split: &F)
+    -> (parts: Vec<Vec<&'a [u8]>>)
+    requires forall|s:&'a str| split.requires((s,)),
+    ensures parts_of(names@, *split, parts@),
+{
+    let mut parts = Vec::with_capacity(names.len());
+    let mut i = 0usize;
+    while i < names.len()
+        invariant i <= names.len(), parts.len() == i,
+            forall|s:&'a str| split.requires((s,)),
+            forall|j:int| 0 <= j < i ==> #[trigger] split.ensures((names@[j],), parts@[j]),
+        decreases names.len() - i,
+    {
+        let part = split(names[i]);
+        let ghost prior = parts@;
+        parts.push(part);
+        assert forall|j:int| 0 <= j <= i implies #[trigger] split.ensures((names@[j],), parts@[j]) by {
+            if j < i { assert(split.ensures((names@[j],), prior[j])); }
+        }
+        i += 1;
+    }
+    parts
+}
+
+pub(crate) open spec fn protected_name(path: &str) -> bool {
+    family_prefix(path.spec_bytes())
+}
+
+/// Only output names are subject to family exclusion. Reserved inputs may overlap each other.
+pub(crate) fn admit_publications<'a,F: Fn(&'a str) -> Vec<&'a [u8]>>(
+    names: &[&'a str], reserved: &[&'a str], split: F,
+) -> (ok: bool)
+    requires forall|s:&'a str| split.requires((s,)),
+    ensures if exists|i:int| 0 <= i < names.len() && #[trigger] protected_name(names@[i]) {
+        !ok
+    } else {
+        exists|outputs:Seq<Vec<&'a [u8]>>, inputs:Seq<Vec<&'a [u8]>>|
+            #[trigger] parts_of(names@, split, outputs) && #[trigger] parts_of(reserved@, split, inputs)
+            && (ok == (forall|j:int| 0 <= j < outputs.len() ==>
+                disjoint_before((#[trigger] outputs[j])@, outputs, j)
+                && disjoint_before(outputs[j]@, inputs, inputs.len() as int)))
+    },
+{
+    let mut i = 0usize;
+    while i < names.len()
+        invariant i <= names.len(),
+            forall|j:int| 0 <= j < i ==> !#[trigger] protected_name(names@[j]),
+        decreases names.len() - i,
+    {
+        if reserved_family(names[i].as_bytes()) {
+            assert(protected_name(names@[i as int]));
+            return false;
+        }
+        i += 1;
+    }
+    let inputs = report_components(reserved, &split);
+    let outputs = report_components(names, &split);
+    disjoint_publications(&outputs, &inputs)
+}
+
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -612,45 +743,26 @@ pub fn validate_collection_paths(
     admit_collection(manifest, report_path, unit_paths, relative_path, components)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e4808e262993146ff50b265f51b675bed65ad2814eff8018d8080b9ed28e0fb9 Decode optional JSON fields for report_outputs and reserved_inputs, then supply platform components to admit_publications.
 pub fn report_paths(profile: &serde_json::Value, evidence: Option<&str>) -> Result<(), String> {
     let Some(block) = profile.get("execution_units") else {
         return Ok(());
     };
-    let mut reserved = vec![
-        ".chrono-harness/state/report.json",
-        ".chrono-harness/state/integration.json",
-        ".chrono-harness/state/context.json",
-        ".chrono-harness/state/inputs.json",
-    ];
-    if let Some(e) = evidence {
-        reserved.push(e);
-    }
-    if let Some(argv) = profile["canonical_check"]["argv"].as_array() {
-        for pair in argv.windows(2) {
-            if pair[0] == "--context" {
-                if let Some(path) = pair[1].as_str() {
-                    reserved.push(path);
-                }
-            }
-        }
-    }
-    let mut paths = vec![
-        block["report_path"]
-            .as_str()
-            .ok_or("collection report path")?,
-    ];
-    for unit in block["units"]
-        .as_object()
-        .ok_or("unit definitions")?
-        .values()
-    {
-        paths.push(unit["report_path"].as_str().ok_or("unit report path")?);
-    }
-    let reserved: Vec<_> = reserved.iter().map(|path| components(path)).collect();
-    let outputs: Vec<_> = paths.iter().map(|path| components(path)).collect();
-    if paths.iter().any(|path| reserved_family(path.as_bytes()))
-        || !disjoint_publications(&outputs, &reserved)
-    {
+    let units = block["units"].as_object().map(|units| {
+        units
+            .values()
+            .map(|unit| unit["report_path"].as_str())
+            .collect()
+    });
+    let outputs = report_outputs(block["report_path"].as_str(), units)?;
+    let args: Vec<_> = profile["canonical_check"]["argv"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(serde_json::Value::as_str)
+        .collect();
+    let reserved = reserved_inputs(evidence, &args);
+    if !admit_publications(&outputs, &reserved, components) {
         return Err("execution report paths overlap reserved evidence or another report".into());
     }
     Ok(())
