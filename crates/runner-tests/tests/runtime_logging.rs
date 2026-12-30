@@ -89,6 +89,190 @@ fn cli_forwards_lifecycle_and_diagnostics_without_changing_the_business_streams(
     );
 }
 #[test]
+fn every_session_describes_each_site_before_using_its_ids() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    policy(&root, 1024);
+    fs::write(root.join("mock-diagnostics.json"), br#"{"record":true}"#).unwrap();
+
+    for operation in ["first", "next"] {
+        let code = chrono_harness::logged_main_at(&root, "runner", operation, || {
+            let span = |attempt: u64| tracing::info_span!(target: "runner", "process", attempt, child_pid = tracing::field::Empty);
+            let first = span(1);
+            tracing::dispatcher::get_default(|dispatch| {
+                assert!(dispatch.enabled(first.metadata().unwrap()));
+            });
+            let next = span(2);
+            next.record("child_pid", 103_u64);
+            next.follows_from(first.id());
+            let copy = next.clone();
+            let _guard = copy.enter();
+            for text in ["before", "after"] {
+                chrono_harness::log_cli_error(text);
+            }
+            7
+        });
+        assert_eq!(code, 7);
+        let path = root.join("mock-diagnostics.jsonl");
+        let lines = fs::read_to_string(&path).unwrap();
+        let rows: Vec<Value> = lines
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows[0]["start"]["operation"], operation);
+        assert_eq!(rows.last().unwrap(), &json!({"exit_code":7}));
+        let events: Vec<_> = rows[1..rows.len() - 1]
+            .iter()
+            .map(|row| &row["event"])
+            .collect();
+        let site = &events[0]["new_call_site"];
+        assert_eq!(site["kind"], "span", "{lines}");
+        assert_eq!(site["name"], "process");
+        assert_eq!(site["target"], "runner");
+        assert_eq!(site["fields"], json!(["attempt", "child_pid"]));
+        let span_site = site["id"].as_u64().unwrap();
+        let first = events[1]["new_span"]["id"].as_u64().unwrap();
+        let next = events[2]["new_span"]["id"].as_u64().unwrap();
+        assert_ne!(first, next);
+        let message = &events[7]["new_call_site"];
+        assert_eq!(message["kind"], "event", "{lines}");
+        assert_eq!(message["level"], "error");
+        assert_eq!(message["fields"], json!(["event_id", "message"]));
+        let event_site = message["id"].as_u64().unwrap();
+        assert_ne!(span_site, event_site);
+        let diagnostic = |text: &str| {
+            json!({"new_event":{"metadata_id":event_site,
+            "values":{"event_id":{"string":"cli.diagnostic"},"message":{"string":text}}}})
+        };
+        assert_eq!(
+            events[1..7],
+            [
+                &json!({"new_span":{"metadata_id":span_site,"id":first,"values":{"attempt":{"u_int":1}}}}),
+                &json!({"new_span":{"metadata_id":span_site,"id":next,"values":{"attempt":{"u_int":2}}}}),
+                &json!({"values_recorded":{"id":next,"values":{"child_pid":{"u_int":103}}}}),
+                &json!({"follows_from":{"id":next,"follows_from":first}}),
+                &json!({"span_cloned":{"id":next}}),
+                &json!({"span_entered":{"id":next}}),
+            ]
+        );
+        assert_eq!(
+            events[8..],
+            [
+                &diagnostic("before"),
+                &diagnostic("after"),
+                &json!({"span_exited":{"id":next}}),
+                &json!({"span_dropped":{"id":next}}),
+                &json!({"span_dropped":{"id":next}}),
+                &json!({"span_dropped":{"id":first}}),
+            ]
+        );
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn trace_keeps_write_then_flush_errors_after_invalid_acknowledgment() {
+    // The original protocol error takes precedence over the child exit code.
+    // Require an independent observation from the double after it checks EOF.
+    if !chrono_test_process::run_isolated_test(
+        "trace_keeps_write_then_flush_errors_after_invalid_acknowledgment",
+        "CHRONO_TEST_TRACE_ACK",
+        &[],
+        true,
+    ) {
+        return;
+    }
+    use std::io::{self, Write};
+    struct Sink(bool);
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let row: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(row["event"], "runner.output_publication_failed");
+            assert_eq!(row["error"]["error"]["code"], "E_OUTPUT_PUBLISH");
+            assert!(!self.0);
+            self.0 = true;
+            Err(io::Error::other("write before invalid acknowledgment"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if self.0 {
+                return Err(io::Error::from_raw_os_error(5));
+            }
+            Ok(())
+        }
+    }
+    let output = chrono_harness::CliOutput {
+        exit_code: 1,
+        stdout: "business".into(),
+        stderr: String::new(),
+    };
+    let mut full = &mut [][..];
+    let failure = chrono_harness::publish_output(&output, &mut full, Sink(false)).unwrap_err();
+    assert_eq!(failure.record().error.code, "E_OUTPUT_PUBLISH");
+    let related: Vec<_> = failure.related().collect();
+    assert_eq!(related.len(), 3);
+    let native = |i: usize| {
+        let (role, cause) = related[i];
+        assert_eq!(role, "diagnostic_publication");
+        assert_eq!(cause.error_node().code, "E_LOG_PROTOCOL");
+        cause.source().unwrap().downcast_ref::<io::Error>().unwrap()
+    };
+    assert_eq!(
+        native(0).to_string(),
+        "missing diagnostic trace acknowledgment"
+    );
+    assert_eq!(native(1).to_string(), "write before invalid acknowledgment");
+    assert_eq!(native(2).raw_os_error(), Some(5));
+}
+
+#[test]
+fn trace_exit_disagreement_follows_the_original_writer_error() {
+    use std::io::{self, Write};
+    use std::os::unix::process::ExitStatusExt;
+    const MESSAGE: &str = "writer failed before conflicting exit";
+    struct Sink;
+    impl Write for Sink {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other(MESSAGE))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let output = chrono_harness::CliOutput {
+        exit_code: 1,
+        stdout: "business".into(),
+        stderr: String::new(),
+    };
+    let mut full = &mut [][..];
+    let failure = chrono_harness::publish_output(&output, &mut full, Sink).unwrap_err();
+    assert_eq!(failure.record().error.code, "E_OUTPUT_PUBLISH");
+    let related: Vec<_> = failure.related().collect();
+    assert_eq!(related.len(), 2);
+    for (role, _) in &related {
+        assert_eq!(*role, "diagnostic_publication");
+    }
+    assert_eq!(related[0].1.error_node().code, "E_LOG_IO");
+    assert_eq!(related[1].1.error_node().code, "E_LOG_PROTOCOL");
+    let native = |i: usize| {
+        related[i]
+            .1
+            .source()
+            .unwrap()
+            .downcast_ref::<io::Error>()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(native(0), MESSAGE);
+    assert_eq!(
+        native(1),
+        format!(
+            "diagnostics exited {}",
+            std::process::ExitStatus::from_raw(0)
+        )
+    );
+}
+
+#[test]
 fn cli_preserves_owner_failure_before_ready_and_after_business_output() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().canonicalize().unwrap();

@@ -653,6 +653,91 @@ fn cli_keeps_the_first_write_error_and_the_original_exit_frame() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn trace_sessions_reject_out_of_phase_frames_and_keep_transport_errors() {
+    use policy::diagnostic_session::*;
+    let invalid = || -> (e:u8) ensures e == 42, { 42 };
+    let never = || -> u8 requires false, { panic!() };
+    let start = start_trace(Ok(Reply::<u8>::Ready),never);
+    let early = start_trace(Ok(Reply::Finished(7u8)),never);
+    let wrong = start_trace(Ok(Reply::<u8>::Accepted),invalid);
+    let failed = start_trace(Err::<Reply<u8>,u8>(5),never);
+    assert(start == Ok::<Option<u8>,u8>(None));
+    assert(early == Ok::<Option<u8>,u8>(Some(7u8)));
+    assert(wrong == Err::<Option<u8>,u8>(42) && failed == Err::<Option<u8>,u8>(5));
+    let event = confirm_trace(Ok(Reply::<u8>::Accepted),never);
+    let duplicate = confirm_trace(Ok(Reply::<u8>::Ready),invalid);
+    let premature = confirm_trace(Ok(Reply::Finished(7u8)),invalid);
+    let read = confirm_trace(Err::<Reply<u8>,u8>(14),never);
+    assert(event is Ok && duplicate == Err::<(),u8>(42) && premature == duplicate);
+    assert(read == Err::<(),u8>(14));
+    let end = finish_trace(Ok(Reply::Finished(9u8)),never);
+    let late = finish_trace(Ok(Reply::<u8>::Accepted),invalid);
+    let eof = finish_trace(Err::<Reply<u8>,u8>(21),never);
+    assert(end == Ok::<u8,u8>(9) && late == Err::<u8,u8>(42) && eof == Err::<u8,u8>(21));
+}
+
+#[cfg(verus_keep_ghost)]
+fn trace_writes_and_flushes_acknowledge_the_actual_result() {
+    use policy::diagnostic_session::*;
+    let write = |sink:u8, bytes:String| -> (out:Result<(),u8>)
+        requires sink == 2 && bytes@ == "é\n"@, ensures out == Err::<(),u8>(5),
+        { Err(5) };
+    let flush = |sink:u8| -> (out:Result<(),u8>)
+        requires sink == 3, ensures out == Ok::<(),u8>(()), { Ok(()) };
+    let ack = |result:Result<(),u8>| -> (out:Result<(),u8>)
+        ensures out == match result { Ok(()) => Ok::<(),u8>(()), Err(_) => Err::<(),u8>(91) },
+        { match result { Ok(()) => Ok(()), Err(_) => Err(91) } };
+    let write_error = trace_step(Reply::<u8>::Write("é\n".to_owned()),2u8,write,flush,ack);
+    let flushed = trace_step(Reply::<u8>::Flush,3u8,write,flush,ack);
+    let received = trace_step(Reply::Finished(77u8),0u8,write,flush,ack);
+    assert(write_error == Err::<Option<Reply<u8>>,u8>(91));
+    assert(flushed == Ok::<Option<Reply<u8>>,u8>(None));
+    assert(received == Ok::<Option<Reply<u8>>,u8>(Some(Reply::Finished(77u8))));
+}
+
+#[cfg(verus_keep_ghost)]
+fn native_errors_remain_in_observation_order_even_without_a_matching_record() {
+    use policy::diagnostic_session::*;
+    let describe = |e:&u8| -> (out:u8) requires *e == 5, ensures out == 19, { 19 };
+    let remember = |e:u8| requires e == 5, {};
+    let empty = writer_confirmation(Ok(()),describe,remember);
+    let failed = writer_confirmation(Err(5u8),describe,remember);
+    assert(empty is None && failed == Some(19u8));
+    let mut originals = std::collections::VecDeque::new();
+    retain_writer(&mut originals,5u8);
+    retain_writer(&mut originals,31u8);
+    assert(originals@ == seq![5u8,31u8]);
+    let wrap = |e:u8| -> (code:u8) ensures code == e, {e};
+    let mut errors = trace_errors(Err::<Vec<u8>,u8>(42),wrap);
+    append_writer_errors(&mut errors,&mut originals,wrap);
+    assert(originals@.len() == 0 && errors@ == seq![42u8,5u8,31u8]);
+    let unused = |_:u8| -> u8 requires false, { panic!() };
+    let mut unchanged = trace_errors(Ok(errors),unused);
+    append_writer_errors(&mut unchanged,&mut originals,wrap);
+    assert(unchanged@ == seq![42u8,5u8,31u8]);
+}
+
+#[cfg(verus_keep_ghost)]
+fn trace_exit_conflict_follows_the_original_errors() {
+    use policy::diagnostic_session::trace_outcome;
+    let never = || -> u8 requires false, { panic!() };
+    let conflict = || -> (e:u8) ensures e == 52, { 52 };
+    let disconnected = trace_outcome(Err::<Vec<u8>,u8>(19), None, never);
+    assert(disconnected == Err::<Vec<u8>,u8>(19));
+    let clean = trace_outcome(Ok::<_,u8>(Vec::new()), Some(0), never);
+    assert(clean is Ok && clean->Ok_0@.len() == 0);
+    let missing = trace_outcome(Ok::<_,u8>(Vec::new()), None, conflict);
+    assert(missing is Ok && missing->Ok_0@ == seq![52u8]);
+    let mut original = Vec::new();
+    original.push(9u8);
+    original.push(31u8);
+    let matching = trace_outcome(Ok::<_,u8>(original), Some(2), never);
+    assert(matching is Ok && matching->Ok_0@ == seq![9u8,31u8]);
+    let wrong = trace_outcome(matching, Some(0), conflict);
+    assert(wrong is Ok && wrong->Ok_0@ == seq![9u8,31u8,52u8]);
+}
+
+#[cfg(verus_keep_ghost)]
 fn cli_reconciles_the_owner_and_business_outcomes_after_waiting() {
     use policy::diagnostic_session::*;
     let never = |_:u8| -> u8 requires false, { panic!() };

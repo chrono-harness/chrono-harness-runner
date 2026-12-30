@@ -11,6 +11,177 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize), serde(rename_all = "snake_case"))]
+pub(crate) enum Reply<T> {
+    Ready,
+    Accepted,
+    Write(String),
+    Flush,
+    Finished(T),
+}
+
+/// Preserve the owner's list or wrap the transport error once before draining
+/// the still-unmatched native objects.
+pub(crate) fn trace_errors<T,E,F>(result:Result<Vec<T>,E>, wrap:F) -> (out:Vec<T>)
+    where F:FnOnce(E) -> T,
+    requires result is Err ==> wrap.requires((result->Err_0,)),
+    ensures match result {
+        Ok(records) => out@ == records@,
+        Err(e) => out@.len() == 1 && wrap.ensures((e,),out@[0]),
+    },
+{
+    match result {
+        Ok(records) => records,
+        Err(e) => {
+            let mut errors = Vec::new();
+            errors.push(wrap(e));
+            errors
+        }
+    }
+}
+
+pub(crate) fn append_writer_errors<T,E,F>(
+    errors:&mut Vec<T>, originals:&mut VecDeque<E>, wrap:F,
+)
+    where F:Fn(E) -> T,
+    requires forall|e:E| wrap.requires((e,)),
+    ensures final(originals)@.len() == 0,
+        final(errors)@.len() == old(errors)@.len() + old(originals)@.len(),
+        final(errors)@.take(old(errors)@.len() as int) == old(errors)@,
+        forall|i:int| 0 <= i < old(originals)@.len() ==>
+            wrap.ensures((#[trigger] old(originals)@[i],),final(errors)@[old(errors)@.len()+i]),
+{
+    let ghost offset = errors@.len() as int;
+    let ghost all = originals@;
+    while originals.len() != 0
+        invariant
+            forall|e:E| wrap.requires((e,)),
+            offset == old(errors)@.len(), 0 <= offset <= errors@.len(), all == old(originals)@,
+            errors@.len() + originals@.len() == offset + all.len(),
+            originals@.len() <= all.len(),
+            originals@ == all.skip(errors@.len() - offset),
+            errors@.take(offset) == old(errors)@,
+            forall|i:int| 0 <= i < errors@.len() - offset ==>
+                wrap.ensures((#[trigger] all[i],),errors@[offset+i]),
+        decreases originals@.len(),
+    {
+        let ghost i = errors@.len() - offset;
+        let error = originals.pop_front().unwrap();
+        let next = wrap(error);
+        assert(wrap.ensures((all[i],),next));
+        errors.push(next);
+        assert(originals@ =~= all.skip(i+1));
+        assert(errors@.take(offset) =~= old(errors)@);
+    }
+}
+
+/// The next read is permitted only after acknowledging the exact sink result.
+/// Control replies return to the caller without touching the sink.
+pub(crate) fn trace_step<T,E,S,W,F,A>(reply:Reply<T>, sink:S, write:W, flush:F, ack:A)
+    -> (out:Result<Option<Reply<T>>,E>)
+    where W:FnOnce(S,String) -> Result<(),E>, F:FnOnce(S) -> Result<(),E>,
+        A:FnOnce(Result<(),E>) -> Result<(),E>,
+    requires match reply {
+        Reply::Write(bytes) => write.requires((sink,bytes)),
+        Reply::Flush => flush.requires((sink,)),
+        _ => true,
+    },
+        forall|r:Result<(),E>| ack.requires((r,)),
+    ensures match reply {
+        Reply::Write(_) | Reply::Flush => exists|r:Result<(),E>,sent:Result<(),E>|
+            (match reply {
+                Reply::Write(bytes) => write.ensures((sink,bytes),r),
+                _ => flush.ensures((sink,),r),
+            }) && #[trigger] ack.ensures((r,),sent)
+                && match sent {Ok(()) => out == Ok::<Option<Reply<T>>,E>(None), Err(e) => out == Err::<Option<Reply<T>>,E>(e)},
+        _ => out == Ok::<Option<Reply<T>>,E>(Some(reply)),
+    },
+{
+    let result = match reply {
+        Reply::Write(bytes) => write(sink,bytes),
+        Reply::Flush => flush(sink),
+        control => return Ok(Some(control)),
+    };
+    let sent = ack(result);
+    assert(ack.ensures((result,),sent));
+    sent?;
+    Ok(None)
+}
+
+/// A failed acknowledgment still leaves the original available to the caller.
+pub(crate) fn retain_writer<E>(writers:&mut VecDeque<E>, error:E)
+    ensures final(writers)@ == old(writers)@.push(error),
+{
+    writers.push_back(error);
+}
+
+/// Keep the native error before exposing its wire description to the sender.
+pub(crate) fn writer_confirmation<E,T,D,P>(result:Result<(),E>, describe:D, preserve:P)
+    -> (frame:Option<T>)
+    where D:FnOnce(&E) -> T, P:FnOnce(E),
+    requires result is Err ==> describe.requires((&result->Err_0,)) && preserve.requires((result->Err_0,)),
+    ensures match result {
+        Ok(()) => frame is None,
+        Err(e) => frame is Some && describe.ensures((&e,),frame->Some_0) && preserve.ensures((e,),()),
+    },
+{
+    match result {
+        Ok(()) => None,
+        Err(error) => {
+            let description = describe(&error);
+            preserve(error);
+            Some(description)
+        }
+    }
+}
+
+pub(crate) fn start_trace<T,E,F>(reply:Result<Reply<T>,E>, invalid:F) -> (out:Result<Option<T>,E>)
+    where F:FnOnce() -> E,
+    requires match reply { Ok(Reply::Ready) | Ok(Reply::Finished(_)) | Err(_) => true, _ => invalid.requires(()) },
+    ensures match reply {
+        Err(e) => out == Err::<Option<T>,E>(e),
+        Ok(Reply::Ready) => out == Ok::<Option<T>,E>(None),
+        Ok(Reply::Finished(records)) => out == Ok::<Option<T>,E>(Some(records)),
+        _ => out is Err && invalid.ensures((),out->Err_0),
+    },
+{
+    match reply? {
+        Reply::Ready => Ok(None),
+        Reply::Finished(records) => Ok(Some(records)),
+        _ => Err(invalid()),
+    }
+}
+
+pub(crate) fn confirm_trace<T,E,F>(reply:Result<Reply<T>,E>, missing:F) -> (out:Result<(),E>)
+    where F:FnOnce() -> E,
+    requires match reply { Ok(Reply::Accepted) | Err(_) => true, _ => missing.requires(()) },
+    ensures match reply {
+        Err(e) => out == Err::<(),E>(e),
+        Ok(Reply::Accepted) => out == Ok::<(),E>(()),
+        _ => out is Err && missing.ensures((),out->Err_0),
+    },
+{
+    match reply? {
+        Reply::Accepted => Ok(()),
+        _ => Err(missing()),
+    }
+}
+
+pub(crate) fn finish_trace<T,E,F>(reply:Result<Reply<T>,E>, missing:F) -> (out:Result<T,E>)
+    where F:FnOnce() -> E,
+    requires match reply { Ok(Reply::Finished(_)) | Err(_) => true, _ => missing.requires(()) },
+    ensures match reply {
+        Err(e) => out == Err::<T,E>(e),
+        Ok(Reply::Finished(records)) => out == Ok::<T,E>(records),
+        _ => out is Err && missing.ensures((),out->Err_0),
+    },
+{
+    match reply? {
+        Reply::Finished(records) => Ok(records),
+        _ => Err(missing()),
+    }
+}
+
 /// Only format the native message after its record kind and optional errno match.
 pub fn writer_record_matches<F>(
     code: &str, source: Option<(Option<i64>, &str)>, observed: Option<i64>, original: F,
@@ -270,6 +441,32 @@ pub(crate) fn end_cli<E,F>(previous: Result<(),E>, code: u8, send: F) -> (out:Re
     Ok(code)
 }
 
+/// Reconcile the trace owner's process status with its terminal error records.
+/// A transport failure remains primary. A conflicting exit follows every reported cause.
+pub(crate) fn trace_outcome<T,E,F>(run:Result<Vec<T>,E>, status:Option<i32>, mismatch:F)
+    -> (out:Result<Vec<T>,E>)
+    where F:FnOnce() -> T,
+    requires run is Ok && status != Some(if run->Ok_0@.len() == 0 { 0i32 } else { 2i32 })
+        ==> mismatch.requires(()),
+    ensures match run {
+        Err(error) => out == Err::<Vec<T>,E>(error),
+        Ok(records) => out is Ok && if status == Some(if records@.len() == 0 { 0i32 } else { 2i32 }) {
+            out->Ok_0@ == records@
+        } else {
+            exists|error:T| #[trigger] mismatch.ensures((),error)
+                && out->Ok_0@ == records@.push(error)
+        },
+    },
+{
+    let mut errors = run?;
+    let expected = if errors.is_empty() { 0 } else { 2 };
+    match status {
+        Some(code) if code == expected => (),
+        _ => errors.push(mismatch()),
+    }
+    Ok(errors)
+}
+
 /// The owner already reported exit 2 on stderr. Otherwise keep the first
 /// protocol error, or require the child's status to match the business code.
 pub(crate) fn cli_outcome<E,F>(run: Result<u8,E>, status: Option<i32>, mismatch: F)
@@ -311,6 +508,7 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 594c9a7cf563873d52bd62f3b25ac9a9b7e4c6d3ada58403e837fe1f34449aa2 Prepare the native chrono-diagnostics command and pass inherited descriptors through process_fds::forward_command before spawn.
 fn command() -> Result<Command, io::Error> {
     let mut child = Command::new("chrono-diagnostics");
     crate::process_fds::forward_command(&mut child, &[]).map_err(io::Error::other)?;
@@ -465,16 +663,6 @@ fn cli(
     })
 }
 #[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Reply {
-    Ready,
-    Accepted,
-    Write(String),
-    Flush,
-    Finished(Vec<ErrorRecord>),
-}
-#[cfg(not(verus_keep_ghost))]
 struct Trace<I, O, W> {
     input: I,
     output: O,
@@ -483,20 +671,35 @@ struct Trace<I, O, W> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl<I: Write, O: BufRead, W: Write> Trace<I, O, W> {
-    fn reply(&mut self) -> io::Result<Reply> {
+    // verus-boundary 3f37e4ba5f0ad8f0d9f125bcd57f6ae0ab15f6db89ab25e1b05cfec37b84cacc Read the live pipe until trace_step returns a control frame. Bind write_all, flush, writer_confirmation, mutex-protected retain_writer and the JSON acknowledgment to the same open session.
+    fn reply(&mut self) -> io::Result<Reply<Vec<ErrorRecord>>> {
         loop {
-            let result = match read(&mut self.output)? {
-                Reply::Write(bytes) => self.sink.write_all(bytes.as_bytes()),
-                Reply::Flush => self.sink.flush(),
-                reply => return Ok(reply),
-            };
-            match result {
-                Ok(()) => line(&mut self.input, "ok")?,
-                Err(e) => {
-                    let ack = json!({"error":{"native_code":e.raw_os_error(),"kind":format!("{:?}",e.kind()),"custom_source":e.get_ref().is_some(),"message":e.to_string()}});
-                    self.originals.lock().unwrap().push_back(e);
-                    line(&mut self.input, ack)?;
-                }
+            let next = trace_step(
+                read(&mut self.output)?,
+                &mut self.sink,
+                |sink, bytes| sink.write_all(bytes.as_bytes()),
+                |sink| sink.flush(),
+                |result| {
+                    let frame = writer_confirmation(
+                        result,
+                        |e| {
+                            json!({"error":{
+                                "native_code": e.raw_os_error(),
+                                "kind": format!("{:?}", e.kind()),
+                                "custom_source": e.get_ref().is_some(),
+                                "message": e.to_string()
+                            }})
+                        },
+                        |e| retain_writer(&mut self.originals.lock().unwrap(), e),
+                    );
+                    match frame {
+                        Some(error) => line(&mut self.input, error),
+                        None => line(&mut self.input, "ok"),
+                    }
+                },
+            )?;
+            if let Some(reply) = next {
+                return Ok(reply);
             }
         }
     }
@@ -558,25 +761,22 @@ pub(crate) fn publish_failure(
         };
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut stream = stream;
-            match stream.reply()? {
-                Reply::Ready => (),
-                Reply::Finished(records) => return Ok(stream.finish_errors(records)),
-                _ => return Err(io::Error::other("invalid diagnostic trace ready")),
+            if let Some(records) = start_trace(stream.reply(), || {
+                io::Error::other("invalid diagnostic trace ready")
+            })? {
+                return Ok(stream.finish_errors(records));
             }
             let state = Arc::new(Mutex::new((stream, Ok(()))));
             let transport = state.clone();
             let subscriber = Source::new(move |event| {
                 let mut lock = transport.lock().unwrap();
                 let (stream, sent) = &mut *lock;
-                if sent.is_ok() {
-                    *sent =
-                        line(&mut stream.input, TraceMessage { event }).and_then(|()| match stream
-                            .reply(
-                        )? {
-                            Reply::Accepted => Ok(()),
-                            _ => Err(io::Error::other("missing diagnostic trace acknowledgment")),
-                        });
-                }
+                *sent = send_cli(std::mem::replace(sent, Ok(())), || {
+                    line(&mut stream.input, TraceMessage { event })?;
+                    confirm_trace(stream.reply(), || {
+                        io::Error::other("missing diagnostic trace acknowledgment")
+                    })
+                });
             });
             let record = serde_json::to_string(&failure.record())?;
             tracing::subscriber::with_default(
@@ -585,27 +785,22 @@ pub(crate) fn publish_failure(
             );
             let mut lock = state.lock().unwrap();
             let (stream, sent) = &mut *lock;
-            std::mem::replace(sent, Ok(()))?;
-            line(&mut stream.input, "finish")?;
-            match stream.reply()? {
-                Reply::Finished(records) => Ok(stream.finish_errors(records)),
-                _ => Err(io::Error::other("missing diagnostic trace terminal")),
-            }
+            send_cli(std::mem::replace(sent, Ok(())), || {
+                line(&mut stream.input, "finish")
+            })?;
+            let records = finish_trace(stream.reply(), || {
+                io::Error::other("missing diagnostic trace terminal")
+            })?;
+            Ok(stream.finish_errors(records))
         }));
         let status = child.wait()?;
-        let mut errors = run.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
-
-        if status.code() != Some(if errors.is_empty() { 0 } else { 2 }) {
-            errors.push(protocol(io::Error::other(format!(
-                "diagnostics exited {status}"
-            ))));
-        }
-        Ok(errors)
+        let result = run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        trace_outcome(result, status.code(), || {
+            protocol(io::Error::other(format!("diagnostics exited {status}")))
+        })
     })();
-    let mut errors = result.unwrap_or_else(|e| vec![protocol(e)]);
-    for observed in originals.lock().unwrap().drain(..) {
-        errors.push(protocol(observed));
-    }
+    let mut errors = trace_errors(result, protocol);
+    append_writer_errors(&mut errors, &mut originals.lock().unwrap(), protocol);
     errors
 }
 #[cfg(not(verus_keep_ghost))]
