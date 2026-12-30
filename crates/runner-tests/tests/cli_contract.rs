@@ -133,6 +133,49 @@ fn report_reference_publication_is_an_explicit_scoped_v3_contract() {
             }
         }
     }
+    // The policy is already JSON. A field name that Serde uses internally
+    // must not turn an object into an authorized publication mode.
+    config["policy"]["report_publication"] =
+        json!({"$serde_json::private::RawValue":"\"retained-reference/v2\""});
+    let load = |profile: &Value| {
+        fs::write(&path, serde_json::to_vec(profile).unwrap()).unwrap();
+        chrono_harness::load_config(&path)
+    };
+    assert_eq!(
+        load(&config).unwrap_err(),
+        "report_publication requires scoped v3 retained-reference/v2"
+    );
+    config["policy"] = json!({"extra":{"$serde_json::private::RawValue":"0"}});
+    for schema in [
+        "chrono-ci-check/v1",
+        "chrono-ci-check/v2",
+        "chrono-ci-check/v3",
+    ] {
+        config["schema"] = schema.into();
+        let parsed = load(&config).unwrap();
+        assert_eq!(parsed.policy, config["policy"]);
+        assert!(!chrono_harness::units::reference_publication(&parsed).unwrap());
+    }
+    config["schema"] = "chrono-ci-check/v3 ".into();
+    config["judge"]["timeout_seconds"] = 0.into();
+    config["report_path"] = "../outside".into();
+    config["policy"]["report_publication"] = false.into();
+    assert_eq!(
+        load(&config).unwrap_err(),
+        "expected a chrono-ci-check/v1, v2, or v3 profile"
+    );
+    config["schema"] = "chrono-ci-check/v3".into();
+    assert_eq!(load(&config).unwrap_err(), "invalid command/bounds");
+    config["judge"]["timeout_seconds"] = 15.into();
+    assert_eq!(
+        load(&config).unwrap_err(),
+        "invalid relative path: \"../outside\""
+    );
+    config["report_path"] = "outside".into();
+    assert_eq!(
+        load(&config).unwrap_err(),
+        "report_path must reside in .chrono-harness/state/"
+    );
 }
 
 #[test]
@@ -3351,6 +3394,49 @@ fn not_required_is_a_typed_status() {
 }
 #[test]
 fn external_judge_result_exit_invariants() {
+    let evidence = json!({"note":{"$serde_json::private::RawValue":"0"},"count":0});
+    let bytes = serde_json::to_vec(&json!({
+        "protocol":chrono_harness::PROTOCOL,"request_id":"r","status":"passed",
+        "results":[{"id":"external","status":"passed","cause":"observed","exit_code":0}],
+        "evidence":evidence
+    }))
+    .unwrap();
+    let decoded: chrono_harness::Response = chrono_harness::decode(&bytes).unwrap();
+    chrono_harness::validate_response_protocol(&decoded, "r", 0, chrono_harness::PROTOCOL).unwrap();
+    assert_eq!(decoded.evidence, evidence);
+    let check = |reply: &chrono_harness::Response, exit| {
+        chrono_harness::validate_response_protocol(reply, "r", exit, chrono_harness::PROTOCOL)
+    };
+    let mut repeated = decoded.clone();
+    let mut second = repeated.results[0].clone();
+    second.exit_code = Some(7);
+    repeated.results.push(second);
+    assert_eq!(
+        check(&repeated, 1).unwrap_err(),
+        "invalid/duplicate judge result"
+    );
+    repeated.results[1].id = "another".into();
+    assert_eq!(
+        check(&repeated, 1).unwrap_err(),
+        "passed result has failing exit"
+    );
+    repeated.results[1].status = Status::Blocked;
+    repeated.status = Status::Failed;
+    check(&repeated, 1).unwrap();
+    assert_eq!(
+        check(&repeated, 0).unwrap_err(),
+        "judge exit/status/results disagreement"
+    );
+    repeated.results[0].cause.clear();
+    assert_eq!(
+        check(&repeated, 0).unwrap_err(),
+        "invalid/duplicate judge result"
+    );
+    repeated.evidence = json!({});
+    assert_eq!(
+        check(&repeated, 0).unwrap_err(),
+        "empty or mismatched judge response"
+    );
     for (status, child_exit, judge_exit, expected) in [
         ("not-required", None, 0, 0),
         ("passed", None, 0, 0),

@@ -114,6 +114,11 @@ fn prepared_response_original_preserves_stdout_and_rejects_conflicting_evidence(
         }
     }))
     .unwrap();
+    let note = value!({"$serde_json::private::RawValue":"0"});
+    let mut stored = serde_json::to_value(&req).unwrap();
+    stored["observations"]["note"] = note.clone();
+    let stored: Request = chrono_harness::decode(&serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert_eq!(stored.observations["note"], note);
     let mut full = value!({
         "protocol":req.protocol,"request_id":req.request_id,"status":"passed",
         "results":[{"id":"actual","cause":"success","exit_code":0,"status":"passed"}],
@@ -134,6 +139,13 @@ fn prepared_response_original_preserves_stdout_and_rejects_conflicting_evidence(
     let saved = serde_json::to_vec(&frame).unwrap();
     let (_, recovered) = response_original(&root, &req, &frame, 0).unwrap().unwrap();
     assert_eq!(serde_json::to_value(&recovered).unwrap(), full);
+    let mut opaque = full.clone();
+    opaque["evidence"]["inner"] = value!({"$serde_json::private::RawValue":"0"});
+    let (reference, _) = publish(&opaque);
+    let (_, restored) = response_original(&root, &req, &reference, 0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.evidence["inner"], opaque["evidence"]["inner"]);
     assert_eq!(serde_json::to_vec(&frame).unwrap(), saved);
     assert!(
         response_original(&root, &req, &recovered, 0)
@@ -460,6 +472,11 @@ fn scoped_ci_queries_use_the_registered_report_and_publication_policy() {
     ];
     config["schema"] = value!("chrono-ci-check/v2");
     ops.push(value!({"operation":"scoped-reference-publication","config":config}));
+    config["schema"] = value!("chrono-ci-check/v3");
+    config["policy"]["report_publication"] =
+        value!({"$serde_json::private::RawValue":"\"retained-reference/v2\""});
+    ops.push(value!({"operation":"scoped-reference-publication","config":config}));
+    ops.push(value!({"operation":"scoped-report-path","config":config,"scope":unit}));
     let mut input = vec![];
     for op in ops {
         serde_json::to_writer(&mut input, &op).unwrap();
@@ -482,6 +499,44 @@ fn scoped_ci_queries_use_the_registered_report_and_publication_policy() {
     assert_eq!(
         result[4],
         Err("report_publication requires scoped v3 retained-reference/v2".into())
+    );
+    assert_eq!(
+        result[5],
+        Err("report_publication requires scoped v3 retained-reference/v2".into())
+    );
+    assert_eq!(result[6], Ok(value!(".chrono-harness/state/a.json")));
+
+    let mut profile = value!({"schema_version":4,"execution_units":{
+        "report_path":".chrono-harness/state/summary.json",
+        "units":{"a":{"tests":["t"],"report_path":".chrono-harness/state/a.json"}},
+        "shared_operations":{},"collection_limits":{"manifest_bytes":1024,"report_bytes":1024}
+    }});
+    let valid = profile.clone();
+    profile["execution_units"]["report_path"] =
+        value!({"$serde_json::private::RawValue":"\".chrono-harness/state/summary.json\""});
+    let mut frames = Vec::new();
+    for operation in ["report-paths", "full-execution-units"] {
+        for body in [&profile, &valid] {
+            serde_json::to_writer(&mut frames, &value!({"operation":operation,"profile":body}))
+                .unwrap();
+            frames.push(b'\n');
+        }
+    }
+    let mut output = Vec::new();
+    chrono_harness::judge_evidence::serve(frames.as_slice(), &mut output).unwrap();
+    let actual: Vec<Result<serde_json::Value, String>> =
+        serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .unwrap();
+    assert_eq!(
+        actual,
+        [
+            Err("collection report path".into()),
+            Ok(value!(null)),
+            Err("collection report path".into()),
+            Ok(valid["execution_units"].clone()),
+        ]
     );
 }
 
@@ -762,6 +817,15 @@ fn invoke(case: serde_json::Value) -> Result<wire::Response, String> {
 #[test]
 #[cfg(not(verus_keep_ghost))]
 fn four_statuses_exact_exits_and_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let request = fixture_request(tmp.path());
+    let mut response = request.response(wire::Status::Pass);
+    let outputs = value!({"note":{"$serde_json::private::RawValue":"0"},"count":0});
+    response.outputs.insert("artifact".into(), outputs.clone());
+    let bytes = serde_json::to_vec(&response).unwrap();
+    let received: wire::Response = chrono_harness::decode(&bytes).unwrap();
+    wire::validate_response(&request, &received, 0).unwrap();
+    assert_eq!(received.outputs["artifact"], outputs);
     for (status, exit) in [("pass", 0), ("warn", 0), ("fail", 1), ("error", 2)] {
         let findings = if status == "pass" {
             value!([])
@@ -934,6 +998,34 @@ fn request_identity_matches_original_projection_for_scopes_and_opaque_evidence()
         changed.observations["bytes"][255] = value!(254);
         assert!(changed.validate().is_err());
     }
+
+    let literal = value!({"note":{"$serde_json::private::RawValue":"0"}});
+    let mut found = Vec::new();
+    for impact in [false, true] {
+        let mut original = request.clone();
+        if impact {
+            original.impact = literal.clone();
+        } else {
+            original.observations = literal.clone();
+        }
+        original.seal().unwrap();
+        original.validate().unwrap();
+        let bytes = original.canonical().unwrap();
+        // Canonical JSON writes -0.0 as 0. Compare with the values on the wire.
+        let expected = chrono_harness::json(&bytes).unwrap();
+        assert_eq!(
+            expected[if impact { "impact" } else { "observations" }],
+            literal
+        );
+        let received: wire::Request = chrono_harness::decode(&bytes).unwrap();
+        found.push((
+            received.observations == expected["observations"],
+            received.impact == expected["impact"],
+            received.canonical().unwrap() == bytes,
+            received.validate(),
+        ));
+    }
+    assert_eq!(found, vec![(true, true, true, Ok(())); 2]);
 }
 
 #[test]

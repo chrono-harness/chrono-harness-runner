@@ -371,7 +371,24 @@ pub struct Response {
     pub status: Status,
     pub findings: Vec<Finding>,
     pub evidence: Vec<Evidence>,
+    #[serde(deserialize_with = "strict_outputs")]
     pub outputs: BTreeMap<String, Value>,
+}
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 9f8e04ae4db9e43147a8939827a76d74b6cd5161ece545f5d4e7572ecca6690b Decode each named output with strict_json_value and unwrap successful values under project_json.
+fn strict_outputs<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, Value>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Output(#[serde(deserialize_with = "crate::strict_json_value")] Value);
+
+    crate::project_json(BTreeMap::<String, Output>::deserialize(d), |outputs| {
+        Ok(outputs
+            .into_iter()
+            .map(|(key, item)| (key, item.0))
+            .collect())
+    })
 }
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -413,7 +430,7 @@ pub struct Request {
     /// in the sealed request and therefore cannot silently become a full run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<crate::units::Scope>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::strict_json_value")]
     pub observations: Value,
     pub protocol: String,
     pub request_id: String,
@@ -424,6 +441,7 @@ pub struct Request {
     pub delta: Vec<Delta>,
     pub registries: Registries,
     pub context: Context,
+    #[serde(deserialize_with = "crate::strict_json_value")]
     pub impact: Value,
     pub prior_results: Vec<Response>,
     pub config_path: String,

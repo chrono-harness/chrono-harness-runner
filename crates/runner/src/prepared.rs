@@ -977,11 +977,9 @@ pub fn prepare(
         prepared: None,
     };
     let profile = crate::load_selected_config(root, &req.profile)?;
-    if matches!(
-        profile["schema"].as_str(),
-        Some("chrono-ci-check/v1" | "chrono-ci-check/v2" | "chrono-ci-check/v3")
-    ) && (profile["policy"]["registration_config"] != req.host_config
-        || profile["policy"]["facts_config"] != req.host_config)
+    if crate::verified_git_binding::is_ci_profile(profile["schema"].as_str())
+        && (profile["policy"]["registration_config"] != req.host_config
+            || profile["policy"]["facts_config"] != req.host_config)
     {
         return Err(
             "short scoped profile requires matching registration_config and bound facts_config"

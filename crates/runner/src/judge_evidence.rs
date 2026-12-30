@@ -325,6 +325,7 @@ enum Operation {
         units: Vec<String>,
     },
     FullExecutionUnits {
+        #[serde(deserialize_with = "crate::strict_json_value")]
         profile: Value,
     },
     BoundJudgePath {
@@ -336,6 +337,7 @@ enum Operation {
         source_selection: Option<Value>,
     },
     ReportPaths {
+        #[serde(deserialize_with = "crate::strict_json_value")]
         profile: Value,
         evidence: Option<String>,
     },
