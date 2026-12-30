@@ -502,6 +502,52 @@ fn facts_observation_v2_is_lossless_and_request_consumers_gate_v1_before_git() {
         );
         assert_eq!(fs::read(h.root.join("trace")).unwrap(), before);
     }
+    let mut stale = expanded.clone();
+    stale["config_sha256"] = Value::Null;
+    stale["environment"] = Value::Null;
+    for key in ["config_sha256", "environment"] {
+        let error = Reader::from_observations(
+            &h.root,
+            CONFIG,
+            &oid,
+            &json!({"environment":environment,"git_facts":stale}),
+        )
+        .err()
+        .expect("stale prior observation was accepted");
+        let diagnostic: Value =
+            serde_json::from_str(error.strip_prefix("E_GIT_FACTS: ").unwrap()).unwrap();
+        assert_eq!(
+            diagnostic["message"],
+            format!("missing/mismatched request Git facts {key}")
+        );
+        assert_eq!(diagnostic["observation"]["processes"], json!([]));
+        assert_eq!(fs::read(h.root.join("trace")).unwrap(), before);
+        stale[key] = expanded[key].clone();
+    }
+    let mut invalid = expanded.clone();
+    invalid["schema"] = Value::Null;
+    invalid["binding"]["sha256"] = Value::Null;
+    let error = Reader::from_observations(
+        &h.root,
+        CONFIG,
+        &oid,
+        &json!({"environment":environment,"git_facts":invalid}),
+    )
+    .err()
+    .expect("missing prior digest was accepted");
+    assert_eq!(
+        error,
+        "E_GIT_FACTS: missing/mismatched request Git facts binding"
+    );
+    assert_eq!(fs::read(h.root.join("trace")).unwrap(), before);
+    let restored = Reader::from_observations(
+        &h.root,
+        CONFIG,
+        &oid,
+        &json!({"environment":environment,"git_facts":stale}),
+    )
+    .unwrap();
+    assert_eq!(restored.observation()["schema"], "chrono-git-facts/v2");
     assert!(Reader::legacy().observation().is_null());
 }
 

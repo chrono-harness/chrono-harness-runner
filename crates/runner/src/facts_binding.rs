@@ -825,14 +825,9 @@ impl Reader {
                     "facts_git input location does not identify selected executable".into(),
                 );
             }
-            let hash = prior
-                .map(|original| {
-                    original["binding"]["sha256"]
-                        .as_str()
-                        .filter(|s| wire::is_digest(s))
-                        .ok_or("missing/mismatched request Git facts binding")
-                })
-                .transpose()?;
+            let hash = verified_git_binding::prior_digest(
+                prior.map(|original| original["binding"]["sha256"].as_str()),
+            )?;
             let timeout = cfg["protocol"]["timeout_seconds"]
                 .as_u64()
                 .filter(|n| *n > 0)
@@ -871,25 +866,15 @@ impl Reader {
                 verified_oids: RefCell::new(BTreeSet::new()),
             };
             if let Some(prior) = prior {
-                if prior["schema"] != OBSERVATION_SCHEMA {
-                    return Err(reader.error(
-                        "unsupported request Git facts schema (requires chrono-git-facts/v2)",
-                    ));
-                }
+                verified_git_binding::prior_schema(prior["schema"] == OBSERVATION_SCHEMA)
+                    .map_err(|error| reader.error(error))?;
                 let current = reader.observation();
-                for key in [
-                    "config_path",
-                    "config_sha256",
-                    "binding",
-                    "environment",
-                    "inputs",
-                    "selection",
-                ] {
-                    if prior.get(key) != current.get(key) {
-                        return Err(
-                            reader.error(&format!("missing/mismatched request Git facts {key}"))
-                        );
-                    }
+                if let Some(key) = verified_git_binding::first_prior_identity_mismatch(|key| {
+                    prior.get(key) == current.get(key)
+                }) {
+                    return Err(
+                        reader.error(&format!("missing/mismatched request Git facts {key}"))
+                    );
                 }
             }
             let argv: Vec<String> =
