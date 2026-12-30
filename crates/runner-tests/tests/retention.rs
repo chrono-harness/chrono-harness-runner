@@ -14118,6 +14118,7 @@ fn directory_completion_preserves_the_owner_until_a_terminal_seal() {
         ),
     ] {
         let dir = format!(".chrono-harness/state/fixtures/{role}");
+        let started = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
         let answers = session_replies(
             root,
             &[
@@ -14138,8 +14139,7 @@ fn directory_completion_preserves_the_owner_until_a_terminal_seal() {
                 json!([id,dir,"publishing",{"started":true}]),
                 "{role}"
             );
-        } else if terminal {
-            assert_eq!(*held, Value::Null);
+        } else {
             let saved = ledger(root);
             let original = saved["outputs"]
                 .as_array()
@@ -14150,6 +14150,17 @@ fn directory_completion_preserves_the_owner_until_a_terminal_seal() {
             assert_eq!(original["phase"], "released");
             assert_eq!(original["manifest"]["sealed"], true);
             assert_eq!(original["outcome"], outcome);
+            // The fixture keeps ordinary output for zero seconds. Both outcomes
+            // must also receive the default one-day diagnostic window.
+            assert!(
+                original["expires"].as_u64().unwrap() >= started + 86_400,
+                "{role}"
+            );
+            if !terminal {
+                assert_eq!(*held, json!([id, dir, "released", outcome]));
+                continue;
+            }
+            assert_eq!(*held, Value::Null);
             let pending = inventory(root)
                 .rooted_original("fixture", "pending")
                 .unwrap()
@@ -14157,8 +14168,6 @@ fn directory_completion_preserves_the_owner_until_a_terminal_seal() {
             assert_eq!(pending.1, ".chrono-harness/state/fixtures/pending");
             assert_eq!(pending.2, "released");
             assert_eq!(pending.3, json!({"code":7}));
-        } else {
-            assert_eq!(*held, json!([id, dir, "released", outcome]));
         }
     }
 }
@@ -14430,6 +14439,17 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
         );
         let begun = query(json!({"operation":"begin-directory","producer":"fixture","path":path,"reference":"reader","intent":{"dispatch":true},"rooted":true})).unwrap();
         let id = begun["id"].as_str().unwrap();
+        // Replace only the temporary fixture's lease entry. The open descriptor
+        // still identifies the original, which must work again after restoration.
+        let lease = root
+            .join(".chrono-harness/state/output-retention-v1")
+            .join(id);
+        let original = lease.with_extension("original");
+        fs::rename(&lease, &original).unwrap();
+        fs::write(&lease, b"replacement").unwrap();
+        let denied = query(json!({"operation":"check-directory-write","path":path}));
+        fs::rename(&original, &lease).unwrap();
+        assert_eq!(denied, Err("held ownership lease identity changed".into()));
         assert_eq!(
             query(json!({"operation":"check-directory-write","path":path})).unwrap(),
             Value::Null
