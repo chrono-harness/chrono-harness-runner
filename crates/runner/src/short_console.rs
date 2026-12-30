@@ -7,6 +7,10 @@ use crate::verified_identifiers as identifiers;
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
 pub fn original_locator<'a>(retained: Option<&'a str>, report_path: Option<&'a str>) -> (locator: Option<&'a str>)
@@ -80,21 +84,160 @@ pub(crate) fn recover_tests(code: u8, present: bool, fields: &[String]) -> (reco
     }
     false
 }
+
+// Unicode General_Category=Cc covers C0, DEL and C1.
+pub(crate) open spec fn control(c: char) -> bool {
+    (c as int) < 32 || 127 <= (c as int) <= 159
 }
 
-#[cfg(not(verus_keep_ghost))]
-/// Keep identifying text on one line, including when a diagnostic embeds evidence.
-pub(crate) fn brief(text: &str) -> String {
+fn is_control(c: char) -> (yes: bool)
+    ensures yes == control(c),
+{
+    let code = c as u32;
+    code < 32 || (127 <= code && code <= 159)
+}
+
+// Descriptions are bounded by Unicode scalar count. A path is usable only
+// when the entire original fits the byte limit and needs no substitution.
+fn inline_original(path: &str) -> (show: bool)
+    ensures show == (0 < path.spec_bytes().len() <= 240
+        && forall|i: int| 0 <= i < path@.len() ==> !control(#[trigger] path@[i])),
+{
+    let bytes = path.as_bytes().len();
+    if bytes == 0 || bytes > 240 { return false; }
+    let mut chars = path.chars();
+    let ghost mut i = 0int;
+    loop
+        invariant
+            0 < path.spec_bytes().len() <= 240,
+            0 <= i <= path@.len(), chars.remaining() == path@.skip(i),
+            forall|k: int| 0 <= k < i ==> !control(#[trigger] path@[k]),
+        decreases path@.len() - i,
+    {
+        match chars.next() {
+            None => return true,
+            Some(c) => {
+                assert(c == path@[i]);
+                if is_control(c) { return false; }
+                proof {
+                    path@.lemma_seq_skip_skip(i);
+                    i = i + 1;
+                    assert(chars.remaining() =~= path@.skip(i));
+                }
+            },
+        }
+    }
+}
+
+pub(crate) open spec fn cleaned(s: Seq<char>) -> Seq<char> {
+    s.map_values(|c: char| if control(c) { ' ' } else { c })
+}
+
+pub(crate) open spec fn summary(s: Seq<char>) -> Seq<char> {
+    if s.len() <= 240 { cleaned(s) }
+    else { cleaned(s.take(240)) + "… [text omitted; see original]"@ }
+}
+
+/// Consume at most 241 characters, even for a large embedded diagnostic.
+pub(crate) fn brief(text: &str) -> (out: String)
+    ensures out@ == summary(text@),
+{
     let mut chars = text.chars();
-    let mut out: String = chars
-        .by_ref()
-        .take(240)
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < 240
+        invariant
+            i <= 240, i <= text@.len(), chars.remaining() == text@.skip(i as int),
+            out@ == cleaned(text@.take(i as int)),
+        decreases 240 - i,
+    {
+        let c = match chars.next() {
+            None => {
+                assert(text@.take(i as int) =~= text@);
+                return out;
+            },
+            Some(c) => c,
+        };
+        assert(c == text@[i as int]);
+        out.push(if is_control(c) { ' ' } else { c });
+        proof {
+            text@.lemma_seq_skip_skip(i as int);
+            assert(chars.remaining() =~= text@.skip(i + 1));
+            assert(out@ =~= cleaned(text@.take(i + 1)));
+        }
+        i += 1;
+    }
     if chars.next().is_some() {
         out.push_str("… [text omitted; see original]");
+    } else {
+        assert(text@.take(240) =~= text@);
     }
     out
+}
+
+/// Strip only the exact tag and separator before decoding a producer payload.
+fn payload<'a>(text: &'a str, tag: &str) -> (out: Option<&'a [u8]>)
+    ensures ({
+        let n = tag.spec_bytes().len() as int;
+        let bytes = text.spec_bytes();
+        if n <= bytes.len() && bytes.take(n) == tag.spec_bytes() {
+            out is Some && out.unwrap()@ == bytes.skip(n)
+        } else { out is None }
+    }),
+{
+    let bytes = text.as_bytes();
+    let prefix = tag.as_bytes();
+    if bytes.len() >= prefix.len() && identifiers::equal_bytes(&bytes[..prefix.len()], prefix) {
+        Some(&bytes[prefix.len()..])
+    } else { None }
+}
+
+/// The publication failure itself may be the only surviving process receipt.
+fn present_error(error: &str, message: Option<&str>) -> (out: String)
+    ensures ({
+        let tag = "E_PROCESS_EVIDENCE: ".spec_bytes();
+        let bytes = error.spec_bytes();
+        out@ == if bytes.len() >= tag.len() && bytes.take(tag.len() as int) == tag {
+            error@
+        } else {
+            match message {
+                Some(s) => "E_GIT_FACTS: "@ + summary(s@) + " [observation omitted; see original]"@,
+                None => summary(error@),
+            }
+        }
+    }),
+{
+    if payload(error,"E_PROCESS_EVIDENCE: ").is_some() { return error.to_owned(); }
+    if let Some(s) = message {
+        let mut out = "E_GIT_FACTS: ".to_owned();
+        out.push_str(brief(s).as_str());
+        out.push_str(" [observation omitted; see original]");
+        out
+    } else { brief(error) }
+}
+
+/// Resolve a nested cause only for the Worktree report schema.
+fn present_producer<'a, F: FnOnce(&'a str) -> String>(
+    stderr: &str, stdout: &str, schema: Option<&str>, error: Option<&'a str>, resolve: F,
+) -> (out: String)
+    requires forall|s: &'a str| resolve.requires((s,)),
+    ensures match (schema,error) {
+        (Some(v),Some(e)) if v@ == "chrono-worktree-report/v1"@ =>
+            exists|cause: String| #[trigger] resolve.ensures((e,),cause)
+                && out@ == "E_WORKTREE_INPUTS: "@ + cause@ + " [producer report omitted; see original]"@,
+        _ => out@ == summary(if stderr@.len() == 0 { stdout@ } else { stderr@ }),
+    },
+{
+    if let (Some(v), Some(e)) = (schema,error) {
+        if identifiers::equal_text(v,"chrono-worktree-report/v1") {
+            let mut out = "E_WORKTREE_INPUTS: ".to_owned();
+            out.push_str(resolve(e).as_str());
+            out.push_str(" [producer report omitted; see original]");
+            return out;
+        }
+    }
+    brief(if stderr.is_empty() { stdout } else { stderr })
+}
 }
 
 // Deserialize only presentation fields from the existing serialized report.
@@ -175,25 +318,13 @@ struct Judge {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 958db0c2a089f6244e3774745b11c878fbe6285f65ccc3ddf6864b0381a56752 Read the Git message with Serde and pass it and the original error to present_error.
 pub(crate) fn error_cause(error: &str) -> String {
-    // A retained-process publication failure is already the lossless error
-    // envelope.  Keep its embedded process receipt intact so callers can
-    // recover the original stdout/stderr bytes, exit code, and identity even
-    // when the human-facing check path fails before a report is published.
-    if error.starts_with("E_PROCESS_EVIDENCE: ") {
-        return error.to_owned();
-    }
-    if let Some(text) = error.strip_prefix("E_GIT_FACTS: ") {
-        if let Ok(observation) = crate::json(text.as_bytes()) {
-            if let Some(message) = observation["message"].as_str() {
-                return format!(
-                    "E_GIT_FACTS: {} [observation omitted; see original]",
-                    brief(message)
-                );
-            }
-        }
-    }
-    brief(error)
+    let observation = payload(error, "E_GIT_FACTS: ").and_then(|bytes| crate::json(bytes).ok());
+    present_error(
+        error,
+        observation.as_ref().and_then(|v| v["message"].as_str()),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -227,22 +358,16 @@ pub(crate) fn projection_fallback(code: u8, text: &str, error: &str) -> String {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 16011dda7d6881387c6f9dab1f331db435b2afa6608eae064ba52fbe527b7233 Read schema and error with Serde and supply both streams and the nested error decoder to present_producer.
 pub(crate) fn producer_cause(stderr: &str, stdout: &str) -> String {
-    // The local producer's established error envelope puts its identifying
-    // error beside process receipts. Read only that field, never the receipts.
-    if let Some(text) = stderr.strip_prefix("E_WORKTREE_INPUTS: ") {
-        if let Ok(report) = crate::json(text.as_bytes()) {
-            if report["schema"] == "chrono-worktree-report/v1" {
-                if let Some(error) = report["error"].as_str() {
-                    return format!(
-                        "E_WORKTREE_INPUTS: {} [producer report omitted; see original]",
-                        error_cause(error)
-                    );
-                }
-            }
-        }
-    }
-    brief(if stderr.is_empty() { stdout } else { stderr })
+    let report = payload(stderr, "E_WORKTREE_INPUTS: ").and_then(|bytes| crate::json(bytes).ok());
+    present_producer(
+        stderr,
+        stdout,
+        report.as_ref().and_then(|v| v["schema"].as_str()),
+        report.as_ref().and_then(|v| v["error"].as_str()),
+        error_cause,
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -294,7 +419,7 @@ pub fn completed(code: u8, text: &str) -> Result<String, String> {
                     .original
                     .as_ref()
                     .map(|original| original.path.as_str())
-                    .filter(|p| !p.is_empty() && p.len() <= 240 && !p.chars().any(char::is_control))
+                    .filter(|p| inline_original(p))
                 {
                     Some(path) => path,
                     None => {

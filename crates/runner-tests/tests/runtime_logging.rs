@@ -733,6 +733,36 @@ fn short_rows_share_one_limit_across_sources_and_count_every_omission() {
 }
 
 #[test]
+fn short_fields_bound_characters_but_keep_only_exact_paths_within_the_byte_limit() {
+    let limit_path = "界".repeat(80);
+    let long_path = "界".repeat(81);
+    let exact = "🦀".repeat(240);
+    let controls = "\0\u{1f} ~\u{7f}\u{80}\u{9f}\u{a0}";
+    let report = json!({
+        "status": &exact,
+        "report_path": "saved",
+        "tests": {"executed": [
+            {"status":"error","operation": &long_path,"original":{"path":&limit_path}},
+            {"status":"error","operation":format!("{exact}x"),"original":{"path":&long_path}},
+            {"status":"error","operation":controls,"original":{"path":"a\u{9f}b"}},
+            {"status":"error","operation":"empty","original":{"path":""}}
+        ]}
+    });
+    let actual = cli::completed(2, &report.to_string()).unwrap();
+    assert_eq!(
+        actual,
+        format!(
+            "check: {exact} (exit 2)\n\
+             error | {long_path} | no process receipt | {limit_path} | see original\n\
+             error | {exact}… [text omitted; see original] | no process receipt | /tests/executed/1 | see original\n\
+             error |    ~   \u{a0} | no process receipt | /tests/executed/2 | see original\n\
+             error | empty | no process receipt | /tests/executed/3 | see original\n\
+             Original report: saved\n"
+        )
+    );
+}
+
+#[test]
 fn many_failed_operations_keep_the_first_failure_and_a_bounded_summary() {
     let mut rows = vec![
         json!({"operation":"verify.other", "status":"failed",

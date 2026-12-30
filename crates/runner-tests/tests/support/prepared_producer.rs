@@ -36,7 +36,17 @@ fn main() {
         .as_deref()
         .is_some_and(failed_operation)
     {
-        eprintln!("producer original failure");
+        let streams: Vec<_> = std::env::args().skip(2).collect();
+        if streams.is_empty() {
+            eprintln!("producer original failure");
+        } else {
+            assert_eq!(streams.len(), 2);
+            let request: Value = serde_json::from_reader(io::stdin()).unwrap();
+            assert_eq!(request["source"], "local");
+            eprint!("{}", streams[0]);
+            print!("{}", streams[1]);
+            io::stdout().flush().unwrap();
+        }
         std::process::exit(17);
     }
     if std::env::args().nth(1).as_deref() == Some("malformed") {

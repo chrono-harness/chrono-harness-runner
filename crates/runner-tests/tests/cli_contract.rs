@@ -2413,6 +2413,43 @@ fn prepare_enforces_only_the_selected_features_and_distinguishes_command_failure
     ] {
         assert!(error.contains(field), "{error}");
     }
+    // The summary selects a cause. Its locator must still lead to both complete streams.
+    let envelope = |schema: &str, error: &str| {
+        let report = json!({"schema":schema,"error":error,"processes":["not a cause"]});
+        format!("E_WORKTREE_INPUTS: {report}")
+    };
+    let worktree = "chrono-worktree-report/v1";
+    let git = r#"E_GIT_FACTS: {"message":"bad\ninput","stdout":"skipped stream"}"#;
+    let process = format!("E_PROCESS_EVIDENCE: {}", "long receipt\n".repeat(25));
+    let unknown = envelope("other", "wrong schema");
+    for (stderr, expected) in [
+        (
+            envelope(worktree, git),
+            "E_WORKTREE_INPUTS: E_GIT_FACTS: bad input [observation omitted; see original] [producer report omitted; see original]".into(),
+        ),
+        (
+            envelope(worktree, &process),
+            format!("E_WORKTREE_INPUTS: {process} [producer report omitted; see original]"),
+        ),
+        (unknown.clone(), unknown),
+        (String::new(), "fallback text".into()),
+    ] {
+        let stdout = "fallback\ntext";
+        config["canonical_check"]["inputs"]["local"]["argv"] = json!(["fail", stderr, stdout]);
+        let error = run(&config);
+        let (message, path) = error.split_once("\nOriginal acquisition: ").unwrap();
+        assert_eq!(
+            message,
+            format!("E_CHECK: input producer failed: producer (exit 17, no transport failure) | {expected}")
+        );
+        let raw = fs::read(dir.path().join(path.trim_end())).unwrap();
+        let original: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(original["process"]["exit_code"], 17);
+        assert_eq!(original["process"]["stderr"], stderr);
+        assert_eq!(original["process"]["stdout"], stdout);
+        assert_eq!(original["action"]["argv"], json!(["fail", stderr, stdout]));
+    }
+    config["canonical_check"]["inputs"]["local"]["argv"] = json!(["fail"]);
     config["tools"][1]["version_argv"] = json!(["fail"]);
     let error = run(&config);
     for field in [
