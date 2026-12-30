@@ -371,7 +371,24 @@ pub struct Response {
     pub status: Status,
     pub findings: Vec<Finding>,
     pub evidence: Vec<Evidence>,
+    #[serde(deserialize_with = "strict_outputs")]
     pub outputs: BTreeMap<String, Value>,
+}
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 9f8e04ae4db9e43147a8939827a76d74b6cd5161ece545f5d4e7572ecca6690b Decode each named output with strict_json_value and unwrap successful values under project_json.
+fn strict_outputs<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, Value>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Output(#[serde(deserialize_with = "crate::strict_json_value")] Value);
+
+    crate::project_json(BTreeMap::<String, Output>::deserialize(d), |outputs| {
+        Ok(outputs
+            .into_iter()
+            .map(|(key, item)| (key, item.0))
+            .collect())
+    })
 }
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Serialize, Deserialize)]

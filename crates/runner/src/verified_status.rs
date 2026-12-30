@@ -6081,4 +6081,133 @@ impl Clone for CheckResult {
     }
 }
 
+// Only the first invalid result matters. A blocked result counts as failure
+// for the aggregate, but has no per-result exit-code restriction.
+pub open spec fn short_prefix(rows: Seq<CheckResult>, n: nat)
+    -> Result<(Set<Seq<char>>, bool, bool), Seq<char>>
+    decreases n,
+{
+    if n == 0 {
+        Ok((Set::empty(), false, true))
+    } else {
+        match short_prefix(rows, (n - 1) as nat) {
+            Err(reason) => Err(reason),
+            Ok((seen, failed, unused)) => {
+                let row = rows[n - 1];
+                if row.id@.len() == 0 || row.cause@.len() == 0 || seen.contains(row.id@) {
+                    Err("invalid/duplicate judge result"@)
+                } else if row.status == Status::Passed && row.exit_code is Some
+                    && row.exit_code != Some(0i32) {
+                    Err("passed result has failing exit"@)
+                } else if row.status == Status::Failed && row.exit_code == Some(0i32) {
+                    Err("failed result has successful exit"@)
+                } else if row.status == Status::NotRequired && row.exit_code is Some {
+                    Err("not-required result must have null exit_code"@)
+                } else {
+                    Ok((seen.insert(row.id@),
+                        failed || row.status == Status::Failed || row.status == Status::Blocked,
+                        unused && row.status == Status::NotRequired))
+                }
+            },
+        }
+    }
+}
+
+proof fn first_short_error(rows: Seq<CheckResult>, n: nat, end: nat)
+    requires n <= end <= rows.len(), short_prefix(rows, n) is Err,
+    ensures short_prefix(rows, end) == short_prefix(rows, n),
+    decreases end - n,
+{
+    if n < end { first_short_error(rows, n, (end - 1) as nat); }
+}
+
+pub open spec fn short_error(
+    protocol: &str, id: &str, status: &Status, rows: Seq<CheckResult>, has_evidence: bool,
+    expected_id: &str, exit: i32, expected_protocol: &str,
+) -> Option<Seq<char>> {
+    if protocol@ != expected_protocol@ || id@ != expected_id@ || rows.len() == 0 || !has_evidence {
+        Some("empty or mismatched judge response"@)
+    } else {
+        match short_prefix(rows, rows.len()) {
+            Err(reason) => Some(reason),
+            Ok((_, failed, unused)) =>
+                if failed == (*status == Status::Failed || *status == Status::Blocked)
+                    && unused == (*status == Status::NotRequired) && (exit == 0) == !failed {
+                    None
+                } else { Some("judge exit/status/results disagreement"@) },
+        }
+    }
+}
+
+pub fn validate_short_response(
+    protocol: &str, id: &str, status: &Status, rows: &[CheckResult], has_evidence: bool,
+    expected_id: &str, exit: i32, expected_protocol: &str,
+) -> (out: Result<(), String>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    ensures short_error(protocol, id, status, rows@, has_evidence, expected_id, exit,
+        expected_protocol) == match out { Ok(()) => None, Err(message) => Some(message@) },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    if !identifiers::equal_text(protocol, expected_protocol)
+        || !identifiers::equal_text(id, expected_id) || rows.len() == 0 || !has_evidence {
+        return Err("empty or mismatched judge response".to_string());
+    }
+    let mut ids = std::collections::BTreeSet::<&String>::new();
+    assert(ids.deep_view() =~= Set::<Seq<char>>::empty());
+    assert(short_prefix(rows@, 0) == Ok::<_, Seq<char>>((Set::empty(), false, true))) by {
+        reveal_with_fuel(short_prefix, 2);
+    }
+    let mut failed = false;
+    let mut unused = true;
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant
+            protocol@ == expected_protocol@, id@ == expected_id@,
+            rows.len() > 0, has_evidence,
+            i <= rows.len(),
+            vstd::laws_cmp::obeys_cmp::<String>(),
+            vstd::laws_cmp::obeys_cmp_deep_eq::<String>(),
+            vstd::laws_cmp::obeys_cmp_deep_eq::<&String>(),
+            vstd::std_specs::btree::btree_set_inv(&ids),
+            short_prefix(rows@, i as nat) == Ok::<_, Seq<char>>((ids.deep_view(), failed, unused)),
+        decreases rows.len() - i,
+    {
+        let row = &rows[i];
+        let ghost seen = ids.deep_view();
+        let mut message = None;
+        if row.id.as_str().is_empty() || row.cause.as_str().is_empty() || !ids.insert(&row.id) {
+            message = Some("invalid/duplicate judge result");
+        } else if matches!(row.status, Status::Passed)
+            && matches!(row.exit_code, Some(code) if code != 0) {
+            message = Some("passed result has failing exit");
+        } else if matches!(row.status, Status::Failed) && matches!(row.exit_code, Some(0)) {
+            message = Some("failed result has successful exit");
+        } else if matches!(row.status, Status::NotRequired) && row.exit_code.is_some() {
+            message = Some("not-required result must have null exit_code");
+        }
+        if let Some(reason) = message {
+            proof {
+                assert(short_prefix(rows@, i as nat + 1) == Err::<_, Seq<char>>(reason@));
+                first_short_error(rows@, i as nat + 1, rows@.len());
+            }
+            return Err(reason.to_string());
+        }
+        assert(ids.deep_view() == seen.insert(row.id@));
+        failed = failed || matches!(row.status, Status::Failed | Status::Blocked);
+        unused = unused && matches!(row.status, Status::NotRequired);
+        i += 1;
+    }
+    if failed != matches!(status, Status::Failed | Status::Blocked)
+        || unused != matches!(status, Status::NotRequired) || (exit == 0) == failed {
+        return Err("judge exit/status/results disagreement".to_string());
+    }
+    Ok(())
+}
+
 }

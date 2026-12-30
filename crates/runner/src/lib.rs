@@ -277,6 +277,7 @@ pub struct Response {
     pub request_id: String,
     pub status: Status,
     pub results: Vec<CheckResult>,
+    #[serde(deserialize_with = "strict_json_value")]
     pub evidence: Value,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2181,48 +2182,23 @@ fn run_process_inner_with_stdout(
     Ok(process)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6711be7a7d5957577ab4db7480c4d7b1314ff94adf3806ce0aa6fd5f64b49385 Supply the actual short response fields and the nonempty JSON object observation to validate_short_response.
 pub fn validate_response_protocol(
     r: &Response,
     id: &str,
     exit: i32,
     protocol: &str,
 ) -> Result<(), String> {
-    if r.protocol != protocol
-        || r.request_id != id
-        || r.results.is_empty()
-        || !r.evidence.is_object()
-        || r.evidence.as_object().is_none_or(|o| o.is_empty())
-    {
-        return Err("empty or mismatched judge response".into());
-    }
-    let mut ids = BTreeSet::new();
-    for result in &r.results {
-        if result.id.is_empty() || result.cause.is_empty() || !ids.insert(&result.id) {
-            return Err("invalid/duplicate judge result".into());
-        }
-        if result.status == Status::Passed && result.exit_code.is_some_and(|c| c != 0) {
-            return Err("passed result has failing exit".into());
-        }
-        if result.status == Status::Failed && result.exit_code == Some(0) {
-            return Err("failed result has successful exit".into());
-        }
-        if result.status == Status::NotRequired && result.exit_code.is_some() {
-            return Err("not-required result must have null exit_code".into());
-        }
-    }
-    let failed = r
-        .results
-        .iter()
-        .any(|v| matches!(v.status, Status::Failed | Status::Blocked));
-    let all_unused = r.results.iter().all(|v| v.status == Status::NotRequired);
-    if (failed && !matches!(r.status, Status::Failed | Status::Blocked))
-        || (!failed && matches!(r.status, Status::Failed | Status::Blocked))
-        || (r.status == Status::NotRequired) != all_unused
-        || (exit == 0) != (!failed)
-    {
-        return Err("judge exit/status/results disagreement".into());
-    }
-    Ok(())
+    verified_status::validate_short_response(
+        &r.protocol,
+        &r.request_id,
+        &r.status,
+        &r.results,
+        r.evidence.as_object().is_some_and(|o| !o.is_empty()),
+        id,
+        exit,
+        protocol,
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 fn root_for_config(

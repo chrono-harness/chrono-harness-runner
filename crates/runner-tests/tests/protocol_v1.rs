@@ -134,6 +134,13 @@ fn prepared_response_original_preserves_stdout_and_rejects_conflicting_evidence(
     let saved = serde_json::to_vec(&frame).unwrap();
     let (_, recovered) = response_original(&root, &req, &frame, 0).unwrap().unwrap();
     assert_eq!(serde_json::to_value(&recovered).unwrap(), full);
+    let mut opaque = full.clone();
+    opaque["evidence"]["inner"] = value!({"$serde_json::private::RawValue":"0"});
+    let (reference, _) = publish(&opaque);
+    let (_, restored) = response_original(&root, &req, &reference, 0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.evidence["inner"], opaque["evidence"]["inner"]);
     assert_eq!(serde_json::to_vec(&frame).unwrap(), saved);
     assert!(
         response_original(&root, &req, &recovered, 0)
@@ -493,6 +500,39 @@ fn scoped_ci_queries_use_the_registered_report_and_publication_policy() {
         Err("report_publication requires scoped v3 retained-reference/v2".into())
     );
     assert_eq!(result[6], Ok(value!(".chrono-harness/state/a.json")));
+
+    let mut profile = value!({"schema_version":4,"execution_units":{
+        "report_path":".chrono-harness/state/summary.json",
+        "units":{"a":{"tests":["t"],"report_path":".chrono-harness/state/a.json"}},
+        "shared_operations":{},"collection_limits":{"manifest_bytes":1024,"report_bytes":1024}
+    }});
+    let valid = profile.clone();
+    profile["execution_units"]["report_path"] =
+        value!({"$serde_json::private::RawValue":"\".chrono-harness/state/summary.json\""});
+    let mut frames = Vec::new();
+    for operation in ["report-paths", "full-execution-units"] {
+        for body in [&profile, &valid] {
+            serde_json::to_writer(&mut frames, &value!({"operation":operation,"profile":body}))
+                .unwrap();
+            frames.push(b'\n');
+        }
+    }
+    let mut output = Vec::new();
+    chrono_harness::judge_evidence::serve(frames.as_slice(), &mut output).unwrap();
+    let actual: Vec<Result<serde_json::Value, String>> =
+        serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .unwrap();
+    assert_eq!(
+        actual,
+        [
+            Err("collection report path".into()),
+            Ok(value!(null)),
+            Err("collection report path".into()),
+            Ok(valid["execution_units"].clone()),
+        ]
+    );
 }
 
 #[test]
@@ -772,6 +812,15 @@ fn invoke(case: serde_json::Value) -> Result<wire::Response, String> {
 #[test]
 #[cfg(not(verus_keep_ghost))]
 fn four_statuses_exact_exits_and_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let request = fixture_request(tmp.path());
+    let mut response = request.response(wire::Status::Pass);
+    let outputs = value!({"note":{"$serde_json::private::RawValue":"0"},"count":0});
+    response.outputs.insert("artifact".into(), outputs.clone());
+    let bytes = serde_json::to_vec(&response).unwrap();
+    let received: wire::Response = chrono_harness::decode(&bytes).unwrap();
+    wire::validate_response(&request, &received, 0).unwrap();
+    assert_eq!(received.outputs["artifact"], outputs);
     for (status, exit) in [("pass", 0), ("warn", 0), ("fail", 1), ("error", 2)] {
         let findings = if status == "pass" {
             value!([])

@@ -3394,6 +3394,49 @@ fn not_required_is_a_typed_status() {
 }
 #[test]
 fn external_judge_result_exit_invariants() {
+    let evidence = json!({"note":{"$serde_json::private::RawValue":"0"},"count":0});
+    let bytes = serde_json::to_vec(&json!({
+        "protocol":chrono_harness::PROTOCOL,"request_id":"r","status":"passed",
+        "results":[{"id":"external","status":"passed","cause":"observed","exit_code":0}],
+        "evidence":evidence
+    }))
+    .unwrap();
+    let decoded: chrono_harness::Response = chrono_harness::decode(&bytes).unwrap();
+    chrono_harness::validate_response_protocol(&decoded, "r", 0, chrono_harness::PROTOCOL).unwrap();
+    assert_eq!(decoded.evidence, evidence);
+    let check = |reply: &chrono_harness::Response, exit| {
+        chrono_harness::validate_response_protocol(reply, "r", exit, chrono_harness::PROTOCOL)
+    };
+    let mut repeated = decoded.clone();
+    let mut second = repeated.results[0].clone();
+    second.exit_code = Some(7);
+    repeated.results.push(second);
+    assert_eq!(
+        check(&repeated, 1).unwrap_err(),
+        "invalid/duplicate judge result"
+    );
+    repeated.results[1].id = "another".into();
+    assert_eq!(
+        check(&repeated, 1).unwrap_err(),
+        "passed result has failing exit"
+    );
+    repeated.results[1].status = Status::Blocked;
+    repeated.status = Status::Failed;
+    check(&repeated, 1).unwrap();
+    assert_eq!(
+        check(&repeated, 0).unwrap_err(),
+        "judge exit/status/results disagreement"
+    );
+    repeated.results[0].cause.clear();
+    assert_eq!(
+        check(&repeated, 0).unwrap_err(),
+        "invalid/duplicate judge result"
+    );
+    repeated.evidence = json!({});
+    assert_eq!(
+        check(&repeated, 0).unwrap_err(),
+        "empty or mismatched judge response"
+    );
     for (status, child_exit, judge_exit, expected) in [
         ("not-required", None, 0, 0),
         ("passed", None, 0, 0),
