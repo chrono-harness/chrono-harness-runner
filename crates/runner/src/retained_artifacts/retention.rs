@@ -660,26 +660,18 @@ fn now() -> Result<u64, String> {
 use crate::artifact_disposal::identity;
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 10aa0c4131d3ad8f6382568d4de3129a829c7ed155f17a6437aa443314a683b3 Supply the slice length, MAX_STATE and the fixed pending path replacement to write_metadata.
 fn write(path: &Path, raw: &[u8]) -> Result<(), String> {
-    if raw.len() as u64 > MAX_STATE {
-        return Err("retention metadata bound; preserve outputs".into());
-    }
     // One declared replacement slot under admission exclusion. Hard termination
     // cannot accumulate a new random temporary file on every retry.
-    replace_file(path, &path.with_extension("pending"), raw).map_err(|e| e.to_string())
+    publication_write::write_metadata(raw.len() as u64, MAX_STATE, || {
+        replace_file(path, &path.with_extension("pending"), raw).map_err(|e| e.to_string())
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn replace_file(path: &Path, temporary: &Path, raw: &[u8]) -> std::io::Result<()> {
-    match fs::symlink_metadata(temporary) {
-        Ok(m) if !m.is_file() || m.file_type().is_symlink() => {
-            return Err(std::io::Error::other(
-                "retention replacement slot identity/type changed",
-            ));
-        }
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => (),
-    }
+// verus-boundary 001e85a3930ec05fc98a35ee3a68df836d67d4d4803bb71827556da8056fb4ee Open the selected path for creation or truncation with the native no-follow and close-on-exec flags on Unix.
+fn open_replacement(temporary: &Path) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -687,40 +679,57 @@ fn replace_file(path: &Path, temporary: &Path, raw: &[u8]) -> std::io::Result<()
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    let mut f = options.open(temporary)?;
-    f.write_all(raw)?;
-    f.sync_all()?;
-    fs::rename(temporary, path)?;
-    Ok(())
+    options.open(temporary)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 0108e0f213230fd0226b721b40876093e2d276efb413ed04c0d8e0f1f051fdfb Pass symlink_metadata and NotFound to replacement_slot and bind open, write, file sync and rename to write_reserved and sync_after.
+fn replace_file(path: &Path, temporary: &Path, raw: &[u8]) -> std::io::Result<()> {
+    let probe = fs::symlink_metadata(temporary)
+        .map(|m| (m.is_file(), m.file_type().is_symlink()))
+        .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e));
+    publication_write::write_reserved(
+        publication_write::replacement_slot(probe, || {
+            std::io::Error::other("retention replacement slot identity/type changed")
+        }),
+        |()| open_replacement(temporary),
+        |mut file| file.write_all(raw).map(|()| file),
+        |file| publication_write::sync_after(file.sync_all(), || fs::rename(temporary, path)),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 904017dc5bcd161a03affd65252059f8bd0748c2d0cf15e1c20036cf19403e34 Resolve and open the report parent for the native directory sync, returning the first I/O error.
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    fs::File::open(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("report parent"))?,
+    )?
+    .sync_all()
 }
 
 /// The fixed report slot has one recoverable replacement file, protected by
 /// its own slot lease. A failed write never truncates the previous report.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4e8b942f681b07ff85ca0d8e44c9f2789892f07392e22d6e3e63a117fb82c8a8 Form the sibling .publication-pending path from the OS filename and delegate replacement followed by parent sync to sync_after.
 pub(crate) fn replace_report(path: &Path, raw: &[u8]) -> std::io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| std::io::Error::other("report filename"))?;
     let mut pending = name.to_os_string();
     pending.push(".publication-pending");
-    replace_file(path, &path.with_file_name(pending), raw)?;
     // replace_file synced the file before rename; only the directory entry
     // still needs synchronization after publishing that same inode.
-    fs::File::open(
-        path.parent()
-            .ok_or_else(|| std::io::Error::other("report parent"))?,
-    )?
-    .sync_all()
+    publication_write::sync_after(
+        replace_file(path, &path.with_file_name(pending), raw),
+        || sync_parent(path),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7be815fcada16d0757a707a3422a015360d60c8ba45b225e7f51805a11427aa8 Supply the opened report's sync result and parent directory sync to sync_after.
 pub(crate) fn sync_report(path: &Path) -> std::io::Result<()> {
-    fs::File::open(path)?.sync_all()?;
-    fs::File::open(
-        path.parent()
-            .ok_or_else(|| std::io::Error::other("report parent"))?,
-    )?
-    .sync_all()
+    publication_write::sync_after(fs::File::open(path)?.sync_all(), || sync_parent(path))
 }
 #[cfg(not(verus_keep_ghost))]
 impl Inventory {

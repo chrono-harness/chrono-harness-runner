@@ -2620,6 +2620,25 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         b"{\"kind\":\"raw\",\"text\":\"must not execute\"}",
     )
     .unwrap();
+    let temporary = dir.path().join(pending);
+    let other = dir.path().join("other-report");
+    fs::write(&other, b"other producer").unwrap();
+    std::os::unix::fs::symlink(&other, &temporary).unwrap();
+    let linked = recover();
+    assert_eq!(linked.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&linked.stderr)
+            .contains("retention replacement slot identity/type changed"),
+        "{linked:?}"
+    );
+    assert_eq!(fs::read_link(&temporary).unwrap(), other);
+    assert_eq!(fs::read(&other).unwrap(), b"other producer");
+    assert_eq!(fs::read(&slot).unwrap(), previous);
+    assert_eq!(
+        fs::read(dir.path().join(original_path)).unwrap(),
+        original_raw
+    );
+    fs::remove_file(&temporary).unwrap();
     let mut wrong = recovery.clone();
     wrong["report"]["sha256"] = json!("0".repeat(64));
     fs::write(&request_path, serde_json::to_vec(&wrong).unwrap()).unwrap();
@@ -2653,6 +2672,9 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
     assert!(String::from_utf8_lossy(&oversized.stderr).contains("retention request bound"));
     assert_eq!(fs::read(&slot).unwrap(), previous);
     fs::write(&request_path, &bounded[..65536]).unwrap();
+    // An interrupted write can leave a longer file in the one reusable slot.
+    // Recovery must truncate it before publishing the shorter JSON reference.
+    fs::write(&temporary, [b'!'; 4096]).unwrap();
     let recovered = recover();
     assert!(
         recovered.status.success(),
@@ -2667,6 +2689,10 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
     assert_eq!(receipt["judge_dispatch"], "not-performed");
     assert_eq!(receipt["already_published"], false);
     assert_eq!(receipt["original_exit_code"], 0);
+    assert_eq!(
+        fs::symlink_metadata(&temporary).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
     let reference: Value = serde_json::from_slice(&fs::read(&slot).unwrap()).unwrap();
     assert_eq!(reference["original"], recovery["report"]);
     assert_eq!(
