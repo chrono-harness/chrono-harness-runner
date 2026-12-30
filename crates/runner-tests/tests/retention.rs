@@ -13937,6 +13937,12 @@ fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_o
         if durable {
             operations.push(result(&directory));
         }
+        // A wrong library must leave both files available for the valid request.
+        if retires {
+            let mut wrong_library = dispose(&directory, b"dependency");
+            wrong_library["library_sha256"] = json!(sha256(b"another"));
+            operations.push(wrong_library);
+        }
         operations.push(dispose(
             &directory,
             if correct { b"dependency" } else { b"mismatch" },
@@ -13968,6 +13974,13 @@ fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_o
             assert!(answers[2].is_ok());
         }
         let effect = 2 + usize::from(durable);
+        if retires {
+            assert_eq!(
+                answers[effect],
+                Err("operation original differs from the actual process result".to_owned())
+            );
+        }
+        let effect = effect + usize::from(retires);
         assert_eq!(answers[effect].is_ok(), retires, "{:?}", answers[effect]);
         if retires {
             assert!(answers[effect + 1].is_err());
@@ -13977,28 +13990,113 @@ fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_o
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
+fn session_replies(root: &Path, values: &[Value]) -> Vec<Result<Value, String>> {
+    let mut input = Vec::new();
+    for value in values {
+        serde_json::to_writer(&mut input, value).unwrap();
+        input.push(b'\n');
+    }
+    let mut output = Vec::new();
+    retained_artifacts::session::serve(root, input.as_slice(), &mut output).unwrap();
+    String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Result<Value, String>>(line).unwrap())
+        .collect::<Vec<_>>()
+}
+
+#[test]
+fn directory_completion_preserves_the_owner_until_a_terminal_seal() {
+    if !isolated_capability_test("directory_completion_preserves_the_owner_until_a_terminal_seal") {
+        return;
+    }
+    let h = host(256, 16);
+    let root = h.path();
+    let oversized = json!("x".repeat(16_384));
+    for (role, terminal, inputs, outcome, expected) in [
+        (
+            "invalid-input",
+            true,
+            json!(["../input"]),
+            oversized.clone(),
+            Err("invalid relative path: \"../input\"".to_owned()),
+        ),
+        (
+            "oversized",
+            true,
+            json!([]),
+            oversized,
+            Err("output outcome metadata bound".to_owned()),
+        ),
+        (
+            "pending",
+            false,
+            json!([]),
+            json!({"code":7}),
+            Ok(Value::Null),
+        ),
+        (
+            "finished",
+            true,
+            json!([]),
+            json!({"code":8}),
+            Ok(Value::Null),
+        ),
+    ] {
+        let dir = format!(".chrono-harness/state/fixtures/{role}");
+        let answers = session_replies(
+            root,
+            &[
+                json!({"operation":"begin-directory","producer":"fixture","path":dir,
+                "reference":role,"intent":{"started":true},"rooted":true}),
+                json!({"operation":"finish-directory","path":dir,"terminal":terminal,
+                "outcome":outcome,"inputs":inputs}),
+                json!({"operation":"inventory","fact":{"action":"rooted","producer":"fixture","role":role}}),
+            ],
+        );
+        assert_eq!(answers.len(), 3);
+        let id = answers[0].as_ref().unwrap()["id"].as_str().unwrap();
+        assert_eq!(answers[1], expected, "{role}");
+        let held = answers[2].as_ref().unwrap();
+        if expected.is_err() {
+            assert_eq!(
+                *held,
+                json!([id,dir,"publishing",{"started":true}]),
+                "{role}"
+            );
+        } else if terminal {
+            assert_eq!(*held, Value::Null);
+            let saved = ledger(root);
+            let original = saved["outputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap();
+            assert_eq!(original["phase"], "released");
+            assert_eq!(original["manifest"]["sealed"], true);
+            assert_eq!(original["outcome"], outcome);
+            let pending = inventory(root)
+                .rooted_original("fixture", "pending")
+                .unwrap()
+                .unwrap();
+            assert_eq!(pending.1, ".chrono-harness/state/fixtures/pending");
+            assert_eq!(pending.2, "released");
+            assert_eq!(pending.3, json!({"code":7}));
+        } else {
+            assert_eq!(*held, json!([id, dir, "released", outcome]));
+        }
+    }
+}
+
 #[test]
 fn producer_session_keeps_host_ownership_and_cleans_unmanaged_interrupted_stages() {
-    use chrono_harness::retained_artifacts::session;
-    use serde_json::{Value, json};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let directory = ".chrono-harness/state/inputs";
     std::fs::create_dir_all(root.join(directory)).unwrap();
-    let request = |values: &[Value]| {
-        let mut input = Vec::new();
-        for value in values {
-            serde_json::to_writer(&mut input, value).unwrap();
-            input.push(b'\n');
-        }
-        let mut output = Vec::new();
-        session::serve(root, input.as_slice(), &mut output).unwrap();
-        String::from_utf8(output)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Result<Value, String>>(line).unwrap())
-            .collect::<Vec<_>>()
-    };
+    let request = |values: &[Value]| session_replies(root, values);
     let create = |prefix| json!({"operation":"publication","action":{"kind":"create","parent":directory,"prefix":prefix,"producer":"check-original","outcome":null}});
     let opened = request(&[
         create("../escape"),
@@ -14074,6 +14172,39 @@ fn producer_session_keeps_host_ownership_and_cleans_unmanaged_interrupted_stages
     assert_eq!(hashes[0], Ok(json!(chrono_harness::sha256(&[0xff]))));
     assert!(hashes[1].is_err());
     assert_eq!(std::fs::read(target).unwrap(), [0xff]);
+    let orphan = format!("{directory}/no-inventory");
+    let begin = |rooted: bool| json!({"operation":"begin-directory","producer":"check-original","path":orphan,"reference":"consumer","intent":{},"rooted":rooted});
+    let missing = Err("adopted original inventory unavailable".to_owned());
+    assert_eq!(request(&[begin(true)]), [missing.clone()]);
+    // A later identity lookup can return the same error after an unintended creation.
+    assert!(!root.join(&orphan).exists());
+    let member =
+        |name: &str| json!({"operation":"create-directory-member","path":orphan,"name":name});
+    let reserve = |name: &str| json!({"operation":"reserve-directory-file","path":orphan,"name":name,"length":17});
+    let check = json!({"operation":"check-directory-write","path":orphan});
+    assert_eq!(
+        request(&[
+            begin(false),
+            member("dir/member"),
+            member("member"),
+            reserve("../outside"),
+            reserve("member/file.json"),
+            check.clone(),
+            json!({"operation":"seal-directory","path":orphan,"outcome":null}),
+            check
+        ]),
+        [
+            Ok(json!({"adopted":false})),
+            Err("original must name one file within its publication".into()),
+            missing.clone(),
+            Err("invalid relative path: \"../outside\"".into()),
+            missing.clone(),
+            Ok(Value::Null),
+            missing,
+            Err("unknown original directory".into())
+        ]
+    );
+    assert!(!root.join(&orphan).join("member").exists());
     let owned = format!("{directory}/execution");
     let open = json!({"operation":"begin-directory","producer":"check-original","path":owned,"reference":"consumer","intent":{"plan":"test"}});
     let write = |name: &str| json!({"operation":"write-directory","path":owned,"name":name,"value":{"status":"started"}});
