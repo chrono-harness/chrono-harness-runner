@@ -322,6 +322,112 @@ pub(crate) fn transport_bytes<T,F>(rows:&[T], metadata:u64, read:F)
     Ok(total)
 }
 
+/// Count compact JSON bytes without making a second copy of a rejected report.
+pub(crate) fn count_bytes(size:u64, bytes:u64) -> (out:Result<u64,&'static str>)
+    ensures if size + bytes <= u64::MAX {
+        out == Ok::<u64,&str>((size + bytes) as u64)
+    } else { out == Err::<u64,&str>("report size overflow") },
+{
+    size.checked_add(bytes).ok_or("report size overflow")
+}
+
+/// Transport errors take precedence. Diagnostic data is only needed on overflow.
+pub(crate) fn report_limit<F>(charge:Result<u64,String>, bound:u64,
+    physical:usize, original:usize, describe:F) -> (out:Result<(),String>)
+    where F:FnOnce(u64) -> Result<String,String>,
+    requires charge is Ok && charge->Ok_0 > bound && physical == original
+        ==> describe.requires((charge->Ok_0,)),
+    ensures match charge {
+        Err(e) => out == Err::<(),String>(e),
+        Ok(n) => if n <= bound { out == Ok::<(),String>(()) }
+            else if physical != original {
+                out is Err && out->Err_0@ == "physical and original judge counts differ"@
+            } else {
+                out is Err && (describe.ensures((n,),Ok::<String,String>(out->Err_0))
+                    || describe.ensures((n,),Err::<String,String>(out->Err_0)))
+            },
+    },
+{
+    let total = charge?;
+    if total <= bound { return Ok(()); }
+    if physical != original {
+        return Err("physical and original judge counts differ".to_string());
+    }
+    let message = describe(total);
+    assert(describe.ensures((total,),message));
+    Err(message?)
+}
+
+pub(crate) type Measured<D> = Result<Option<(u64,D)>, String>;
+
+/// A legacy row consumes an input position without contributing a diagnostic.
+/// A retained row appends exactly one result and charges its packed bytes.
+#[verifier::prophetic]
+pub(crate) open spec fn measured_prefix<T,D,F:Fn(&T,&T) -> Measured<D>>(
+    physical:Seq<T>, original:Seq<T>, read:F, metadata:u64, n:int, left:u64, rows:Seq<D>) -> bool
+    decreases n,
+{
+    if n <= 0 { n == 0 && left == metadata && rows == Seq::<D>::empty() }
+    else {
+        (measured_prefix(physical,original,read,metadata,n-1,left,rows)
+            && read.ensures((&physical[n-1],&original[n-1]),Ok(None)))
+        || (rows.len() > 0 && exists|size:u64|
+            #[trigger] read.ensures((&physical[n-1],&original[n-1]),Ok(Some((size,rows.last()))))
+            && left + size <= u64::MAX
+            && measured_prefix(physical,original,read,metadata,n-1,(left+size) as u64,rows.drop_last()))
+    }
+}
+
+pub(crate) fn measure_rows<T,D,F>(physical:&[T], original:&[T], metadata:u64, read:F)
+    -> (out:Result<(Vec<D>,u64),String>)
+    where F:Fn(&T,&T) -> Measured<D>,
+    requires physical.len() == original.len(), forall|a:&T,b:&T| read.requires((a,b)),
+    ensures match out {
+        Ok((rows,left)) => left <= metadata &&
+            measured_prefix(physical@,original@,read,metadata,physical.len() as int,left,rows@),
+        Err(e) => exists|i:int,left:u64,rows:Seq<D>| 0 <= i < physical.len()
+            && #[trigger] measured_prefix(physical@,original@,read,metadata,i,left,rows)
+            && (read.ensures((&physical@[i],&original@[i]),Err(e))
+                || (e@ == "encoded judge streams exceed physical metadata"@
+                    && exists|size:u64,item:D| size > left &&
+                        #[trigger] read.ensures((&physical@[i],&original@[i]),Ok(Some((size,item)))))),
+    },
+{
+    let mut i = 0;
+    let mut left = metadata;
+    let mut rows = Vec::new();
+    while i < physical.len()
+        invariant physical.len() == original.len(), i <= physical.len(), left <= metadata,
+            forall|a:&T,b:&T| read.requires((a,b)),
+            measured_prefix(physical@,original@,read,metadata,i as int,left,rows@),
+        decreases physical.len() - i,
+    {
+        let row = read(&physical[i], &original[i]);
+        assert(read.ensures((&physical@[i as int],&original@[i as int]),row));
+        proof { reveal_with_fuel(measured_prefix,2); }
+        if let Some((size,item)) = row? {
+            assert(read.ensures((&physical@[i as int],&original@[i as int]),Ok(Some((size,item)))));
+            if size > left {
+                return Err("encoded judge streams exceed physical metadata".to_string());
+            }
+            let ghost before = rows@;
+            let ghost prior = left;
+            left -= size;
+            rows.push(item);
+            assert(measured_prefix(physical@,original@,read,metadata,i as int,prior,before));
+            assert(rows@.drop_last() =~= before);
+            assert(rows@.last() == item && left + size == prior);
+            assert(read.ensures((&physical@[i as int],&original@[i as int]),Ok(Some((size,rows@.last())))));
+            assert(measured_prefix(physical@,original@,read,metadata,i+1,left,rows@));
+        } else {
+            assert(read.ensures((&physical@[i as int],&original@[i as int]),Ok(None)));
+        }
+        assert(measured_prefix(physical@,original@,read,metadata,i+1,left,rows@));
+        i += 1;
+    }
+    Ok((rows,left))
+}
+
 /// A retained stream is reusable only if the request supplies the original
 /// nonempty length, digest and compressed bytes.
 pub fn stream_source<'a>(encoding: Option<&str>, length: Option<u64>, digest: Option<&'a str>,
@@ -1349,96 +1455,85 @@ pub fn report_transport_bytes(report: &Value, metadata_bytes: u64) -> Result<u64
     })
     .map_err(str::to_owned)
 }
-/// Enforce the registered limit after compaction. The error reports only byte counts,
-/// so the same retained failure can identify which source needs investigation.
+// Count the publisher's compact JSON representation without allocating a copy.
 #[cfg(not(verus_keep_ghost))]
+struct JsonSize(u64);
+
+#[cfg(not(verus_keep_ghost))]
+impl std::io::Write for JsonSize {
+    // verus-boundary 3fed07fdff14080a4f242155dfd4cf76b4ea76c19bdcbec68bf1f06780c3419e Adapt count_bytes to the serializer's Write callback and IO error.
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = count_bytes(self.0, bytes.len() as u64).map_err(std::io::Error::other)?;
+        Ok(bytes.len())
+    }
+    // verus-boundary 4ddb9f3e22779ec0a33e3006661acf712f1164cc34f86733058ddc0a4f60e81d Write requires a flush callback. This counter has no buffered bytes.
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Enforce the registered limit after compaction. Never include output values in the error.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary a72a85e6291a2401588de9fe68a5d0537e71672ac019621b3d3a790a5f93a949 Project JSON fields and serialize compact sizes. report_limit gates diagnostics and measure_rows pairs and charges the original rows in order.
 pub fn check_report_bound(
     report: &Value,
     judges: &[Value],
     metadata: u64,
     bound: u64,
 ) -> Result<(), String> {
-    let total = report_transport_bytes(report, metadata)?;
-    if total <= bound {
-        return Ok(());
-    }
-
-    // Count the same compact JSON representation used by the publisher without
-    // allocating another copy of the report in an oversized run.
-    struct JsonSize(u64);
-    impl std::io::Write for JsonSize {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 += bytes.len() as u64;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let size = |value: &Value| {
-        let mut counter = JsonSize(0);
-        serde_json::to_writer(&mut counter, value).expect("JSON value written to byte counter");
-        counter.0
-    };
-    let stored_streams = |process: &Value| -> u64 {
-        ["stdout_zlib_hex", "stderr_zlib_hex"]
-            .iter()
-            .filter_map(|key| process[*key].as_str())
-            .map(|hex| hex.len() as u64)
-            .sum()
-    };
     let physical = report["judges"].as_array().ok_or("report judges")?;
-    let mut streams = Vec::new();
-    let mut embedded = 0;
-    if physical.len() != judges.len() {
-        return Err("physical and original judge counts differ".into());
-    }
-    for (record, logical) in physical.iter().zip(judges) {
-        let process = &record["process"];
-        if process["encoding"] != "chrono-retained-process/v2" {
-            continue;
-        }
-        let stored = stored_streams(process);
-        embedded += stored;
-        let outputs = &logical["response"]["outputs"];
-        let mut fields = serde_json::Map::new();
-        for field in [
-            "git_facts",
-            "registration_view",
-            "impact",
-            "effective_inputs",
-            "tests",
-            "workflow",
-        ] {
-            if let Some(value) = outputs.get(field) {
-                fields.insert(field.into(), value!(size(value)));
+    let charge = report_transport_bytes(report, metadata);
+    report_limit(charge, bound, physical.len(), judges.len(), |total| {
+        let size = |value: &Value| {
+            let mut counter = JsonSize(0);
+            serde_json::to_writer(&mut counter, value).map_err(|e| e.to_string())?;
+            Ok::<_, String>(counter.0)
+        };
+        let stored_streams = |process: &Value| {
+            let length = |key: &str| process[key].as_str().map_or(0, |hex| hex.len() as u64);
+            count_bytes(length("stdout_zlib_hex"), length("stderr_zlib_hex"))
+        };
+        let (streams, other) = measure_rows(physical, judges, metadata, |record, logical| {
+            let process = &record["process"];
+            if process["encoding"] != "chrono-retained-process/v2" {
+                return Ok(None);
             }
-        }
-        streams.push(
-            value!({"judge":record["id"], "stdout":process["stdout_length"],
-            "stderr":process["stderr_length"], "stored_hex":stored, "output_fields":fields}),
-        );
-    }
-
-    let request = &report["request"];
-    let git = &request["observations"]["git_facts"];
-    let git_hex: u64 = git["processes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(stored_streams)
-        .sum();
-    let other = metadata
-        .checked_sub(embedded)
-        .ok_or("encoded judge streams exceed physical metadata")?;
-    let sizes = value!({"judges":size(&report["judges"]), "request":size(request),
-        "request_git_facts":size(git), "request_git_stored_hex":git_hex,
-        "judge_stored_hex":embedded, "other_metadata":other});
-    Err(format!(
-        "full execution evidence exceeds registered report bound: bytes={total} bound={bound} metadata={metadata} judge_streams={} metadata_fields={sizes}",
-        value!(streams)
-    ))
+            let stored = stored_streams(process)?;
+            let outputs = &logical["response"]["outputs"];
+            let mut fields = serde_json::Map::new();
+            for field in [
+                "git_facts",
+                "registration_view",
+                "impact",
+                "effective_inputs",
+                "tests",
+                "workflow",
+            ] {
+                if let Some(value) = outputs.get(field) {
+                    fields.insert(field.into(), value!(size(value)?));
+                }
+            }
+            let detail = value!({"judge":record["id"], "stdout":process["stdout_length"],
+                "stderr":process["stderr_length"], "stored_hex":stored, "output_fields":fields});
+            Ok(Some((stored, detail)))
+        })?;
+        let request = &report["request"];
+        let git = &request["observations"]["git_facts"];
+        let git_hex = git["processes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .try_fold(0, |sum, process| count_bytes(sum, stored_streams(process)?))?;
+        let sizes = value!({"judges":size(&report["judges"])?, "request":size(request)?,
+            "request_git_facts":size(git)?, "request_git_stored_hex":git_hex,
+            "judge_stored_hex":metadata - other, "other_metadata":other});
+        Ok(format!(
+            "full execution evidence exceeds registered report bound: bytes={total} bound={bound} metadata={metadata} judge_streams={} metadata_fields={sizes}",
+            value!(streams)
+        ))
+    })
 }
+
 /// Pure original DAG/process validation, shared by unit admission and collected proof consumption.
 #[cfg(not(verus_keep_ghost))]
 pub fn retained_judges(
