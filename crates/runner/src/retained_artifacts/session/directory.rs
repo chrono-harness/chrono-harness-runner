@@ -25,6 +25,24 @@ pub fn directory_execution<F>(rooted: bool, member: bool, mark: F) -> (decision:
     else { DirectoryExecution::AlreadyAttempted }
 }
 
+pub(crate) fn require_execution(decision: DirectoryExecution) -> (out: Result<(), String>)
+    ensures match decision {
+        DirectoryExecution::WrongMember => out is Err &&
+            out->Err_0@ == "a rooted publication runs one command per member"@,
+        DirectoryExecution::AlreadyAttempted => out is Err &&
+            out->Err_0@ == "retained operation has already been attempted"@,
+        DirectoryExecution::Run => out == Ok::<(), String>(()),
+    },
+{
+    match decision {
+        DirectoryExecution::WrongMember =>
+            Err("a rooted publication runs one command per member".to_string()),
+        DirectoryExecution::AlreadyAttempted =>
+            Err("retained operation has already been attempted".to_string()),
+        DirectoryExecution::Run => Ok(()),
+    }
+}
+
 /// Preserve the difference between an unregistered host and a producer
 /// outside its registered scope. A rooted directory never falls back.
 pub(crate) fn open_directory<I, V, P, R, A, L>(owner: Option<(I, bool)>,
@@ -120,27 +138,38 @@ pub(crate) fn directory_member<T, F>(leaf: Option<&str>, name: &str, resolve: F)
     Err("original must name one file within its publication".to_string())
 }
 
-/// Native paths supply their final component. A member process cannot
-/// authorize disposal of the enclosing directory's compiler outputs.
-pub(crate) fn returned_library<'a, F>(member: bool, exit: i32, failed: bool, joined: bool,
-    command: F) -> (out: Option<&'a String>)
-    where F: FnOnce() -> Option<(&'a str, &'a String, Option<&'a str>)>,
-    requires !member && exit == 0 && !failed && joined ==> command.requires(()),
+/// The verifier's canonical argument predicate fixes the argument count.
+/// Only inspect the extension of the output in that same argument vector.
+pub(crate) fn returned_library<'a, F, G>(member: bool, exit: i32, failed: bool, joined: bool,
+    args: &'a Vec<String>, canonical: F, extension: G) -> (out: Option<&'a String>)
+    where F: FnOnce(&'a Vec<String>) -> bool, G: FnOnce(&'a String) -> Option<&'a str>,
+    requires
+        !member && exit == 0 && !failed && joined ==> canonical.requires((args,)),
+        !member && exit == 0 && !failed && joined && canonical.ensures((args,), true)
+            ==> args@.len() == 12 && extension.requires((&args@[10],)),
     ensures if member || exit != 0 || failed || !joined { out is None }
-        else { exists|observed: Option<(&'a str, &'a String, Option<&'a str>)>|
-            #[trigger] command.ensures((), observed) && out == match observed {
-                Some((kind, output, Some(ext))) =>
-                    if kind@ == "--crate-type=lib"@ && ext@ == "rlib"@
-                    || kind@ == "--crate-type=cdylib"@ && (ext@ == "so"@ || ext@ == "dylib"@) {
-                        Some(output)
-                    } else { None },
-                _ => None,
+        else { exists|valid: bool| #[trigger] canonical.ensures((args,), valid) &&
+            if !valid { out is None } else {
+                args@.len() == 12 && exists|suffix: Option<&str>|
+                    #[trigger] extension.ensures((&args@[10],), suffix) &&
+                    out == match suffix {
+                        Some(ext) => if args@[0]@ == "--crate-type=lib"@ && ext@ == "rlib"@
+                            || args@[0]@ == "--crate-type=cdylib"@ && (ext@ == "so"@ || ext@ == "dylib"@) {
+                                Some(&args@[10])
+                            } else { None },
+                        None => None,
+                    }
             } },
 {
     if member || exit != 0 || failed || !joined { return None; }
-    let observed = command();
-    assert(command.ensures((), observed));
-    if let Some((kind, output, Some(ext))) = observed {
+    let valid = canonical(args);
+    assert(canonical.ensures((args,), valid));
+    if !valid { return None; }
+    let kind = args[0].as_str();
+    let output = &args[10];
+    let suffix = extension(output);
+    assert(extension.ensures((output,), suffix));
+    if let Some(ext) = suffix {
         if kind == "--crate-type=lib" && ext == "rlib"
             || kind == "--crate-type=cdylib" && (ext == "so" || ext == "dylib") {
             return Some(output);
@@ -224,6 +253,34 @@ pub(crate) fn compiler_pair<D,F>(library: Result<String, String>, dependency: D,
     let second = dependency();
     assert(dependency.ensures((), second));
     retire(lib, second?)
+}
+
+/// The first deletion can persist when the second fails.
+/// Synchronize the parent only after both removals succeed.
+pub(crate) fn retire_files<'a, F, S>(protected: Result<(), String>, library: (&'a str, &'a str),
+    dependency: (&'a str, &'a str), remove: F, sync: S) -> (out: Result<(), String>)
+    where F: Fn(&'a str, &'a str) -> Result<(), String>, S: FnOnce() -> Result<(), String>,
+    requires
+        protected is Ok ==> remove.requires(library),
+        protected is Ok && remove.ensures(library, Ok(())) ==> remove.requires(dependency),
+        protected is Ok && remove.ensures(library, Ok(())) && remove.ensures(dependency, Ok(()))
+            ==> sync.requires(()),
+    ensures if protected is Err { out == protected } else {
+        exists|first: Result<(), String>| #[trigger] remove.ensures(library, first) &&
+            if first is Err { out == first } else {
+                exists|second: Result<(), String>| #[trigger] remove.ensures(dependency, second) &&
+                    if second is Err { out == second } else { sync.ensures((), out) }
+            }
+    },
+{
+    protected?;
+    let first = remove(library.0, library.1);
+    assert(remove.ensures(library, first));
+    first?;
+    let second = remove(dependency.0, dependency.1);
+    assert(remove.ensures(dependency, second));
+    second?;
+    sync()
 }
 
 pub(crate) fn compiler_identity(expected: (&str, u64), identity: String, observed: (String, u64))
@@ -367,6 +424,7 @@ impl Directory {
         )
     }
 
+    // verus-boundary c14d9f1432cbec1e25b91507bf8d8be1e583cd48e675e7284dbe468fb0fd1cf6 Bind admission to the attempt set, run the retained process, and supply its receipt, verifier arguments and native extension to returned_library.
     pub(super) fn execute(
         &mut self,
         root: &Path,
@@ -374,17 +432,9 @@ impl Directory {
         digest: &str,
         member: Option<&str>,
     ) -> Result<ProcessResult, String> {
-        match directory_execution(self.rooted, member.is_some(), || {
+        require_execution(directory_execution(self.rooted, member.is_some(), || {
             self.executed.insert(member.map(str::to_owned))
-        }) {
-            DirectoryExecution::WrongMember => {
-                return Err("a rooted publication runs one command per member".into());
-            }
-            DirectoryExecution::AlreadyAttempted => {
-                return Err("retained operation has already been attempted".into());
-            }
-            DirectoryExecution::Run => {}
-        }
+        }))?;
         let directory = match member {
             None => no_symlink_parents(root, &self.path)?,
             Some(name) => self.file(root, name)?,
@@ -416,15 +466,9 @@ impl Directory {
             process.exit_code,
             process.failure.is_some(),
             process.owned_work_joined,
-            || {
-                let args = &command.args;
-                if !crate::verified_verifier::canonical_verifier_arguments(args) {
-                    return None;
-                }
-                let output = &args[10];
-                let extension = Path::new(output).extension().and_then(|s| s.to_str());
-                Some((args[0].as_str(), output, extension))
-            },
+            &command.args,
+            crate::verified_verifier::canonical_verifier_arguments,
+            |output| Path::new(output).extension().and_then(|s| s.to_str()),
         ) {
             self.compiler_output = Some(output.clone());
         }
@@ -451,6 +495,7 @@ impl Directory {
     }
 
     /// The original process chose these two compiler outputs and has joined. Verify both before retiring either.
+    // verus-boundary 2bcc7a9e7bc54acb359ef811dc73a584b66907d82b87bdb3dd2d43b57276d0ef Supply compiler_path, durable_result, compiler_pair and retire_files with live paths, identities, lease checks, removals and directory sync.
     pub(super) fn dispose_compiler(
         &self,
         root: &Path,
@@ -491,15 +536,21 @@ impl Directory {
                     .parent()
                     .and_then(Path::to_str)
                     .ok_or("compiler output parent")?;
-                crate::artifact_disposal::source_safe(root, parent)?;
-                for (relative, identity) in [(output.as_str(), lib_id), (dep.as_str(), dep_id)] {
-                    crate::artifact_disposal::dispose_entry(root, relative, &identity, || {
-                        self.check_write()
-                    })?;
-                }
-                fs::File::open(no_symlink_parents(root, parent)?)
-                    .and_then(|f| f.sync_all())
-                    .map_err(|e| e.to_string())
+                retire_files(
+                    crate::artifact_disposal::source_safe(root, parent),
+                    (output.as_str(), lib_id.as_str()),
+                    (dep.as_str(), dep_id.as_str()),
+                    |relative, identity| {
+                        crate::artifact_disposal::dispose_entry(root, relative, identity, || {
+                            self.check_write()
+                        })
+                    },
+                    || {
+                        fs::File::open(no_symlink_parents(root, parent)?)
+                            .and_then(|f| f.sync_all())
+                            .map_err(|e| e.to_string())
+                    },
+                )
             },
         )
     }

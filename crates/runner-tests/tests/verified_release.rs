@@ -768,21 +768,33 @@ fn no_record_before_execution() {
 }
 
 #[cfg(verus_keep_ghost)]
-fn no_library_before_complete_success(member: bool, exit: i32, failed: bool, joined: bool)
+fn no_library_before_complete_success(member: bool, exit: i32, failed: bool, joined: bool,
+    args: &Vec<String>)
     requires member || exit != 0 || failed || !joined,
 {
-    let out = directory::returned_library(member, exit, failed, joined,
-        || -> (r: Option<(&str, &String, Option<&str>)>) requires false, { None });
+    let out = directory::returned_library(member, exit, failed, joined, args,
+        |_: &Vec<String>| -> (v: bool) requires false, { false },
+        |_: &String| -> (r: Option<&str>) requires false, { None });
     assert(out is None);
 }
 
 #[cfg(verus_keep_ghost)]
-fn returned_library_is_the_original<'a>(name: &'a String) {
-    let out = directory::returned_library(false, 0, false, true,
-        || -> (r: Option<(&'a str, &'a String, Option<&'a str>)>)
-            ensures r == Some(("--crate-type=cdylib", name, Some("so"))),
-        { Some(("--crate-type=cdylib", name, Some("so"))) });
-    assert(out == Some(name));
+fn returned_library_is_the_original<'a>(args: &'a Vec<String>)
+    requires args@.len() == 12, args@[0]@ == "--crate-type=cdylib"@,
+{
+    let out = directory::returned_library(false, 0, false, true, args,
+        |a: &'a Vec<String>| -> (yes: bool) requires a == args, ensures yes, { true },
+        |value: &'a String| -> (r: Option<&'a str>)
+            requires value == &args@[10], ensures r == Some("so"), { Some("so") });
+    assert(out == Some(&args@[10]));
+}
+
+#[cfg(verus_keep_ghost)]
+fn rejected_arguments_skip_the_output_lookup(args: &Vec<String>) {
+    let out = directory::returned_library(false, 0, false, true, args,
+        |a: &Vec<String>| -> (yes: bool) requires a == args, ensures !yes, { false },
+        |_: &String| -> (r: Option<&str>) requires false, { None });
+    assert(out is None);
 }
 
 #[cfg(verus_keep_ghost)]
@@ -832,6 +844,45 @@ fn second_identity_failure_protects_both(library: String, error: String) {
         || -> (r: Result<String, String>) ensures r == Err::<String, String>(error), { Err(error) },
         |_: String, _: String| -> (r: Result<(), String>) requires false, { Ok(()) });
     assert(out == Err::<(), String>(error));
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_protection_skips_removal(error: String) {
+    let out = directory::retire_files(Err(error), ("lib", "one"), ("lib.d", "two"),
+        |_: &str, _: &str| -> (v: Result<(), String>) requires false, { Ok(()) },
+        || -> (v: Result<(), String>) requires false, { Ok(()) });
+    assert(out == Err::<(), String>(error));
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_library_deletion_skips_dependency_and_sync() {
+    let out = directory::retire_files(Ok(()), ("lib", "one"), ("lib.d", "two"),
+        |path: &str, id: &str| -> (v: Result<(), String>)
+            requires path == "lib", id == "one",
+            ensures v is Err && v->Err_0@ == "first"@,
+        { Err("first".to_string()) },
+        || -> (v: Result<(), String>) requires false, { Ok(()) });
+    assert(out is Err && out->Err_0@ == "first"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_dependency_deletion_preserves_the_error_and_skips_sync() {
+    let out = directory::retire_files(Ok(()), ("lib", "one"), ("lib.d", "two"),
+        |path: &str, id: &str| -> (v: Result<(), String>)
+            requires (path == "lib" && id == "one") || (path == "lib.d" && id == "two"),
+            ensures if path@ == "lib"@ { v == Ok::<(), String>(()) }
+                else { v is Err && v->Err_0@ == "second"@ },
+        { if path == "lib" { Ok(()) } else { Err("second".to_string()) } },
+        || -> (v: Result<(), String>) requires false, { Ok(()) });
+    assert(out is Err && out->Err_0@ == "second"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn successful_deletions_return_the_sync_outcome(outcome: Result<(), String>) {
+    let out = directory::retire_files(Ok(()), ("lib", "one"), ("lib.d", "two"),
+        |_: &str, _: &str| -> (v: Result<(), String>) ensures v == Ok::<(), String>(()), { Ok(()) },
+        || -> (v: Result<(), String>) ensures v == outcome, { outcome });
+    assert(out == outcome);
 }
 
 #[cfg(verus_keep_ghost)]

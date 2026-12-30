@@ -13956,6 +13956,15 @@ fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_o
                 let mut ops = operations.into_iter();
                 let opened = query(ops.next().unwrap());
                 let returned = query(ops.next().unwrap());
+                let mut wrong = returned.as_ref().unwrap().clone();
+                wrong["stdout_sha256"] = json!(sha256(b"unexpected output"));
+                let error = query(json!({"operation":"directory-evidence","path":directory,
+                    "process":wrong}))
+                .unwrap_err();
+                assert!(
+                    error.contains("pre-registered stdout digest differs from process receipt"),
+                    "{error}"
+                );
                 let evidence = query(json!({"operation":"directory-evidence","path":directory,
                     "process":returned.as_ref().unwrap()}))
                 .unwrap();
@@ -14022,6 +14031,36 @@ fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_o
         assert_eq!(root.join(&library).exists(), !retires);
         assert_eq!(root.join(&dep).exists(), !retires);
     }
+
+    // The compiler writes both files, but the declaration names another dependency.
+    let directory = format!("{run}.operation-10");
+    let library = format!("{run}/op-10.rlib");
+    let mut mismatched = execute(&directory, "--crate-type=lib", &library);
+    mismatched["command"]["args"][7] =
+        json!(format!("--emit=link={library},dep-info={library}.other"));
+    let answers = session_replies(
+        root,
+        &[
+            begin(&directory),
+            mismatched,
+            result(&directory),
+            dispose(&directory, b"dependency"),
+        ],
+    );
+    assert!(answers[0].is_ok());
+    let receipt = answers[1].as_ref().unwrap();
+    assert_eq!(receipt["exit_code"], 0);
+    assert_eq!(receipt["owned_work_joined"], true);
+    assert!(answers[2].is_ok());
+    assert_eq!(
+        answers[3],
+        Err("no returned compiler output in this execution".into())
+    );
+    assert_eq!(fs::read(root.join(&library)).unwrap(), b"library");
+    assert_eq!(
+        fs::read(root.join(format!("{library}.d"))).unwrap(),
+        b"dependency"
+    );
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -14420,6 +14459,17 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
                     Err("a rooted publication runs one command per member".into())
                 );
                 assert!(!root.join(path).join("launch.json").exists());
+                let mut nested = run.clone();
+                nested["member"] = json!("a/b");
+                assert_eq!(
+                    query(nested.clone()),
+                    Err("original must name one file within its publication".into())
+                );
+                assert_eq!(
+                    query(nested),
+                    Err("retained operation has already been attempted".into())
+                );
+                assert!(!root.join(path).join("a").exists());
             }
             let receipt = query(run.clone()).unwrap();
             assert_eq!(receipt["exit_code"], 7);
