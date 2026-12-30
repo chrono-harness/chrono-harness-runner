@@ -13886,7 +13886,7 @@ fn observation_reservation_cannot_claim_an_ordinary_nonempty_consumer() {
 
 #[test]
 fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_operation() {
-    use chrono_harness::{retained_artifacts::session, sha256};
+    use chrono_harness::sha256;
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let run = ".chrono-harness/state/fixture.run";
@@ -13937,6 +13937,12 @@ fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_o
         if durable {
             operations.push(result(&directory));
         }
+        // A wrong library must leave both files available for the valid request.
+        if retires {
+            let mut wrong_library = dispose(&directory, b"dependency");
+            wrong_library["library_sha256"] = json!(sha256(b"another"));
+            operations.push(wrong_library);
+        }
         operations.push(dispose(
             &directory,
             if correct { b"dependency" } else { b"mismatch" },
@@ -13944,18 +13950,45 @@ fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_o
         if retires {
             operations.push(dispose(&directory, b"dependency"));
         }
-        let mut input = Vec::new();
-        for op in operations {
-            serde_json::to_writer(&mut input, &op).unwrap();
-            input.push(b'\n');
-        }
-        let mut output = Vec::new();
-        session::serve(root, input.as_slice(), &mut output).unwrap();
-        let answers = std::str::from_utf8(&output)
-            .unwrap()
-            .lines()
-            .map(|s| serde_json::from_str::<Result<Value, String>>(s).unwrap())
-            .collect::<Vec<_>>();
+        let answers = if retires && crate_type == "lib" {
+            // The evidence request needs the actual reply, in this same session.
+            live_directory(root, |query| {
+                let mut ops = operations.into_iter();
+                let opened = query(ops.next().unwrap());
+                let returned = query(ops.next().unwrap());
+                let mut wrong = returned.as_ref().unwrap().clone();
+                wrong["stdout_sha256"] = json!(sha256(b"unexpected output"));
+                let error = query(json!({"operation":"directory-evidence","path":directory,
+                    "process":wrong}))
+                .unwrap_err();
+                assert!(
+                    error.contains("pre-registered stdout digest differs from process receipt"),
+                    "{error}"
+                );
+                let evidence = query(json!({"operation":"directory-evidence","path":directory,
+                    "process":returned.as_ref().unwrap()}))
+                .unwrap();
+                for (name, field) in [
+                    ("stdout", "stdout_original"),
+                    ("stderr", "stderr_original"),
+                    ("launch.json", "launch_original"),
+                ] {
+                    let relative = format!("{directory}/{name}");
+                    let bytes = fs::read(root.join(&relative)).unwrap();
+                    let original = &evidence["record"][field];
+                    assert_eq!(original["path"], relative);
+                    assert_eq!(original["sha256"], sha256(&bytes));
+                    if name != "launch.json" {
+                        assert_eq!(evidence[format!("{name}_length")], bytes.len());
+                    }
+                }
+                let mut answers = vec![opened, returned];
+                answers.extend(ops.map(query));
+                answers
+            })
+        } else {
+            session_replies(root, &operations)
+        };
         assert!(answers[0].is_ok());
         let record = answers[1].as_ref().unwrap();
         assert_eq!(record["exit_code"], 0, "{record}");
@@ -13968,37 +14001,184 @@ fn compiler_originals_require_matching_bytes_and_a_durable_result_for_the_same_o
             assert!(answers[2].is_ok());
         }
         let effect = 2 + usize::from(durable);
+        if retires {
+            assert_eq!(
+                answers[effect],
+                Err("operation original differs from the actual process result".to_owned())
+            );
+        }
+        let effect = effect + usize::from(retires);
         assert_eq!(answers[effect].is_ok(), retires, "{:?}", answers[effect]);
+        if destination == other {
+            assert_eq!(
+                answers[effect],
+                Err("compiler output is outside its execution directory".into())
+            );
+        } else if !correct {
+            assert_eq!(
+                answers[effect],
+                Err("operation original differs from the actual process result".into())
+            );
+        } else if durable && !retires {
+            assert_eq!(
+                answers[effect],
+                Err("no returned compiler output in this execution".into())
+            );
+        }
         if retires {
             assert!(answers[effect + 1].is_err());
         }
         assert_eq!(root.join(&library).exists(), !retires);
         assert_eq!(root.join(&dep).exists(), !retires);
     }
+
+    // The compiler writes both files, but the declaration names another dependency.
+    let directory = format!("{run}.operation-10");
+    let library = format!("{run}/op-10.rlib");
+    let mut mismatched = execute(&directory, "--crate-type=lib", &library);
+    mismatched["command"]["args"][7] =
+        json!(format!("--emit=link={library},dep-info={library}.other"));
+    let answers = session_replies(
+        root,
+        &[
+            begin(&directory),
+            mismatched,
+            result(&directory),
+            dispose(&directory, b"dependency"),
+        ],
+    );
+    assert!(answers[0].is_ok());
+    let receipt = answers[1].as_ref().unwrap();
+    assert_eq!(receipt["exit_code"], 0);
+    assert_eq!(receipt["owned_work_joined"], true);
+    assert!(answers[2].is_ok());
+    assert_eq!(
+        answers[3],
+        Err("no returned compiler output in this execution".into())
+    );
+    assert_eq!(fs::read(root.join(&library)).unwrap(), b"library");
+    assert_eq!(
+        fs::read(root.join(format!("{library}.d"))).unwrap(),
+        b"dependency"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn session_replies(root: &Path, values: &[Value]) -> Vec<Result<Value, String>> {
+    let mut input = Vec::new();
+    for value in values {
+        serde_json::to_writer(&mut input, value).unwrap();
+        input.push(b'\n');
+    }
+    let mut output = Vec::new();
+    retained_artifacts::session::serve(root, input.as_slice(), &mut output).unwrap();
+    String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Result<Value, String>>(line).unwrap())
+        .collect::<Vec<_>>()
+}
+
+#[test]
+fn directory_completion_preserves_the_owner_until_a_terminal_seal() {
+    if !isolated_capability_test("directory_completion_preserves_the_owner_until_a_terminal_seal") {
+        return;
+    }
+    let h = host(256, 16);
+    let root = h.path();
+    let oversized = json!("x".repeat(16_384));
+    for (role, terminal, inputs, outcome, expected) in [
+        (
+            "invalid-input",
+            true,
+            json!(["../input"]),
+            oversized.clone(),
+            Err("invalid relative path: \"../input\"".to_owned()),
+        ),
+        (
+            "oversized",
+            true,
+            json!([]),
+            oversized,
+            Err("output outcome metadata bound".to_owned()),
+        ),
+        (
+            "pending",
+            false,
+            json!([]),
+            json!({"code":7}),
+            Ok(Value::Null),
+        ),
+        (
+            "finished",
+            true,
+            json!([]),
+            json!({"code":8}),
+            Ok(Value::Null),
+        ),
+    ] {
+        let dir = format!(".chrono-harness/state/fixtures/{role}");
+        let started = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let answers = session_replies(
+            root,
+            &[
+                json!({"operation":"begin-directory","producer":"fixture","path":dir,
+                "reference":role,"intent":{"started":true},"rooted":true}),
+                json!({"operation":"finish-directory","path":dir,"terminal":terminal,
+                "outcome":outcome,"inputs":inputs}),
+                json!({"operation":"inventory","fact":{"action":"rooted","producer":"fixture","role":role}}),
+            ],
+        );
+        assert_eq!(answers.len(), 3);
+        let id = answers[0].as_ref().unwrap()["id"].as_str().unwrap();
+        assert_eq!(answers[1], expected, "{role}");
+        let held = answers[2].as_ref().unwrap();
+        if expected.is_err() {
+            assert_eq!(
+                *held,
+                json!([id,dir,"publishing",{"started":true}]),
+                "{role}"
+            );
+        } else {
+            let saved = ledger(root);
+            let original = saved["outputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap();
+            assert_eq!(original["phase"], "released");
+            assert_eq!(original["manifest"]["sealed"], true);
+            assert_eq!(original["outcome"], outcome);
+            // The fixture keeps ordinary output for zero seconds. Both outcomes
+            // must also receive the default one-day diagnostic window.
+            assert!(
+                original["expires"].as_u64().unwrap() >= started + 86_400,
+                "{role}"
+            );
+            if !terminal {
+                assert_eq!(*held, json!([id, dir, "released", outcome]));
+                continue;
+            }
+            assert_eq!(*held, Value::Null);
+            let pending = inventory(root)
+                .rooted_original("fixture", "pending")
+                .unwrap()
+                .unwrap();
+            assert_eq!(pending.1, ".chrono-harness/state/fixtures/pending");
+            assert_eq!(pending.2, "released");
+            assert_eq!(pending.3, json!({"code":7}));
+        }
+    }
 }
 
 #[test]
 fn producer_session_keeps_host_ownership_and_cleans_unmanaged_interrupted_stages() {
-    use chrono_harness::retained_artifacts::session;
-    use serde_json::{Value, json};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let directory = ".chrono-harness/state/inputs";
     std::fs::create_dir_all(root.join(directory)).unwrap();
-    let request = |values: &[Value]| {
-        let mut input = Vec::new();
-        for value in values {
-            serde_json::to_writer(&mut input, value).unwrap();
-            input.push(b'\n');
-        }
-        let mut output = Vec::new();
-        session::serve(root, input.as_slice(), &mut output).unwrap();
-        String::from_utf8(output)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Result<Value, String>>(line).unwrap())
-            .collect::<Vec<_>>()
-    };
+    let request = |values: &[Value]| session_replies(root, values);
     let create = |prefix| json!({"operation":"publication","action":{"kind":"create","parent":directory,"prefix":prefix,"producer":"check-original","outcome":null}});
     let opened = request(&[
         create("../escape"),
@@ -14074,6 +14254,39 @@ fn producer_session_keeps_host_ownership_and_cleans_unmanaged_interrupted_stages
     assert_eq!(hashes[0], Ok(json!(chrono_harness::sha256(&[0xff]))));
     assert!(hashes[1].is_err());
     assert_eq!(std::fs::read(target).unwrap(), [0xff]);
+    let orphan = format!("{directory}/no-inventory");
+    let begin = |rooted: bool| json!({"operation":"begin-directory","producer":"check-original","path":orphan,"reference":"consumer","intent":{},"rooted":rooted});
+    let missing = Err("adopted original inventory unavailable".to_owned());
+    assert_eq!(request(&[begin(true)]), [missing.clone()]);
+    // A later identity lookup can return the same error after an unintended creation.
+    assert!(!root.join(&orphan).exists());
+    let member =
+        |name: &str| json!({"operation":"create-directory-member","path":orphan,"name":name});
+    let reserve = |name: &str| json!({"operation":"reserve-directory-file","path":orphan,"name":name,"length":17});
+    let check = json!({"operation":"check-directory-write","path":orphan});
+    assert_eq!(
+        request(&[
+            begin(false),
+            member("dir/member"),
+            member("member"),
+            reserve("../outside"),
+            reserve("member/file.json"),
+            check.clone(),
+            json!({"operation":"seal-directory","path":orphan,"outcome":null}),
+            check
+        ]),
+        [
+            Ok(json!({"adopted":false})),
+            Err("original must name one file within its publication".into()),
+            missing.clone(),
+            Err("invalid relative path: \"../outside\"".into()),
+            missing.clone(),
+            Ok(Value::Null),
+            missing,
+            Err("unknown original directory".into())
+        ]
+    );
+    assert!(!root.join(&orphan).join("member").exists());
     let owned = format!("{directory}/execution");
     let open = json!({"operation":"begin-directory","producer":"check-original","path":owned,"reference":"consumer","intent":{"plan":"test"}});
     let write = |name: &str| json!({"operation":"write-directory","path":owned,"name":name,"value":{"status":"started"}});
@@ -14092,6 +14305,12 @@ fn producer_session_keeps_host_ownership_and_cleans_unmanaged_interrupted_stages
     assert_eq!(
         result[3].as_ref().unwrap()["path"],
         format!("{owned}/intent.json")
+    );
+    let intent = br#"{"status":"started"}"#;
+    assert_eq!(result[3].as_ref().unwrap()["length"], intent.len());
+    assert_eq!(
+        result[3].as_ref().unwrap()["sha256"],
+        chrono_harness::sha256(intent)
     );
     assert_eq!(result[4], Ok(Value::Null));
     assert!(result[5].is_err());
@@ -14140,10 +14359,38 @@ fn producer_session_keeps_host_ownership_and_cleans_unmanaged_interrupted_stages
     assert_eq!(std::fs::read(root.join(output)).unwrap(), b"{}");
 }
 
-#[test]
-fn rooted_session_binds_independent_processes_and_releases_the_exact_original() {
+#[cfg(not(verus_keep_ghost))]
+fn live_directory<T>(
+    root: &Path,
+    run: impl FnOnce(&mut dyn FnMut(Value) -> Result<Value, String>) -> T,
+) -> T {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
+    let (client, server) = UnixStream::pair().unwrap();
+    std::thread::scope(|scope| {
+        let owner = scope.spawn(|| {
+            let input = BufReader::new(server.try_clone().unwrap());
+            chrono_harness::retained_artifacts::session::serve(root, input, server).unwrap();
+        });
+        let mut output = BufReader::new(client);
+        let result = run(&mut |request| {
+            serde_json::to_writer(output.get_mut(), &request).unwrap();
+            output.get_mut().write_all(b"\n").unwrap();
+            let mut reply = String::new();
+            output.read_line(&mut reply).unwrap();
+            serde_json::from_str(&reply).unwrap()
+        });
+        output
+            .get_ref()
+            .shutdown(std::net::Shutdown::Write)
+            .unwrap();
+        owner.join().unwrap();
+        result
+    })
+}
+
+#[test]
+fn rooted_session_binds_independent_processes_and_releases_the_exact_original() {
     if !isolated_capability_test(
         "rooted_session_binds_independent_processes_and_releases_the_exact_original",
     ) {
@@ -14152,21 +14399,7 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
     let host = host(512, 32);
     let root = host.path();
     let path = ".chrono-harness/state/fixtures/task";
-    let (client, server) = UnixStream::pair().unwrap();
-    let mut output = BufReader::new(client.try_clone().unwrap());
-    std::thread::scope(|scope| {
-        let owner = scope.spawn(|| {
-            let input = BufReader::new(server.try_clone().unwrap());
-            chrono_harness::retained_artifacts::session::serve(root, input, server).unwrap();
-        });
-        let mut writer = client;
-        let mut query = |request: Value| -> Result<Value, String> {
-            serde_json::to_writer(&mut writer, &request).unwrap();
-            writer.write_all(b"\n").unwrap();
-            let mut reply = String::new();
-            output.read_line(&mut reply).unwrap();
-            serde_json::from_str(&reply).unwrap()
-        };
+    let member = live_directory(root, |query| {
         let fact = |fact: Value| json!({"operation":"inventory","fact":fact});
         let collection = |action: Value| json!({"operation":"publication","action":action});
         std::fs::create_dir_all(root.join(".chrono-harness/state/fixtures")).unwrap();
@@ -14206,6 +14439,21 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
         );
         let begun = query(json!({"operation":"begin-directory","producer":"fixture","path":path,"reference":"reader","intent":{"dispatch":true},"rooted":true})).unwrap();
         let id = begun["id"].as_str().unwrap();
+        // Replace only the temporary fixture's lease entry. The open descriptor
+        // still identifies the original, which must work again after restoration.
+        let lease = root
+            .join(".chrono-harness/state/output-retention-v1")
+            .join(id);
+        let original = lease.with_extension("original");
+        fs::rename(&lease, &original).unwrap();
+        fs::write(&lease, b"replacement").unwrap();
+        let denied = query(json!({"operation":"check-directory-write","path":path}));
+        fs::rename(&original, &lease).unwrap();
+        assert_eq!(denied, Err("held ownership lease identity changed".into()));
+        assert_eq!(
+            query(json!({"operation":"check-directory-write","path":path})).unwrap(),
+            Value::Null
+        );
         assert_eq!(
             query(fact(
                 json!({"action":"rooted","producer":"fixture","role":"reader"})
@@ -14223,6 +14471,26 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
                 .unwrap();
             let run = json!({"operation":"execute-retained","path":path,"member":member,"command":{
                 "program":program,"args":["emit-member",member],"env":{},"timeout_seconds":10,"output_limit_bytes":4096},"expected_sha256":binary_digest});
+            if member == "first" {
+                let mut unscoped = run.clone();
+                unscoped.as_object_mut().unwrap().remove("member");
+                assert_eq!(
+                    query(unscoped),
+                    Err("a rooted publication runs one command per member".into())
+                );
+                assert!(!root.join(path).join("launch.json").exists());
+                let mut nested = run.clone();
+                nested["member"] = json!("a/b");
+                assert_eq!(
+                    query(nested.clone()),
+                    Err("original must name one file within its publication".into())
+                );
+                assert_eq!(
+                    query(nested),
+                    Err("retained operation has already been attempted".into())
+                );
+                assert!(!root.join(path).join("a").exists());
+            }
             let receipt = query(run.clone()).unwrap();
             assert_eq!(receipt["exit_code"], 7);
             assert_eq!(receipt["owned_work_joined"], true);
@@ -14263,19 +14531,18 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
         query(fact(json!({"action":"release-role","role":"reader"}))).unwrap();
         inventory(root).maintain_at(u64::MAX).unwrap();
         assert!(root.join(&member).is_file());
-        writer.shutdown(std::net::Shutdown::Write).unwrap();
-        owner.join().unwrap();
-        let exhausted = inventory(root)
-            .maintain_with_elapsed_at(u64::MAX, std::time::Duration::from_secs(1))
-            .unwrap();
-        assert_eq!(exhausted["nodes"], 0, "{exhausted}");
-        assert!(root.join(&member).is_file());
-        let round = inventory(root)
-            .maintain_with_elapsed_at(u64::MAX, std::time::Duration::ZERO)
-            .unwrap();
-        assert_eq!(round["accounting_errors"], json!([]), "{round}");
-        assert!(!root.join(path).exists(), "{round}");
+        member
     });
+    let exhausted = inventory(root)
+        .maintain_with_elapsed_at(u64::MAX, std::time::Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(exhausted["nodes"], 0, "{exhausted}");
+    assert!(root.join(&member).is_file());
+    let round = inventory(root)
+        .maintain_with_elapsed_at(u64::MAX, std::time::Duration::ZERO)
+        .unwrap();
+    assert_eq!(round["accounting_errors"], json!([]), "{round}");
+    assert!(!root.join(path).exists(), "{round}");
 }
 
 #[test]

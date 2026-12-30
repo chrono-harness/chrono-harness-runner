@@ -83,7 +83,7 @@ pub use blobs::blob_matches;
 
 #[cfg(verus_keep_ghost)]
 #[path = "session/directory.rs"]
-mod directory;
+pub(crate) mod directory;
 #[cfg(not(verus_keep_ghost))]
 pub use crate::retained_artifacts::session::directory::{DirectoryExecution, directory_execution};
 #[cfg(verus_keep_ghost)]

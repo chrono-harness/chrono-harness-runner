@@ -4484,7 +4484,7 @@ pub use publication_write::{
     write_adopted,
 };
 #[cfg(not(verus_keep_ghost))]
-pub(crate) use publication_write::{reference_report_held, report_input, report_slot};
+pub(crate) use publication_write::{reference_report_held, report_input, report_slot, sync_after};
 
 /// Only a finished producer tree can supply portable originals. A reader of
 /// the member takes the owning tree's capability before checking its bytes.
