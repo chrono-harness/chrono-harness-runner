@@ -4064,3 +4064,87 @@ fn cargo_bin_reads_complete_stream_and_keeps_selection_failure_order() {
     }
     assert_eq!(select(&valid, None), (Ok(()), path.as_bytes().to_vec()));
 }
+
+#[test]
+fn invocation_distinguishes_host_context_from_caller_paths_after_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let caller = root.join("caller");
+    fs::create_dir(&caller).unwrap();
+    for file in ["runner", "config", "context"] {
+        fs::write(caller.join(file), file).unwrap();
+    }
+    fs::write(root.join("context"), "host context").unwrap();
+    let declared: Vec<String> = [
+        "caller/runner",
+        "check",
+        "--config",
+        "caller/config",
+        "--context",
+        "context",
+        "--base",
+        "{base}",
+        "--candidate",
+        "{candidate}",
+        "{base}",
+        "x{candidate}",
+    ]
+    .map(str::to_owned)
+    .into();
+    let binding = json!({"base":"{candidate}", "candidate":"revision"});
+    let mut distinct = json!({
+        "cwd": caller,
+        "argv": ["runner", "check", "--config", "config", "--context", "./context",
+                 "--base", "{candidate}", "--candidate", "revision", "{candidate}", "x{candidate}"]
+    });
+    let resolved =
+        chrono_harness::resolve_invocation(&root, &distinct, &declared, &binding).unwrap();
+    let runner = caller.join("runner");
+    let config = caller.join("config");
+    let context = root.join("context");
+    assert_eq!(
+        resolved["paths"],
+        json!([
+            {"actual":runner,"expected":runner}, null, null,
+            {"actual":config,"expected":config}, null,
+            {"actual":context,"expected":context}, null, null, null, null, null, null
+        ])
+    );
+    distinct["resolved_paths"] = resolved;
+    let mut redirected = distinct.clone();
+    redirected["argv"][5] = json!("caller/context");
+    assert_eq!(
+        chrono_harness::resolve_invocation(&root, &redirected, &declared, &binding).unwrap_err(),
+        "E_ROUTE_MISSING: canonical path differs"
+    );
+    dir.close().unwrap();
+    chrono_harness::validate_invocation_observation(&distinct, &declared, &binding).unwrap();
+    for (index, field) in [(0usize, "actual"), (3, "expected"), (5, "actual")] {
+        let mut changed = distinct.clone();
+        changed["resolved_paths"]["paths"][index][field] = json!("other");
+        assert_eq!(
+            chrono_harness::validate_invocation_observation(&changed, &declared, &binding)
+                .unwrap_err(),
+            "E_ROUTE_MISSING: canonical path differs"
+        );
+    }
+    let mut changed = distinct.clone();
+    changed["resolved_paths"]["paths"][7] = json!({"actual":"same","expected":"same"});
+    for (observed, endpoints) in [
+        (
+            &distinct,
+            json!({"base":"revision", "candidate":"revision"}),
+        ),
+        (
+            &distinct,
+            json!({"base":"{candidate}", "candidate":"{base}"}),
+        ),
+        (&changed, binding),
+    ] {
+        assert_eq!(
+            chrono_harness::validate_invocation_observation(observed, &declared, &endpoints)
+                .unwrap_err(),
+            "E_ROUTE_MISSING: canonical argv differs"
+        );
+    }
+}

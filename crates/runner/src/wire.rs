@@ -970,7 +970,7 @@ pub(crate) fn invoke_prepared(
     .map_err(|failure: TransportFailure| failure.context(&req.request))
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a8540debb814a0b3b77b7c3e8b1bfd30d246a2f244a07d4f80f72802cf148660 Run invoke_binding with substituted arguments, feeding native response bytes to response_result.
+// verus-boundary a4400ef903d7f0fdf39d5c34d494dd0dec00c9e411107bf98865944ae390682c Run invoke_binding with substituted arguments, feeding native response bytes to response_result.
 fn invoke_bytes(
     req: &Request,
     b: &Binding,
@@ -984,11 +984,7 @@ fn invoke_bytes(
         &req.judge_id,
         || TransportFailure::from("E_PROTOCOL: binding identity"),
         || {
-            let args = b
-                .argv
-                .iter()
-                .map(|arg| binding_arg(arg, &req.base.commit, &req.candidate.commit))
-                .collect();
+            let args = binding_args(&b.argv, &req.base.commit, &req.candidate.commit);
             run_judge(&req.candidate.root, b, env, timeout, limit, args, stdin)
         },
     )?;
@@ -1185,13 +1181,49 @@ pub(crate) fn prepared_input<T>(id: &String, expected: &String, bytes: T)
     else { Err("E_PROTOCOL: prepared input identity".to_string()) }
 }
 
-pub(crate) fn binding_arg(arg: &String, base: &String, candidate: &String) -> (out: String)
-    ensures out@ == (if arg@ == "{base}"@ { base@ }
-        else if arg@ == "{candidate}"@ { candidate@ } else { arg@ }),
+pub(crate) open spec fn bound_text(arg: Seq<char>, base: Seq<char>, candidate: Seq<char>) -> Seq<char> {
+    if arg == "{base}"@ { base }
+    else if arg == "{candidate}"@ { candidate }
+    else { arg }
+}
+
+pub(crate) fn binding_args(template: &[String], base: &str, candidate: &str) -> (out: Vec<String>)
+    ensures out.len() == template.len(),
+        forall|j: int| 0 <= j < template.len() ==>
+            (#[trigger] out@[j])@ == bound_text(template@[j]@, base@, candidate@),
 {
-    if str::eq(arg, "{base}") { base.clone() }
-    else if str::eq(arg, "{candidate}") { candidate.clone() }
-    else { arg.clone() }
+    let mut out = Vec::with_capacity(template.len());
+    let mut i = 0;
+    while i < template.len()
+        invariant i <= template.len(), out.len() == i,
+            forall|j: int| 0 <= j < i ==>
+                (#[trigger] out@[j])@ == bound_text(template@[j]@, base@, candidate@),
+        decreases template.len() - i,
+    {
+        let arg = template[i].as_str();
+        let value = if str::eq(arg, "{base}") { base.to_string() }
+            else if str::eq(arg, "{candidate}") { candidate.to_string() }
+            else { arg.to_string() };
+        out.push(value);
+        i += 1;
+    }
+    out
+}
+
+pub(crate) enum InvocationBase { Cwd, Root }
+
+/// The entry program and config are relative to the caller. Context is host-relative.
+pub(crate) fn invocation_path(index: usize, expected: &[String]) -> (base: Option<InvocationBase>)
+    requires index < expected.len(),
+    ensures base == (if index == 0 || expected@[index - 1]@ == "--config"@ { Some(InvocationBase::Cwd) }
+        else if expected@[index - 1]@ == "--context"@ { Some(InvocationBase::Root) }
+        else { None }),
+{
+    if index == 0 { return Some(InvocationBase::Cwd); }
+    let previous = expected[index - 1].as_str();
+    if str::eq(previous, "--config") { Some(InvocationBase::Cwd) }
+    else if str::eq(previous, "--context") { Some(InvocationBase::Root) }
+    else { None }
 }
 
 pub(crate) fn invoke_binding<T,E,F,B>(id: &String, expected: &String, error: B, invoke: F)

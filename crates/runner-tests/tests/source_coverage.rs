@@ -51,6 +51,25 @@ fn receipt_rejects_crossed_and_truncated_evidence() {
     assert(!changed);
 }
 
+fn endpoint_substitutions_are_single_pass_and_flags_select_their_values() {
+    use wire_contract::{InvocationBase, binding_args, invocation_path};
+    let empty = binding_args(&[], "left", "right");
+    assert(empty.len() == 0);
+    let template = vec!["runner".to_string(), "--config".to_string(), "{base}".to_string(),
+        "--context".to_string(), "{candidate}".to_string(), "x{base}".to_string()];
+    let args = binding_args(template.as_slice(), "{candidate}", "--config");
+    assert(args.len() == 6 && args@[0]@ == "runner"@ && args@[2]@ == "{candidate}"@
+        && args@[4]@ == "--config"@ && args@[5]@ == "x{base}"@);
+    let program = invocation_path(0, args.as_slice());
+    let flag = invocation_path(1, args.as_slice());
+    let config = invocation_path(2, args.as_slice());
+    let context = invocation_path(4, args.as_slice());
+    let expanded = invocation_path(5, args.as_slice());
+    assert(program == Some(InvocationBase::Cwd) && flag.is_none());
+    assert(config == Some(InvocationBase::Cwd) && context == Some(InvocationBase::Root));
+    assert(expanded == Some(InvocationBase::Cwd));
+}
+
 fn transport_preserves_failure_and_skips_unneeded_operations() {
     use wire_contract::*;
     let no_probe = || -> Result<u8,u8> requires false, { panic!() };
