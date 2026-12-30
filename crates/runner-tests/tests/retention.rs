@@ -3549,6 +3549,24 @@ fn creation_scope_recovery_requires_the_exact_role_producer_and_pending_phase() 
         "original is not an interrupted directory creation"
     );
     assert_eq!(ledger(root), published);
+
+    // This is an ordinary producer key, even when serde_json enables raw_value.
+    let other = host(256, 16);
+    let outcome = json!({
+        "recovery_role": role,
+        "operation": "create",
+        "payload": {"$serde_json::private::RawValue": "0"},
+    });
+    let pending = inventory(other.path())
+        .plan_rooted("fixture", path, outcome.clone(), role)
+        .unwrap();
+    let id = pending.id().to_owned();
+    drop(pending);
+    let inv = inventory(other.path());
+    assert_eq!(
+        inv.rooted_original("fixture", role).unwrap(),
+        Some((id, path.into(), "creating".into(), outcome))
+    );
 }
 
 #[test]

@@ -212,6 +212,8 @@ struct Output {
     length: Option<u64>,
     lease: String,
     lease_id: String,
+    // Keep producer keys opaque, including the private raw-value key used by serde_json.
+    #[serde(deserialize_with = "crate::strict_json_value")]
     outcome: Value,
     phase: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
