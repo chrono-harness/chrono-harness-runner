@@ -376,6 +376,19 @@ fn caller_scope(root: &Path, owner: ScopeOwner<&Publication>) -> Result<ReadScop
         |output, scope| output.inventory.remember_input_for(&scope.0, &output.lease),
     )
 }
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 992c4bb0f95669ccd6712e94b3d4d348c94ca131b1b6274c3b6631ac97cd4790 Decode a Serde sequence with strict_json_value per element. Use project_json to propagate the first error before unwrapping the opaque values in order.
+fn strict_summaries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
+    // Decode each element as opaque JSON. A second Value conversion would
+    // treat a producer's private raw-value key as a serde_json instruction.
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Summary(#[serde(deserialize_with = "crate::strict_json_value")] Value);
+
+    crate::project_json(Vec::<Summary>::deserialize(d), |rows| {
+        Ok(rows.into_iter().map(|row| row.0).collect())
+    })
+}
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg(not(verus_keep_ghost))]

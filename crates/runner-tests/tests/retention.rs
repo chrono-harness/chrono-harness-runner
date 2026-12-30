@@ -8933,6 +8933,32 @@ fn native_delivery_acknowledgement_releases_only_its_exact_original_and_keeps_fa
             .any(|key| key.starts_with("current-report:"))
     );
     assert!(h.path().join(path).exists());
+
+    // A later role write must preserve the acknowledgement already on disk.
+    let second = report_host();
+    let root = second.path();
+    let outcome = json!({"exit":1,"payload":{"$serde_json::private::RawValue":"0"}});
+    publish_owned_original(root, "check-original", path, &raw, outcome.clone()).unwrap();
+    let owner = reference_report(root, slot, path, &[], Some("native-1")).unwrap();
+    settle_report(root, slot, path).unwrap();
+    drop(owner);
+    let open = || Inventory::adopted(root).unwrap().unwrap();
+    let receipt = open()
+        .acknowledge_delivery(path, &chrono_harness::sha256(&raw), 55, &"a".repeat(64))
+        .unwrap();
+    assert_eq!(receipt["original_outcome"], outcome);
+    let status = open()
+        .producer_status("check-original", Some(path))
+        .unwrap();
+    let id = status["records"][0]["id"].as_str().unwrap();
+    let record = retention_state::object_path(root, id);
+    let read = || chrono_harness::json(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(read()["summaries"][0], receipt);
+    open().reference("other", &[id.to_owned()]).unwrap();
+    let saved = read();
+    assert_eq!(fs::read(root.join(path)).unwrap(), raw);
+    assert_eq!(saved["output"]["outcome"], outcome);
+    assert_eq!(saved["summaries"][0], receipt);
 }
 
 #[test]
