@@ -2933,6 +2933,80 @@ pub fn verify_fixed_config<'a,F,D>(
     Ok(())
 }
 
+/// A supplied prior observation must name a lowercase SHA-256 digest.
+pub(crate) fn prior_digest(prior: Option<Option<&str>>) -> (out: Result<Option<&str>, &'static str>)
+    ensures match prior {
+        None => out == Ok::<Option<&str>, &'static str>(None),
+        Some(Some(digest)) if identifiers::digest_format(digest.spec_bytes()) =>
+            out == Ok::<Option<&str>, &'static str>(Some(digest)),
+        _ => out is Err && out->Err_0@ == "missing/mismatched request Git facts binding"@,
+    },
+{
+    let Some(field) = prior else { return Ok(None); };
+    if let Some(digest) = field {
+        if identifiers::valid_digest_text(digest) {
+            return Ok(Some(digest));
+        }
+    }
+    Err("missing/mismatched request Git facts binding")
+}
+
+pub(crate) fn prior_schema(supported: bool) -> (out: Result<(), &'static str>)
+    ensures
+        supported ==> out is Ok,
+        !supported ==> out is Err
+            && out->Err_0@ == "unsupported request Git facts schema (requires chrono-git-facts/v2)"@,
+{
+    if supported {
+        Ok(())
+    } else {
+        Err("unsupported request Git facts schema (requires chrono-git-facts/v2)")
+    }
+}
+
+pub open spec fn prior_identity_keys() -> Seq<&'static str> {
+    seq!["config_path", "config_sha256", "binding", "environment", "inputs", "selection"]
+}
+
+/// Stop comparing prior identity fields at the first mismatch.
+pub(crate) fn first_prior_identity_mismatch<F>(equal: F) -> (out: Option<&'static str>)
+    where F: Fn(&'static str) -> bool,
+    requires forall|i: int| 0 <= i < prior_identity_keys().len()
+        ==> #[trigger] equal.requires((prior_identity_keys()[i],)),
+    ensures match out {
+        None => forall|i: int| 0 <= i < prior_identity_keys().len()
+            ==> equal.ensures((#[trigger] prior_identity_keys()[i],), true),
+        Some(key) => exists|i: int|
+            0 <= i < prior_identity_keys().len() && #[trigger] prior_identity_keys()[i] == key
+            && equal.ensures((key,), false)
+            && (forall|j: int| 0 <= j < i
+                ==> equal.ensures((#[trigger] prior_identity_keys()[j],), true)),
+    },
+{
+    let keys = ["config_path", "config_sha256", "binding", "environment", "inputs", "selection"];
+    assert(keys@ =~= prior_identity_keys());
+    let mut index = 0;
+    while index < keys.len()
+        invariant
+            keys@ == prior_identity_keys(), index <= keys.len(),
+            forall|i: int| 0 <= i < prior_identity_keys().len()
+                ==> #[trigger] equal.requires((prior_identity_keys()[i],)),
+            forall|j: int| 0 <= j < index
+                ==> equal.ensures((#[trigger] keys@[j],), true),
+        decreases keys.len() - index,
+    {
+        let key = keys[index];
+        assert(equal.requires((prior_identity_keys()[index as int],)));
+        let matches = equal(key);
+        assert(equal.ensures((key,), matches));
+        if !matches {
+            return Some(key);
+        }
+        index += 1;
+    }
+    None
+}
+
 /// A rejected wire request cannot open the host's Git configuration.
 pub fn validated_request<T,E,F>(valid: Result<(), E>, read: F) -> (out: Result<T,E>)
     where F: FnOnce() -> Result<T,E>,
