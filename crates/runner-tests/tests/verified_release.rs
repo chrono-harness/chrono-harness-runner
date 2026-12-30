@@ -19,6 +19,8 @@ use chrono_harness::verified_identifiers as identifiers;
 #[cfg(verus_keep_ghost)]
 use policy::accounting;
 #[cfg(verus_keep_ghost)]
+use policy::directory;
+#[cfg(verus_keep_ghost)]
 use policy::identifiers;
 
 #[cfg(verus_keep_ghost)]
@@ -686,6 +688,166 @@ fn operation_directories_accept_each_eligible_execution_once() {
     expect_true(matches!(policy::directory_execution(false, false, repeated), AlreadyAttempted));
     expect_true(matches!(policy::directory_execution(true, false, repeated), WrongMember));
     expect_true(matches!(policy::directory_execution(false, true, first), WrongMember));
+}
+
+#[cfg(verus_keep_ghost)]
+fn rooted_publication_never_falls_back(owner: Option<(u8, bool)>)
+    requires owner is None || owner->Some_0.1 == false,
+{
+    let forbidden = |_: u8, _: bool| -> (v: Result<u8, String>) requires false, { Ok(0) };
+    let out = directory::open_directory(owner, true, false, forbidden, forbidden,
+        || -> (v: Result<(), String>) requires false, { Ok(()) });
+    assert(out is Err);
+    if owner.is_none() {
+        assert(out->Err_0@ == "adopted original inventory unavailable"@);
+    } else {
+        assert(out->Err_0@ == "original directory is outside the registered producer scope"@);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn rooted_publication_uses_the_selected_inventory(id: u8, plan: u8) {
+    let out = directory::open_directory(Some((id, true)), true, plan,
+        |i: u8, intent: u8| -> (v: Result<u8, String>)
+            requires i == id, intent == plan, ensures v == Ok::<u8, String>(plan), { Ok(intent) },
+        |_: u8, _: u8| -> (v: Result<u8, String>) requires false, { Ok(0) },
+        || -> (v: Result<(), String>) requires false, { Ok(()) });
+    assert(out == Ok::<Option<u8>, String>(Some(plan)));
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_dependency_precedes_sealing(error: String) {
+    let skip = || -> (v: Result<(), String>) requires false, { Ok(()) };
+    let result = directory::finish_directory(Err(error), true, skip, skip, skip);
+    assert(result == Err::<(), String>(error));
+}
+
+#[cfg(verus_keep_ghost)]
+fn unsealed_directory_keeps_the_reference(error: String) {
+    let skip = || -> (v: Result<(), String>) requires false, { Ok(()) };
+    let result = directory::finish_directory(Ok(()), true,
+        || -> (v: Result<(), String>) ensures v == Err::<(), String>(error), { Err(error) }, skip, skip);
+    assert(result == Err::<(), String>(error));
+}
+
+#[cfg(verus_keep_ghost)]
+fn incomplete_handoff_keeps_the_reference(terminal: bool, kept: Result<(), String>)
+    requires !terminal || kept is Err,
+{
+    let result = directory::finish_directory(Ok(()), terminal,
+        || -> (v: Result<(), String>) ensures v == Ok::<(), String>(()), { Ok(()) },
+        || -> (v: Result<(), String>) ensures v == kept, { kept },
+        || -> (v: Result<(), String>) requires false, { Ok(()) });
+    assert(result == kept);
+}
+
+#[cfg(verus_keep_ghost)]
+fn completed_directory_preserves_release_errors(error: String) {
+    let ok = || -> (v: Result<(), String>) ensures v == Ok::<(), String>(()), { Ok(()) };
+    let result = directory::finish_directory(Ok(()), true, ok, ok,
+        || -> (v: Result<(), String>) ensures v == Err::<(), String>(error), { Err(error) });
+    assert(result == Err::<(), String>(error));
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_member_lookup_precedes_path_resolution(name: &str, leaf: &str)
+    requires name@ != leaf@,
+{
+    let r = directory::directory_member(Some(leaf), name,
+        || -> (v: Result<(), String>) requires false, { Ok(()) });
+    assert(r is Err && r->Err_0@ == "original must name one file within its publication"@);
+    let unavailable = directory::directory_owner(None::<u8>);
+    assert(unavailable is Err && unavailable->Err_0@ == "adopted original inventory unavailable"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn no_record_before_execution() {
+    let out = directory::directory_record(false,
+        || -> (r: Result<u8, String>) requires false, { Ok(0) });
+    assert(out is Err && out->Err_0@ == "original directory has no executed process"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn no_library_before_complete_success(member: bool, exit: i32, failed: bool, joined: bool)
+    requires member || exit != 0 || failed || !joined,
+{
+    let out = directory::returned_library(member, exit, failed, joined,
+        || -> (r: Option<(&str, &String, Option<&str>)>) requires false, { None });
+    assert(out is None);
+}
+
+#[cfg(verus_keep_ghost)]
+fn returned_library_is_the_original<'a>(name: &'a String) {
+    let out = directory::returned_library(false, 0, false, true,
+        || -> (r: Option<(&'a str, &'a String, Option<&'a str>)>)
+            ensures r == Some(("--crate-type=cdylib", name, Some("so"))),
+        { Some(("--crate-type=cdylib", name, Some("so"))) });
+    assert(out == Some(name));
+}
+
+#[cfg(verus_keep_ghost)]
+fn compiler_return_requires_its_own_operation(path: &String, index: bool, same_parent: bool) {
+    let missing = directory::compiler_path(None,
+        |_: &String| -> (r: Result<Option<(bool, bool)>, String>) requires false, { Ok(None) });
+    assert(missing is Err && missing->Err_0@ == "no returned compiler output in this execution"@);
+    let value = directory::compiler_path(Some(path),
+        |p: &String| -> (r: Result<Option<(bool, bool)>, String>)
+            requires p == path,
+            ensures r == Ok::<Option<(bool, bool)>, String>(Some((index, same_parent))),
+        { Ok(Some((index, same_parent))) });
+    if index && same_parent {
+        assert(value == Ok::<&String, String>(path));
+    } else {
+        assert(value is Err && value->Err_0@ == "compiler output is outside its execution directory"@);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn compiler_return_preserves_path_errors(path: &String, error: String) {
+    let rejected = directory::compiler_path(Some(path),
+        |_: &String| -> (r: Result<Option<(bool, bool)>, String>)
+            ensures r == Err::<Option<(bool, bool)>, String>(error), { Err(error) });
+    assert(rejected == Err::<&String, String>(error));
+    let no_operation = directory::compiler_path(Some(path),
+        |_: &String| -> (r: Result<Option<(bool, bool)>, String>)
+            ensures r == Ok::<Option<(bool, bool)>, String>(None), { Ok(None) });
+    assert(no_operation is Err && no_operation->Err_0@ == "compiler original requires an operation directory"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn result_sync_requires_a_regular_file(error: String, outcome: Result<(), String>) {
+    let skip = || -> (v: Result<(), String>) requires false, { Ok(()) };
+    let absent = directory::durable_result(Err(error), skip);
+    assert(absent == Err::<(), String>(error));
+    let other = directory::durable_result(Ok(false), skip);
+    assert(other is Err && other->Err_0@ == "missing durable operation result"@);
+    let synced = directory::durable_result(Ok(true),
+        || -> (v: Result<(), String>) ensures v == outcome, { outcome });
+    assert(synced == outcome);
+}
+
+#[cfg(verus_keep_ghost)]
+fn second_identity_failure_protects_both(library: String, error: String) {
+    let out = directory::compiler_pair(Ok(library),
+        || -> (r: Result<String, String>) ensures r == Err::<String, String>(error), { Err(error) },
+        |_: String, _: String| -> (r: Result<(), String>) requires false, { Ok(()) });
+    assert(out == Err::<(), String>(error));
+}
+
+#[cfg(verus_keep_ghost)]
+fn length_alone_can_reject_a_matching_digest(identity: String, digest: String, bytes: u64)
+    requires bytes > 0,
+{
+    let out = directory::compiler_identity((digest.as_str(), bytes), identity, (digest.clone(), bytes - 1));
+    assert(out is Err && out->Err_0@ == "operation original differs from the actual process result"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn wrong_library_precedes_any_dependency_lookup(error: String) {
+    let out = directory::compiler_pair(Err(error),
+        || -> (r: Result<String, String>) requires false, { Err("unavailable".to_string()) },
+        |_: String, _: String| -> (r: Result<(), String>) requires false, { Ok(()) });
+    assert(out == Err::<(), String>(error));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
