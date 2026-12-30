@@ -12305,6 +12305,52 @@ fn addressed_decoder_keeps_duplicate_unknown_and_opaque_json_refusals() {
         assert_eq!(fs::read_to_string(&file).unwrap(), raw);
         assert!(h.path().join(&path).exists());
     }
+    // Unknown fields are checked after the entire document has been decoded.
+    let conflict = original.replacen('{', "{\"unknown\":true,", 1).replacen(
+        "\"exit\":101",
+        "\"exit\":0,\"exit\":101",
+        1,
+    );
+    fs::write(&file, &conflict).unwrap();
+    let round = maintenance(h.path());
+    let error = &round["accounting_errors"][0];
+    assert_eq!(error["id"], id, "{round}");
+    assert!(
+        error["reason"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate JSON member exit at line "),
+        "{round}"
+    );
+    assert!(round["protected"].as_array().unwrap().contains(error));
+    assert_eq!(round["scope"]["complete"], false);
+    assert_eq!(round.get("remaining_outputs"), Some(&Value::Null));
+    assert_eq!(fs::read_to_string(&file).unwrap(), conflict);
+    assert!(h.path().join(&path).exists());
+    fs::write(&file, &original).unwrap();
+
+    let root = inventory(h.path());
+    root.reference("current", std::slice::from_ref(&id))
+        .unwrap();
+    let role = retention_state::role_path(h.path(), "current");
+    let valid = fs::read_to_string(&role).unwrap();
+    for (summaries, reason) in [
+        (
+            r#"[{"exit":0,"exit":101}]"#,
+            "duplicate JSON member exit at line ",
+        ),
+        ("{}", "expected a sequence"),
+    ] {
+        let raw = valid.replacen("\"summaries\":[]", &format!("\"summaries\":{summaries}"), 1);
+        assert_ne!(raw, valid);
+        fs::write(&role, &raw).unwrap();
+        let error = root.reference("current", &[]).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(fs::read_to_string(&role).unwrap(), raw);
+        assert!(h.path().join(&path).exists());
+    }
+    fs::write(&role, valid).unwrap();
+    root.reference("current", &[]).unwrap();
     fs::write(file, original).unwrap();
     assert_eq!(maintain_fixture_to(h.path(), 0), 0);
     assert!(!h.path().join(path).exists());

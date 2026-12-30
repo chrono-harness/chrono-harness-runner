@@ -212,7 +212,6 @@ struct Output {
     length: Option<u64>,
     lease: String,
     lease_id: String,
-    #[serde(deserialize_with = "crate::strict_json_value")]
     outcome: Value,
     phase: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -374,10 +373,6 @@ fn caller_scope(root: &Path, owner: ScopeOwner<&Publication>) -> Result<ReadScop
         },
         |output, scope| output.inventory.remember_input_for(&scope.0, &output.lease),
     )
-}
-#[cfg(not(verus_keep_ghost))]
-fn strict_summaries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
-    serde_json::from_value(crate::strict_json_value(d)?).map_err(serde::de::Error::custom)
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

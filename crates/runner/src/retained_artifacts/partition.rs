@@ -288,7 +288,6 @@ pub(super) struct Object {
     output: Option<OutputRecord>,
     incoming: BTreeSet<String>,
     roles: BTreeSet<String>,
-    #[serde(deserialize_with = "strict_summaries")]
     summaries: Vec<Value>,
     retired_leases: Vec<Node>,
     cursor: usize,
@@ -308,7 +307,6 @@ struct Role {
     ids: Vec<String>,
     attached: BTreeSet<String>,
     metadata_expires: u64,
-    #[serde(deserialize_with = "strict_summaries")]
     summaries: Vec<Value>,
 }
 verus! {

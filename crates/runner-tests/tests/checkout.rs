@@ -248,6 +248,53 @@ fn evidence_frames_keep_original_decoding_and_transport_limits() {
     chrono_harness::judge_evidence::serve(input.as_bytes(), &mut output).unwrap();
     let transport = replies(&output, &[false, true, false]);
     assert_eq!(transport[1], Ok(serde_json::json!(26)));
+    assert_eq!(
+        transport[0].as_ref().unwrap_err(),
+        "duplicate JSON member a at line 1 column 10"
+    );
+    let mut output = Vec::new();
+    let frames = concat!(
+        "{\"operation\":\"decode-json\",\"text\":\"true false\"}\n",
+        "{\"operation\":\"decode-json\",\"text\":\"[{\\\"a at line b\\\":0,\\\"a at line b\\\":1}] 2\"}\n",
+        "{\"operation\":\"decode-json\",\"text\":\"[1,true] \\t\"}\n"
+    );
+    chrono_harness::judge_evidence::serve(frames.as_bytes(), &mut output).unwrap();
+    let decoded = replies(&output, &[false, false, true]);
+    assert_eq!(
+        decoded[0].as_ref().unwrap_err(),
+        "trailing characters at line 1 column 6"
+    );
+    assert_eq!(
+        decoded[1].as_ref().unwrap_err(),
+        "duplicate JSON member a at line b at line 1 column 31"
+    );
+    assert_eq!(decoded[2], Ok(json!([1, true])));
+    assert_eq!(
+        chrono_harness::json(br#"{"a":1,"a":]}"#).unwrap_err(),
+        "duplicate JSON member a at line 1 column 10"
+    );
+    let fields = [("a at line b", 0), ("a at line b", 1)];
+    let map =
+        serde::de::value::MapDeserializer::<_, serde::de::value::Error>::new(fields.into_iter());
+    assert_eq!(
+        chrono_harness::strict_json_value(map)
+            .unwrap_err()
+            .to_string(),
+        "duplicate JSON member a at line b"
+    );
+    assert_eq!(
+        chrono_harness::decode::<Vec<u64>>(b"[8,3] ").unwrap(),
+        [8, 3]
+    );
+    assert_eq!(
+        chrono_harness::decode::<Vec<u64>>(b"true false").unwrap_err(),
+        "trailing characters at line 1 column 6"
+    );
+    assert!(
+        chrono_harness::decode::<Vec<u64>>(b"true")
+            .unwrap_err()
+            .contains("expected a sequence")
+    );
     let mut output = Vec::new();
     let query = concat!(
         "{\"operation\":\"validate-schedule\",\"bindings\":[]}\n",
