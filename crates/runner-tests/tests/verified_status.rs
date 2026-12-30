@@ -40,6 +40,33 @@ use vstd::vpanic as panic;
 verus! {
 
 #[cfg(verus_keep_ghost)]
+fn report_diagnostics_are_lazy_and_preserve_the_first_failure() {
+    let exact = streams::report_limit(Ok(4),4,1,0,
+        |_:u64| -> Result<String,String> requires false, { Err(String::new()) });
+    let bad = streams::report_limit(Err("bad length".to_string()),0,1,0,
+        |_:u64| -> Result<String,String> requires false, { Err(String::new()) });
+    let missing = streams::report_limit(Ok(5),4,1,0,
+        |_:u64| -> Result<String,String> requires false, { Err(String::new()) });
+    let large = streams::report_limit(Ok(5),4,1,1,
+        |n:u64| -> (r:Result<String,String>) requires n == 5,
+            ensures r is Ok && r->Ok_0@ == "details"@,
+        { Ok("details".to_string()) });
+    let invalid = streams::report_limit(Ok(5),4,1,1,
+        |n:u64| -> (r:Result<String,String>) requires n == 5,
+            ensures r is Err && r->Err_0@ == "short metadata"@,
+        { Err("short metadata".to_string()) });
+    assert(exact == Ok::<(),String>(()));
+    assert(bad is Err && bad->Err_0@ == "bad length"@);
+    assert(missing is Err && missing->Err_0@ == "physical and original judge counts differ"@);
+    assert(large is Err && large->Err_0@ == "details"@);
+    assert(invalid is Err && invalid->Err_0@ == "short metadata"@);
+    let last = streams::count_bytes(u64::MAX - 2,2);
+    let overflow = streams::count_bytes(u64::MAX,1);
+    assert(last == Ok::<u64,&str>(u64::MAX));
+    assert(overflow == Err::<u64,&str>("report size overflow"));
+}
+
+#[cfg(verus_keep_ghost)]
 fn interrupted_session_refuses_partial_observations() {
     let unknown = streams::collection_marker(true, 1, 1, Some(None));
     let recent = streams::collection_marker(true, 1, 100, Some(Some(86399)));

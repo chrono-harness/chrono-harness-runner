@@ -5555,6 +5555,72 @@ fn scoped_bound_reports_sizes_and_keeps_the_exact_limit() {
     assert_eq!(fields["request_git_stored_hex"], hex);
     assert_eq!(fields["judge_stored_hex"], hex);
     assert_eq!(fields["other_metadata"], metadata - hex);
+    assert_eq!(rows[0]["judge"], "filemap");
+    assert_eq!(rows[0]["stored_hex"], hex);
+    assert_eq!(
+        fields["judges"],
+        serde_json::to_vec(&report["judges"]).unwrap().len()
+    );
+    assert_eq!(
+        fields["request"],
+        serde_json::to_vec(&report["request"]).unwrap().len()
+    );
+    // Missing diagnostic rows are irrelevant at the exact limit. The first
+    // transport error must still win over both kinds of diagnostic mismatch.
+    assert_eq!(check_report_bound(&report, &[], metadata, total), Ok(()));
+    assert_eq!(
+        check_report_bound(&report, &[], 0, 0).unwrap_err(),
+        "physical and original judge counts differ"
+    );
+    let mut invalid = report.clone();
+    invalid["judges"][0]["process"]["stdout_length"] = value!(null);
+    assert_eq!(
+        check_report_bound(&invalid, &[], 0, 0).unwrap_err(),
+        "process original stream bound/length"
+    );
+    assert_eq!(
+        check_report_bound(&report, &[], u64::MAX, 0).unwrap_err(),
+        "report original stream budget overflow"
+    );
+    assert_eq!(
+        check_report_bound(&report, &[value!(null)], hex - 1, 0).unwrap_err(),
+        "encoded judge streams exceed physical metadata"
+    );
+
+    // The legacy row occupies a real position but contributes no v2 bytes.
+    // Field sizes are compact JSON bytes including escapes and quotes.
+    let mixed = value!({"judges":[
+        {"id":"old","process":{"encoding":"chrono-retained-process/v1"}},
+        {"id":"first","process":process},
+        {"id":"second","process":process}
+    ]});
+    let compact = value!({"tests":"\n雪","workflow":null,"impact":[],"unrelated":"private"});
+    let inputs = [
+        value!({"response":{"outputs":{"tests":"not charged"}}}),
+        value!({"response":{"outputs":compact}}),
+        value!({"response":{"outputs":{"effective_inputs":false}}}),
+    ];
+    let error = check_report_bound(&mixed, &inputs, 2 * hex, 0).unwrap_err();
+    let (streams, fields) = error
+        .split_once(" judge_streams=")
+        .unwrap()
+        .1
+        .split_once(" metadata_fields=")
+        .unwrap();
+    let rows: serde_json::Value = serde_json::from_str(streams).unwrap();
+    let fields: serde_json::Value = serde_json::from_str(fields).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["judge"], "first");
+    assert_eq!(rows[1]["judge"], "second");
+    assert_eq!(
+        rows[0]["output_fields"],
+        value!({"tests":7,"workflow":4,"impact":2})
+    );
+    assert_eq!(rows[1]["output_fields"], value!({"effective_inputs":5}));
+    assert_eq!(fields["judge_stored_hex"], 2 * hex);
+    assert_eq!(fields["other_metadata"], 0);
+    assert_eq!(fields["request_git_stored_hex"], 0);
+    assert!(!error.contains("private"));
 }
 
 #[cfg(not(verus_keep_ghost))]
