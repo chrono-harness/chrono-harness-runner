@@ -816,7 +816,30 @@ fn index_declarations(rows: &[Declaration], selector: &str, mode: &str)
             assert(admitted(rows@, i as int, selector, mode));
             return Err(e);
         }
+        // Instantiate admission at the current position separately from the
+        // map update. Earlier declarations keep their existing lookup.
+        let ghost before = pending@;
+        proof {
+            assert(!before.dom().contains(row.id));
+            assert(declaration_index(rows@, i+1) == before.insert(row.id, i));
+            assert forall|j:int| 0 <= j < i+1 implies super::judge_schedule::entry_error(
+                #[trigger] &rows@[j], declaration_index(rows@,j).dom(),selector,mode).is_none() by {
+                if j == i {
+                    assert(&rows@[j] == row);
+                    assert(declaration_index(rows@,j) == before);
+                }
+            }
+            assert(admitted(rows@, i+1, selector, mode));
+        }
         pending.insert(row.id, i);
+        assert forall|id:usize| #[trigger] pending@.contains_key(id) implies
+            pending@[id] < rows.len() && rows@[pending@[id] as int].id == id by {
+            if id != row.id {
+                assert(before.contains_key(id));
+                assert(pending@[id] == before[id]);
+            }
+        }
+        assert(indexed(rows@,pending@));
         i += 1;
     }
     Ok(pending)
