@@ -109,6 +109,7 @@ fn writer_error(phase: &str, attempt: Option<&[u8]>, ack: &Value) -> Value {
 fn trace(input: &mut impl BufRead) -> u8 {
     send(json!("ready"));
     let mut errors = vec![];
+    let mut conflicting_exit = false;
     loop {
         let request = receive(input);
         if request == "finish" {
@@ -119,7 +120,11 @@ fn trace(input: &mut impl BufRead) -> u8 {
                     errors.push(writer_error("flush", None, &ack));
                 }
             }
-            let status = if errors.is_empty() { 0 } else { 2 };
+            let status = if errors.is_empty() || conflicting_exit {
+                0
+            } else {
+                2
+            };
             send(json!({"finished":errors}));
             return status;
         }
@@ -142,12 +147,43 @@ fn trace(input: &mut impl BufRead) -> u8 {
             let row = format!("{}\n", serde_json::to_string(&event).unwrap());
             send(json!({"write":row}));
             let ack = receive(input);
-            if ack.pointer("/error/message").and_then(Value::as_str)
-                == Some("observed before session disconnect")
-            {
-                return 2;
-            }
             if ack != "ok" {
+                let reason = ack.pointer("/error/message").and_then(Value::as_str);
+                if reason == Some("write before invalid acknowledgment") {
+                    assert_eq!(
+                        ack,
+                        json!({"error":{
+                            "native_code":null, "kind":"Other", "custom_source":true,
+                            "message":"write before invalid acknowledgment"
+                        }})
+                    );
+                    send(json!("flush"));
+                    let flushed = receive(input);
+                    let error = io::Error::from_raw_os_error(5);
+                    assert_eq!(
+                        flushed,
+                        json!({"error":{
+                            "native_code":5, "kind":format!("{:?}",error.kind()),
+                            "custom_source":false, "message":error.to_string()
+                        }})
+                    );
+                    send(json!("ready"));
+                    let remaining = input.fill_buf().unwrap();
+                    assert!(
+                        remaining.is_empty(),
+                        "unexpected frame after rejection: {remaining:?}"
+                    );
+                    eprintln!(
+                        "{}{}",
+                        chrono_test_process::OBSERVATION_PREFIX,
+                        json!({"after_invalid_ack":remaining})
+                    );
+                    return 2;
+                }
+                if reason == Some("observed before session disconnect") {
+                    return 2;
+                }
+                conflicting_exit = reason == Some("writer failed before conflicting exit");
                 errors.push(writer_error("write", Some(row.as_bytes()), &ack));
             } else {
                 send(json!("flush"));
