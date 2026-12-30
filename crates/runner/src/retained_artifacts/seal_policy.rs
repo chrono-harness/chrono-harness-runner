@@ -305,6 +305,28 @@ pub(crate) fn cap_expiry(requested: u64, window: Option<Lifetime>) -> (expires: 
     }
 }
 
+/// Keep the longer diagnostic window within the original creation deadline.
+pub(crate) fn diagnostic_expiry(
+    previous: u64,
+    observed: u64,
+    keep: u64,
+    window: Option<Lifetime>,
+) -> (expires: u64)
+    ensures ({
+        let sum = observed as int + keep as int;
+        let extended = if sum <= u64::MAX as int { sum } else { u64::MAX as int };
+        let requested = if previous as int >= extended { previous as int } else { extended };
+        expires as int == match window {
+            Some(w) if (w.deadline as int) < requested => w.deadline as int,
+            _ => requested,
+        }
+    }),
+{
+    let extended = observed.saturating_add(keep);
+    let requested = if previous >= extended { previous } else { extended };
+    cap_expiry(requested, window)
+}
+
 pub open spec fn eligible(window: Option<Lifetime>, observed: u64) -> bool {
     match window {
         None => true,

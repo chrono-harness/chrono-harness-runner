@@ -1818,10 +1818,11 @@ impl Inventory {
         {
             return Err("diagnostic original is unfinished, disposing or replaced".into());
         }
-        output.expires = output.bound_expiry(
-            output
-                .expires
-                .max(now()?.saturating_add(self.policy.diagnostic_keep_seconds)),
+        output.expires = manifest::seal_policy::diagnostic_expiry(
+            output.expires,
+            now()?,
+            self.policy.diagnostic_keep_seconds,
+            output.lifetime.clone(),
         );
         self.save(&ledger, &gate)
     }

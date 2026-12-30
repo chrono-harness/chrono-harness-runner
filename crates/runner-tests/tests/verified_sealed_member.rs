@@ -818,6 +818,25 @@ fn creation_admission_is_half_open_and_never_extends_expiry() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn diagnostic_expiry_preserves_the_longer_window_and_caps_at_birth_deadline() {
+    let finite = Some(Lifetime { created_at: Some(10), deadline: 15 });
+    let limited = diagnostic_expiry(12, 10, 10, finite);
+    let unchanged = diagnostic_expiry(12, 10, 1, None);
+    let extended = diagnostic_expiry(12, 10, 10, None);
+    let prior_over_cap = Some(Lifetime { created_at: Some(10), deadline: 15 });
+    let clipped = diagnostic_expiry(16, 10, 1, prior_over_cap);
+    assert(limited == 15 && unchanged == 12 && extended == 20 && clipped == 15);
+}
+
+#[cfg(verus_keep_ghost)]
+fn diagnostic_expiry_saturates_before_applying_the_deadline() {
+    let saturated = diagnostic_expiry(1, u64::MAX - 1, 2, None);
+    let finite = Some(Lifetime { created_at: Some(10), deadline: u64::MAX - 1 });
+    let limited = diagnostic_expiry(1, u64::MAX - 2, 3, finite);
+    assert(saturated == u64::MAX && limited == u64::MAX - 1);
+}
+
+#[cfg(verus_keep_ghost)]
 fn batch_admission_returns_the_first_denial() {
     let lookup = |id:&String| -> (row:Option<Option<Lifetime>>)
         ensures row == (if id@ == "legacy"@ { Some(None) } else if id@ == "late"@ {
