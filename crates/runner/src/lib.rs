@@ -248,6 +248,7 @@ pub struct CommandSpec {
 pub struct CheckConfig {
     pub schema: String,
     pub judge: CommandSpec,
+    #[serde(deserialize_with = "strict_json_value")]
     pub policy: Value,
     pub report_path: String,
 }
@@ -776,26 +777,24 @@ pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String>
     })
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary cb6f77b5df58cfbd272f268f1ed7f1ea57ec80acf98782051e8076e527c05899 Supply filesystem bytes or the path diagnostic to project_json, json and scoped_config.
 pub fn load_config(path: &Path) -> Result<CheckConfig, String> {
-    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    scoped_config(json(&bytes)?)
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+    project_json(project_json(bytes, |data| json(&data)), scoped_config)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ff63147f5fc616755d2056d894bb3d871653cb59a4a18cc7673de1b7d7041d4e Bind the Serde result, actual profile fields, command and publication checks to checked_value and check_ci_profile.
 fn scoped_config(value: Value) -> Result<CheckConfig, String> {
-    let c: CheckConfig = serde_json::from_value(value).map_err(|e| e.to_string())?;
-    if !matches!(
-        c.schema.as_str(),
-        "chrono-ci-check/v1" | "chrono-ci-check/v2" | "chrono-ci-check/v3"
-    ) {
-        return Err("expected a chrono-ci-check/v1, v2, or v3 profile".into());
-    }
-    validate_command(&c.judge)?;
-    if !verified_paths::valid_host_state_path(c.report_path.as_bytes()) {
-        relative_path(&c.report_path)?;
-        return Err("report_path must reside in .chrono-harness/state/".into());
-    }
-    units::reference_publication(&c)?;
-    Ok(c)
+    let parsed = serde_json::from_value(value).map_err(|e| e.to_string());
+    verified_git_binding::checked_value(parsed, |c: &CheckConfig| {
+        verified_git_binding::check_ci_profile(
+            &c.schema,
+            &c.report_path,
+            || validate_command(&c.judge),
+            |invalid| format!("invalid relative path: {invalid:?}"),
+            || units::reference_publication(c).map(|_| ()),
+        )
+    })
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 54e65418cb14c7f168920ec50e8a34293f59fb3b5e6823707b296fa6e2eae792 Pass the actual argv, environment map and execution limits to command_valid and render the public error.
@@ -2537,10 +2536,7 @@ fn execute_check(
         entry["preparation"] = serde_json::to_value(preparation).map_err(|e| e.to_string())?;
         return initial::check(&root, &config_path, &candidate, entry);
     }
-    if !matches!(
-        profile.get("schema").and_then(Value::as_str),
-        Some("chrono-ci-check/v1" | "chrono-ci-check/v2" | "chrono-ci-check/v3")
-    ) {
+    if !verified_git_binding::is_ci_profile(profile.get("schema").and_then(Value::as_str)) {
         return full::check_prepared(
             &root,
             &config_path,

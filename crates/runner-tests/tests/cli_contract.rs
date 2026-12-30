@@ -133,6 +133,49 @@ fn report_reference_publication_is_an_explicit_scoped_v3_contract() {
             }
         }
     }
+    // The policy is already JSON. A field name that Serde uses internally
+    // must not turn an object into an authorized publication mode.
+    config["policy"]["report_publication"] =
+        json!({"$serde_json::private::RawValue":"\"retained-reference/v2\""});
+    let load = |profile: &Value| {
+        fs::write(&path, serde_json::to_vec(profile).unwrap()).unwrap();
+        chrono_harness::load_config(&path)
+    };
+    assert_eq!(
+        load(&config).unwrap_err(),
+        "report_publication requires scoped v3 retained-reference/v2"
+    );
+    config["policy"] = json!({"extra":{"$serde_json::private::RawValue":"0"}});
+    for schema in [
+        "chrono-ci-check/v1",
+        "chrono-ci-check/v2",
+        "chrono-ci-check/v3",
+    ] {
+        config["schema"] = schema.into();
+        let parsed = load(&config).unwrap();
+        assert_eq!(parsed.policy, config["policy"]);
+        assert!(!chrono_harness::units::reference_publication(&parsed).unwrap());
+    }
+    config["schema"] = "chrono-ci-check/v3 ".into();
+    config["judge"]["timeout_seconds"] = 0.into();
+    config["report_path"] = "../outside".into();
+    config["policy"]["report_publication"] = false.into();
+    assert_eq!(
+        load(&config).unwrap_err(),
+        "expected a chrono-ci-check/v1, v2, or v3 profile"
+    );
+    config["schema"] = "chrono-ci-check/v3".into();
+    assert_eq!(load(&config).unwrap_err(), "invalid command/bounds");
+    config["judge"]["timeout_seconds"] = 15.into();
+    assert_eq!(
+        load(&config).unwrap_err(),
+        "invalid relative path: \"../outside\""
+    );
+    config["report_path"] = "outside".into();
+    assert_eq!(
+        load(&config).unwrap_err(),
+        "report_path must reside in .chrono-harness/state/"
+    );
 }
 
 #[test]

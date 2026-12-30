@@ -460,6 +460,11 @@ fn scoped_ci_queries_use_the_registered_report_and_publication_policy() {
     ];
     config["schema"] = value!("chrono-ci-check/v2");
     ops.push(value!({"operation":"scoped-reference-publication","config":config}));
+    config["schema"] = value!("chrono-ci-check/v3");
+    config["policy"]["report_publication"] =
+        value!({"$serde_json::private::RawValue":"\"retained-reference/v2\""});
+    ops.push(value!({"operation":"scoped-reference-publication","config":config}));
+    ops.push(value!({"operation":"scoped-report-path","config":config,"scope":unit}));
     let mut input = vec![];
     for op in ops {
         serde_json::to_writer(&mut input, &op).unwrap();
@@ -483,6 +488,11 @@ fn scoped_ci_queries_use_the_registered_report_and_publication_policy() {
         result[4],
         Err("report_publication requires scoped v3 retained-reference/v2".into())
     );
+    assert_eq!(
+        result[5],
+        Err("report_publication requires scoped v3 retained-reference/v2".into())
+    );
+    assert_eq!(result[6], Ok(value!(".chrono-harness/state/a.json")));
 }
 
 #[test]

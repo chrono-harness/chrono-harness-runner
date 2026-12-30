@@ -584,11 +584,60 @@ fn local_diagnostic(path:&str, cause:&str) -> (message:String)
     message
 }
 
+pub open spec fn ci_profile(schema: Option<&str>) -> bool {
+    required_text_matches(schema, "chrono-ci-check/v1")
+        || required_text_matches(schema, "chrono-ci-check/v2")
+        || required_text_matches(schema, "chrono-ci-check/v3")
+}
+
+pub(crate) fn is_ci_profile(schema: Option<&str>) -> (valid: bool)
+    ensures valid == ci_profile(schema),
+{
+    matches_required(schema, "chrono-ci-check/v1")
+        || matches_required(schema, "chrono-ci-check/v2")
+        || matches_required(schema, "chrono-ci-check/v3")
+}
+
 pub open spec fn delegated_profile(schema:Option<&str>, initial:&str) -> bool {
-    required_text_matches(schema,initial)
-        || required_text_matches(schema,"chrono-ci-check/v1")
-        || required_text_matches(schema,"chrono-ci-check/v2")
-        || required_text_matches(schema,"chrono-ci-check/v3")
+    required_text_matches(schema,initial) || ci_profile(schema)
+}
+
+/// Check the command before the report path. Only a usable path may
+/// reach the profile's publication policy.
+pub(crate) fn check_ci_profile<C,I,P>(
+    schema: &str, path: &str, command: C, invalid: I, publication: P,
+) -> (out: Result<(),String>)
+    where C: FnOnce() -> Result<(),String>, I: FnOnce(&str) -> String,
+          P: FnOnce() -> Result<(),String>,
+    requires
+        ci_profile(Some(schema)) ==> command.requires(()),
+        ci_profile(Some(schema)) && command.ensures((), Ok::<(),String>(()))
+            && !paths::relative_path(path.spec_bytes()) ==> invalid.requires((path,)),
+        ci_profile(Some(schema)) && command.ensures((), Ok::<(),String>(()))
+            && paths::host_state_path(path.spec_bytes()) ==> publication.requires(()),
+    ensures if !ci_profile(Some(schema)) {
+        out matches Err(e) && e@ == "expected a chrono-ci-check/v1, v2, or v3 profile"@
+    } else {
+        (out is Err && command.ensures((), out)) ||
+        (command.ensures((), Ok::<(),String>(())) &&
+            if !paths::relative_path(path.spec_bytes()) {
+                out is Err && invalid.ensures((path,),out->Err_0)
+            } else if !paths::host_state_path(path.spec_bytes()) {
+                out matches Err(e) && e@ == "report_path must reside in .chrono-harness/state/"@
+            } else {
+                publication.ensures((),out)
+            })
+    },
+{
+    if !is_ci_profile(Some(schema)) {
+        return Err("expected a chrono-ci-check/v1, v2, or v3 profile".to_string());
+    }
+    command()?;
+    if !paths::valid_host_state_path(path.as_bytes()) {
+        if !paths::valid_relative_path(path.as_bytes()) { return Err(invalid(path)); }
+        return Err("report_path must reside in .chrono-harness/state/".to_string());
+    }
+    publication()
 }
 
 /// These profiles have their own validators. Other documents must pass
@@ -615,8 +664,7 @@ pub fn admit_local_profile<F>(entry:&str, selected:&str, schema:Option<&str>, in
         message.push_str(".schema: migrate initial profile to chrono-initial-check/v2");
         return Err(message);
     }
-    if matches_required(schema,initial) || matches_required(schema,"chrono-ci-check/v1")
-        || matches_required(schema,"chrono-ci-check/v2") || matches_required(schema,"chrono-ci-check/v3") {
+    if matches_required(schema,initial) || is_ci_profile(schema) {
         return Ok(());
     }
     match current() {
