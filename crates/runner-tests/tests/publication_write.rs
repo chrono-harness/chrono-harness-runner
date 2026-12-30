@@ -480,6 +480,55 @@ fn directory_creation_requires_absence_and_a_valid_parent() {
     assert(denied is Err && denied->Err_0@ == "parent"@);
 }
 
+fn oversized_metadata_never_reaches_the_slot(limit:u64)
+    requires limit < u64::MAX,
+{
+    let full = write_metadata(limit,limit,|| -> (r:Result<(),String>)
+        ensures r is Err && r->Err_0@ == "slot"@, { Err("slot".to_string()) });
+    assert(full is Err && full->Err_0@ == "slot"@);
+    let excess = write_metadata(limit+1,limit,
+        || -> Result<(),String> requires false, { panic!(); });
+    assert(excess is Err && excess->Err_0@ == "retention metadata bound; preserve outputs"@);
+}
+
+fn only_missing_or_regular_slots_can_open() {
+    let changed = || -> (r:u8) ensures r == 9, { 9 };
+    let never = || -> u8 requires false, { panic!(); };
+    let file = replacement_slot(Ok((true,false)),never);
+    let missing = replacement_slot(Err((true,5u8)),never);
+    let refused = replacement_slot(Err((false,5u8)),never);
+    let directory = replacement_slot(Ok((false,false)),changed);
+    let link = replacement_slot(Ok((false,true)),changed);
+    let conflict = replacement_slot(Ok((true,true)),changed);
+    assert(file is Ok && missing is Ok);
+    assert(refused == Err::<(),u8>(5));
+    assert(directory == Err::<(),u8>(9));
+    assert(link == Err::<(),u8>(9));
+    assert(conflict == Err::<(),u8>(9));
+}
+
+fn failed_probe_never_opens_or_publishes() {
+    let probe = replacement_slot(Err((false,3u8)),|| -> u8 requires false, { panic!(); });
+    let denied = write_reserved(probe,
+        |_:()| -> Result<u8,u8> requires false, { panic!(); },
+        |_:u8| -> Result<u8,u8> requires false, { panic!(); },
+        |_:u8| -> Result<(),u8> requires false, { panic!(); });
+    assert(denied == Err::<(),u8>(3));
+}
+
+fn failed_file_sync_skips_rename_and_failed_rename_skips_directory_sync() {
+    let never = || -> Result<(),u8> requires false, { panic!(); };
+    let failed = sync_after(Err(4u8),never);
+    assert(failed == Err::<(),u8>(4));
+    let renamed = sync_after(Ok(()),|| -> (r:Result<(),u8>)
+        ensures r == Err::<(),u8>(5), { Err(5) });
+    let result = sync_after(renamed,never);
+    assert(result == Err::<(),u8>(5));
+    let published = sync_after(Ok(()),|| -> (r:Result<(),u8>)
+        ensures r == Err::<(),u8>(6), { Err(6) });
+    assert(published == Err::<(),u8>(6));
+}
+
 fn failed_writes_and_permissions_do_not_report_synced_output() {
     let failure = write_reserved(Ok(1u8),
         |p:u8| -> (r:Result<u8,String>) requires p == 1, ensures r == Ok::<u8,String>(p), { Ok(p) },

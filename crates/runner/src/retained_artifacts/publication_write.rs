@@ -166,10 +166,10 @@ pub(crate) fn exact_copy<R>(copied: Result<u64,String>, length: u64, read_extra:
     Ok(())
 }
 
-pub(crate) fn sync_after<F>(written: Result<(),String>, sync: F) -> (out: Result<(),String>)
-    where F: FnOnce() -> Result<(),String>,
+pub(crate) fn sync_after<E,F>(written: Result<(),E>, sync: F) -> (out: Result<(),E>)
+    where F: FnOnce() -> Result<(),E>,
     requires written is Ok ==> sync.requires(()),
-    ensures match written { Err(e) => out == Err::<(),String>(e), Ok(()) => sync.ensures((),out) },
+    ensures match written { Err(e) => out == Err::<(),E>(e), Ok(()) => sync.ensures((),out) },
 {
     written?;
     sync()
@@ -734,24 +734,57 @@ pub(crate) fn adopted<T,O,A,L>(publication: Option<T>, bounded: A, legacy: L)
     match publication { Some(p) => bounded(p), None => legacy() }
 }
 
-/// Open only the admitted destination. Failed writes cannot reach sync.
-pub(crate) fn write_reserved<P,F,O,W,S>(path: Result<P,String>, open: O, write: W, sync: S)
+/// A rejected metadata record must never truncate the recovery slot.
+pub(crate) fn write_metadata<W>(bytes:u64, limit:u64, replace:W)
     -> (out: Result<(),String>)
-    where O: FnOnce(P) -> Result<F,String>, W: FnOnce(F) -> Result<F,String>,
-        S: FnOnce(F) -> Result<(),String>,
+    where W: FnOnce() -> Result<(),String>,
+    requires bytes <= limit ==> replace.requires(()),
+    ensures if bytes > limit {
+        out is Err && out->Err_0@ == "retention metadata bound; preserve outputs"@
+    } else { replace.ensures((),out) },
+{
+    if bytes > limit {
+        return Err("retention metadata bound; preserve outputs".to_string());
+    }
+    replace()
+}
+
+/// A probe error never authorizes creation unless it reports a missing slot.
+pub(crate) fn replacement_slot<E,F>(probe:Result<(bool,bool),(bool,E)>, changed:F)
+    -> (out: Result<(),E>)
+    where F: FnOnce() -> E,
+    requires probe is Ok && (!probe->Ok_0.0 || probe->Ok_0.1) ==> changed.requires(()),
+    ensures match probe {
+        Ok((file,link)) => if file && !link { out is Ok }
+            else { out is Err && changed.ensures((),out->Err_0) },
+        Err((missing,e)) => if missing { out is Ok } else { out == Err::<(),E>(e) },
+    },
+{
+    match probe {
+        Ok((file,link)) => if file && !link { Ok(()) } else { Err(changed()) },
+        Err((true,_)) => Ok(()),
+        Err((false,e)) => Err(e),
+    }
+}
+
+/// Open only the admitted destination. Failed writes cannot reach sync.
+pub(crate) fn write_reserved<P,F,E,O,W,S>(path: Result<P,E>, open: O, write: W, sync: S)
+    -> (out: Result<(),E>)
+    where O: FnOnce(P) -> Result<F,E>, W: FnOnce(F) -> Result<F,E>,
+        S: FnOnce(F) -> Result<(),E>,
     requires path is Ok ==> open.requires((path->Ok_0,)),
-        forall|file:F| path is Ok && #[trigger] open.ensures((path->Ok_0,),Ok::<F,String>(file))
+        forall|file:F| path is Ok && #[trigger] open.ensures((path->Ok_0,),Ok::<F,E>(file))
             ==> write.requires((file,)),
-        forall|file:F, data:F| path is Ok && #[trigger] open.ensures((path->Ok_0,),Ok::<F,String>(file))
-            && #[trigger] write.ensures((file,),Ok::<F,String>(data)) ==> sync.requires((data,)),
+        forall|file:F, data:F| path is Ok && #[trigger] open.ensures((path->Ok_0,),Ok::<F,E>(file))
+            && #[trigger] write.ensures((file,),Ok::<F,E>(data)) ==> sync.requires((data,)),
     ensures match path {
-        Err(e) => out == Err::<(),String>(e),
-        Ok(p) => exists|opened:Result<F,String>| #[trigger] open.ensures((p,),opened)
+        Err(e) => out == Err::<(),E>(e),
+        Ok(p) => exists|opened:Result<F,E>| #[trigger] open.ensures((p,),opened)
             && match opened {
-                Err(e) => out == Err::<(),String>(e),
-                Ok(file) => exists|written:Result<F,String>| #[trigger] write.ensures((file,),written)
+                Err(e) => out == Err::<(),E>(e),
+                Ok(file) => exists|written:Result<F,E>| #[trigger] write.ensures((file,),written)
                     && match written {
-                        Err(e) => out == Err::<(),String>(e),
+                        Err(e) => out == Err::<(),E>(e),
                         Ok(data) => sync.ensures((data,),out),
                     },
             },
@@ -1165,20 +1198,11 @@ impl Publication {
             |file| file.sync_all().map_err(|e| e.to_string()),
         )
     }
-    // verus-boundary 1ea477f85f42de219c1e1db312c08d6c21c8d57f220e02a51697170b65abec98 Provides the platform no-follow open flags and file operations for write_reserved.
+    // verus-boundary 8602bc02777c10b994c8127288cf93094f31280fef581cfcc7f75e7225fb0990 Bind the admitted destination, shared platform open, write and file sync to write_reserved.
     pub fn replace_file(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
         write_reserved(
             self.write_destination(path, bytes.len() as u64),
-            |p| {
-                let mut options = fs::OpenOptions::new();
-                options.write(true).create(true).truncate(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-                }
-                options.open(p).map_err(|e| e.to_string())
-            },
+            |p| super::open_replacement(&p).map_err(|e| e.to_string()),
             |mut file| {
                 file.write_all(bytes)
                     .map(|()| file)
