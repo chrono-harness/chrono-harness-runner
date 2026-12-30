@@ -160,14 +160,29 @@ fn creation_deadline_survives_diagnostics_completion_and_consumer_handoffs() {
     .unwrap()
     .unwrap();
     fs::write(h.path().join(path), b"valuable original").unwrap();
-    let initial = ledger(h.path())["outputs"][0].clone();
+    let mut initial = ledger(h.path())["outputs"][0].clone();
     let lifetime = initial["lifetime"].clone();
     let born = lifetime["created_at"].as_u64().unwrap();
     let deadline = lifetime["deadline"].as_u64().unwrap();
     assert_eq!(deadline - born, 60);
     assert_eq!(initial["expires"], deadline);
+    initial["expires"] = json!(deadline - 1);
+    retention_state::replace_output(h.path(), &initial);
+    let record = retention_state::object_path(h.path(), publication.id());
+    let before = fs::read(&record).unwrap();
+    let original = h.path().join(path);
+    let saved = h.path().join("saved-original");
+    fs::rename(&original, &saved).unwrap();
+    fs::write(&original, b"replacement").unwrap();
     let inv = inventory(h.path());
+    assert_eq!(
+        inv.retain_diagnostic_path(path).unwrap_err(),
+        "diagnostic original is unfinished, disposing or replaced"
+    );
+    assert_eq!(fs::read(&record).unwrap(), before);
+    fs::rename(&saved, &original).unwrap();
     inv.retain_diagnostic_path(path).unwrap();
+    assert_eq!(ledger(h.path())["outputs"][0]["expires"], deadline);
     publication
         .complete_sealed(json!({"exit_code":17}))
         .unwrap();
