@@ -756,6 +756,9 @@ fn member_writes_preserve_the_first_failure_and_the_checked_target()
         reveal_strlit("../member");
         reveal_strlit("bad name");
         reveal_strlit("bad destination");
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
     }
     let mut open = BTreeMap::new();
     let path = "a".to_string();
@@ -765,6 +768,7 @@ fn member_writes_preserve_the_first_failure_and_the_checked_target()
     let stored = path.clone();
     let ghost key = stored;
     let ghost other = near;
+    assert(key@ == path@ && key@.len() == 1 && other@.len() == 2);
     open.insert(stored, 7u8);
     assert(open@ == Map::<String, u8>::empty().insert(key, 7u8));
     open.insert(near, 8u8);
