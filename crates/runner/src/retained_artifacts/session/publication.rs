@@ -160,6 +160,23 @@ enum ReadLease<L> {
     ReportSlot(String),
 }
 
+spec fn read_handoff<L>(
+    guard: Result<Option<L>, String>, before: Map<u64, ReadLease<L>>, after: Map<u64, ReadLease<L>>,
+    previous: u64, issued: u64, out: Result<Option<u64>, String>,
+) -> bool {
+    match guard {
+        Err(error) => out == Err::<Option<u64>, String>(error) && issued == previous && after == before,
+        Ok(None) => out == Ok::<Option<u64>, String>(None) && issued == previous && after == before,
+        Ok(Some(lease)) => if previous == u64::MAX {
+            out is Err && out->Err_0@ == "read id exhausted"@ && issued == previous && after == before
+        } else {
+            issued as int == previous as int + 1
+                && out == Ok::<Option<u64>, String>(Some(issued))
+                && after == before.insert(issued, ReadLease::Original { _guard: lease })
+        },
+    }
+}
+
 /// A missing lease consumes no number. A successful read moves the actual lease
 /// into the entry named by the returned number.
 fn retain_read<L>(
@@ -168,20 +185,7 @@ fn retain_read<L>(
     requires btree_map_inv(old(reads)),
     ensures
         btree_map_inv(final(reads)),
-        match guard {
-            Err(error) => out == Err::<Option<u64>, String>(error)
-                && *final(issued) == *old(issued) && final(reads)@ == old(reads)@,
-            Ok(None) => out == Ok::<Option<u64>, String>(None)
-                && *final(issued) == *old(issued) && final(reads)@ == old(reads)@,
-            Ok(Some(lease)) => if *old(issued) == u64::MAX {
-                out is Err && out->Err_0@ == "read id exhausted"@
-                    && *final(issued) == *old(issued) && final(reads)@ == old(reads)@
-            } else {
-                *final(issued) as int == *old(issued) as int + 1
-                    && out == Ok::<Option<u64>, String>(Some(*final(issued)))
-                    && final(reads)@ == old(reads)@.insert(*final(issued), ReadLease::Original { _guard: lease })
-            },
-        },
+        read_handoff(guard, old(reads)@, final(reads)@, *old(issued), *final(issued), out),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let guard = match guard {
@@ -195,6 +199,67 @@ fn retain_read<L>(
     };
     reads.insert(token, ReadLease::Original { _guard: guard });
     Ok(Some(token))
+}
+
+enum ReadSource {
+    Direct(Option<String>),
+    ReportSlot(String),
+}
+
+/// Resolve the requested owner before acquiring and retaining the guard.
+fn read_publication<R, L, F, A, C>(
+    reads: &mut BTreeMap<u64, ReadLease<L>>, issued: &mut u64, root: R, path: &String,
+    source: ReadSource, role_for_slot: F, ordinary: A, owned: C,
+) -> (out: Result<Option<u64>, String>)
+    where F: FnOnce(&String) -> String, A: FnOnce(R, &String) -> Result<Option<L>, String>,
+        C: FnOnce(R, &String, &String) -> Result<Option<L>, String>,
+    requires
+        btree_map_inv(old(reads)),
+        match source {
+            ReadSource::Direct(None) => ordinary.requires((root, path)),
+            ReadSource::Direct(Some(consumer)) => owned.requires((root, path, &consumer)),
+            ReadSource::ReportSlot(slot) => {
+                &&& role_for_slot.requires((&slot,))
+                &&& forall|role: String| #[trigger] role_for_slot.ensures((&slot,), role)
+                    ==> owned.requires((root, path, &role))
+            },
+        },
+    ensures
+        btree_map_inv(final(reads)),
+        match source {
+            ReadSource::Direct(None) => exists|guard: Result<Option<L>, String>|
+                #[trigger] ordinary.ensures((root, path), guard)
+                && read_handoff(guard, old(reads)@, final(reads)@, *old(issued), *final(issued), out),
+            ReadSource::Direct(Some(consumer)) => exists|guard: Result<Option<L>, String>|
+                #[trigger] owned.ensures((root, path, &consumer), guard)
+                && read_handoff(guard, old(reads)@, final(reads)@, *old(issued), *final(issued), out),
+            ReadSource::ReportSlot(slot) => exists|role: String, guard: Result<Option<L>, String>|
+                #[trigger] owned.ensures((root, path, &role), guard)
+                && role_for_slot.ensures((&slot,), role)
+                && read_handoff(guard, old(reads)@, final(reads)@, *old(issued), *final(issued), out),
+        },
+{
+    let consumer = match source {
+        ReadSource::Direct(consumer) => consumer,
+        ReadSource::ReportSlot(slot) => {
+            let role = role_for_slot(&slot);
+            assert(role_for_slot.ensures((&slot,), role));
+            Some(role)
+        },
+    };
+    let guard = match consumer {
+        None => {
+            let guard = ordinary(root, path);
+            assert(ordinary.ensures((root, path), guard));
+            guard
+        },
+        Some(consumer) => {
+            let guard = owned(root, path, &consumer);
+            assert(owned.ensures((root, path, &consumer), guard));
+            guard
+        },
+    };
+    retain_read(reads, issued, guard)
 }
 
 spec fn slot_occupied<V>(entries: Map<String, V>, text: String) -> bool {
@@ -806,6 +871,52 @@ fn read_handoffs_preserve_the_guard_and_the_next_number() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn read_routes_keep_the_original_coordinates_and_selected_role() {
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof {
+        reveal_strlit("original-a");
+        reveal_strlit("original-b");
+        reveal_strlit("consumer");
+        reveal_strlit("check.json");
+        reveal_strlit("selected-role");
+        reveal_strlit("denied");
+    }
+    let a = "original-a".to_string();
+    let b = "original-b".to_string();
+    let mut reads = BTreeMap::new();
+    let mut issued = 0u64;
+    let absent = read_publication(&mut reads, &mut issued, 1u8, &a, ReadSource::Direct(None),
+        |_: &String| -> (r: String) requires false, { String::new() },
+        |root: u8, path: &String| -> (r: Result<Option<u8>, String>)
+            requires root == 1 && path@ == "original-a"@,
+            ensures r == Ok::<Option<u8>, String>(None), { Ok(None) },
+        |_: u8, _: &String, _: &String| -> (r: Result<Option<u8>, String>) requires false, { Ok(None) });
+    assert(absent == Ok::<Option<u64>, String>(None) && issued == 0 && reads@ == Map::empty());
+
+    let consumer = "consumer".to_string();
+    let failed = read_publication(&mut reads, &mut issued, 2u8, &b, ReadSource::Direct(Some(consumer)),
+        |_: &String| -> (r: String) requires false, { String::new() },
+        |_: u8, _: &String| -> (r: Result<Option<u8>, String>) requires false, { Ok(None) },
+        |root: u8, path: &String, owner: &String| -> (r: Result<Option<u8>, String>)
+            requires root == 2 && path@ == "original-b"@ && owner@ == "consumer"@,
+            ensures r is Err && r->Err_0@ == "denied"@, { Err("denied".to_string()) });
+    assert(failed is Err && failed->Err_0@ == "denied"@);
+    assert(issued == 0 && reads@ == Map::empty());
+
+    let slot = "check.json".to_string();
+    let selected = read_publication(&mut reads, &mut issued, 1u8, &b, ReadSource::ReportSlot(slot),
+        |slot: &String| -> (role: String)
+            requires slot@ == "check.json"@,
+            ensures role@ == "selected-role"@, { "selected-role".to_string() },
+        |_: u8, _: &String| -> (r: Result<Option<u8>, String>) requires false, { Ok(None) },
+        |root: u8, path: &String, owner: &String| -> (r: Result<Option<u8>, String>)
+            requires root == 1 && path@ == "original-b"@ && owner@ == "selected-role"@,
+            ensures r == Ok::<Option<u8>, String>(Some(7u8)), { Ok(Some(7u8)) });
+    assert(selected == Ok::<Option<u64>, String>(Some(1)) && issued == 1);
+    assert(reads@ == Map::<u64, ReadLease<u8>>::empty().insert(1, ReadLease::Original { _guard: 7u8 }));
+}
+
+#[cfg(verus_keep_ghost)]
 fn report_handoffs_distinguish_absence_failure_and_both_owners()
     requires vstd::laws_cmp::obeys_cmp::<String>(),
 {
@@ -1091,6 +1202,19 @@ impl Publications {
         let acquire = |slot: &String, original: &String, inputs: &[String]| {
             retention::reference_report(root, slot, original, inputs, None)
         };
+        let read = |publications: &mut Self, path: &String, source| {
+            read_publication(
+                &mut publications.reads,
+                &mut publications.next_read,
+                root,
+                path,
+                source,
+                |slot| retention::current_report_role(slot),
+                |root, path| retention::read_guard(root, path),
+                |root, path, consumer| retention::consumer_read_guard(root, path, consumer),
+            )
+            .map(|token| json!(token))
+        };
         match action {
             Action::Create {
                 parent,
@@ -1174,13 +1298,7 @@ impl Publications {
                 active(&self.open, &path)?.hard_link_file(&source, &destination)?;
                 Ok(Value::Null)
             }
-            Action::Read { path, consumer } => {
-                let guard = match consumer {
-                    Some(consumer) => retention::consumer_read_guard(root, &path, &consumer),
-                    None => retention::read_guard(root, &path),
-                };
-                retain_read(&mut self.reads, &mut self.next_read, guard).map(|token| json!(token))
-            }
+            Action::Read { path, consumer } => read(self, &path, ReadSource::Direct(consumer)),
             Action::Scope { path, inputs } => start_scope(
                 &self.open,
                 &mut self.scopes,
@@ -1233,14 +1351,7 @@ impl Publications {
                     .retain_diagnostic_path(&path)?;
                 Ok(Value::Null)
             }
-            Action::ReadSelected { path, slot } => {
-                let guard = retention::consumer_read_guard(
-                    root,
-                    &path,
-                    &retention::current_report_role(&slot),
-                );
-                retain_read(&mut self.reads, &mut self.next_read, guard).map(|token| json!(token))
-            }
+            Action::ReadSelected { path, slot } => read(self, &path, ReadSource::ReportSlot(slot)),
             Action::ReleaseRead { token } => {
                 release_read(&mut self.reads, &mut self.slots, token).map(|()| Value::Null)
             }

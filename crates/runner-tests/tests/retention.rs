@@ -12748,6 +12748,92 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
 }
 
 #[test]
+fn publication_session_reads_expired_original_only_through_its_existing_owners() {
+    if !isolated_capability_test(
+        "publication_session_reads_expired_original_only_through_its_existing_owners",
+    ) {
+        return;
+    }
+    let host = deadline_host();
+    let root = host.path();
+    let path = ".chrono-harness/state/fixtures/expired-report";
+    let bytes = b"sealed report";
+    fs::write(root.join(path), bytes).unwrap();
+    let inventory = inventory(root);
+    let report = inventory.begin("fixture", path, json!(null)).unwrap();
+    let id = report.id().to_owned();
+    report.complete_sealed(json!({"exit_code":0})).unwrap();
+    let owner = "explicit-owner";
+    inventory
+        .reference(owner, std::slice::from_ref(&id))
+        .unwrap();
+
+    let slot = "unit/check.json";
+    let near_slot = "unit/check-next.json";
+    let publication = |action| json!({"operation":"publication","action":action});
+    assert_eq!(
+        session_replies(
+            root,
+            &[
+                publication(json!({"kind":"reference","slot":slot,"path":path,"inputs":[]})),
+                publication(json!({"kind":"settle","slot":slot,"path":path})),
+            ],
+        ),
+        vec![Ok(Value::Null), Ok(Value::Null)]
+    );
+
+    let snapshot = ledger(root);
+    let mut original = snapshot["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(original["manifest"]["sealed"], true);
+    original["lifetime"] = json!({"created_at":1,"deadline":2});
+    original["expires"] = json!(2);
+    retention_state::replace_output(root, &original);
+    let expired = ledger(root);
+    let read = |consumer: Option<&str>| {
+        publication(json!({"kind":"read","path":path,"consumer":consumer}))
+    };
+    let selected =
+        |slot: &str| publication(json!({"kind":"read-selected","path":path,"slot":slot}));
+    let release = |token| publication(json!({"kind":"release-read","token":token}));
+    let missing_owner = Err("existing retention consumer unavailable".to_owned());
+    assert_eq!(
+        session_replies(
+            root,
+            &[
+                json!({"operation":"explicit-read-scopes"}),
+                read(None),
+                read(Some("wrong-owner")),
+                selected(near_slot),
+                read(Some(owner)),
+                selected(slot),
+                release(1),
+                release(2),
+            ],
+        ),
+        vec![
+            Ok(Value::Null),
+            Err(format!(
+                "output creation deadline closed: {id}; transfer valuable bytes and consumers before expiry"
+            )),
+            missing_owner.clone(),
+            missing_owner,
+            Ok(json!(1)),
+            Ok(json!(2)),
+            Ok(Value::Null),
+            Ok(Value::Null),
+        ]
+    );
+    assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
+    assert_eq!(ledger(root), expired);
+}
+
+#[test]
 fn publication_session_scope_hands_off_only_the_selected_publications_inputs() {
     if !isolated_capability_test(
         "publication_session_scope_hands_off_only_the_selected_publications_inputs",
