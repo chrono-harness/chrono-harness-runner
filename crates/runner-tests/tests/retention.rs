@@ -12691,6 +12691,7 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
         settle(&new.path),
         close("release-read", 1),
         close("end-scope", 2),
+        close("end-scope", 2),
         close("release-read", 1),
         settle(&old.path),
         json!({"kind":"read","path":new.path}),
@@ -12714,6 +12715,8 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
         .collect();
     assert_eq!(replies[1], Err("report slot already open".into()));
     assert_eq!(replies[2], Err("read capability is not active".into()));
+    assert_eq!(replies[6], Err("read scope is not active".into()));
+    assert_eq!(replies[12], Err("read scope is not active".into()));
     let ok = |value: Value| Some(value);
     assert_eq!(
         replies.into_iter().map(Result::ok).collect::<Vec<_>>(),
@@ -12730,6 +12733,7 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
             ok(Value::Null),
             ok(Value::Null),
             ok(Value::Null),
+            None,
             None,
             None,
             ok(json!(3)),
@@ -14857,6 +14861,58 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
         .unwrap();
     assert_eq!(round["accounting_errors"], json!([]), "{round}");
     assert!(!root.join(path).exists(), "{round}");
+}
+
+#[test]
+fn publication_completion_failure_consumes_only_the_exact_open_path() {
+    if !isolated_capability_test("publication_completion_failure_consumes_only_the_exact_open_path")
+    {
+        return;
+    }
+    let host = host(256, 16);
+    let root = host.path();
+    let failed = ".chrono-harness/state/fixtures/first";
+    let neighbor = ".chrono-harness/state/fixtures/first-next";
+    let near = format!("{failed}/.");
+    let publication = |action| json!({"operation":"publication","action":action});
+    let create = |path: &str| {
+        publication(
+            json!({"kind":"create-at","path":path,"producer":"fixture","directory":false,"outcome":null}),
+        )
+    };
+    let complete = |path: &str, outcome: Value| {
+        publication(json!({"kind":"complete","path":path,"outcome":outcome}))
+    };
+    let close = |path: &str| publication(json!({"kind":"close","path":path}));
+    let oversized = json!("x".repeat(16_384));
+    let missing = Err("no active publication".to_owned());
+    assert_eq!(
+        session_replies(
+            root,
+            &[
+                create(failed),
+                create(neighbor),
+                complete(&near, oversized.clone()),
+                close(&near),
+                complete(failed, oversized),
+                complete(failed, Value::Null),
+                close(neighbor),
+                close(neighbor),
+            ],
+        ),
+        vec![
+            Ok(json!(true)),
+            Ok(json!(true)),
+            missing.clone(),
+            missing.clone(),
+            Err("output outcome metadata bound".into()),
+            missing.clone(),
+            Ok(Value::Null),
+            missing,
+        ]
+    );
+    assert!(root.join(failed).is_file());
+    assert!(root.join(neighbor).is_file());
 }
 
 #[test]
