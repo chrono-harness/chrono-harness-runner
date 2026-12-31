@@ -55,11 +55,11 @@ pub use short_console::{display_operation, original_locator};
 
 verus! {
 
-pub(crate) open spec fn locale_is_set(value: Option<String>) -> bool {
+pub open spec fn locale_is_set(value: Option<String>) -> bool {
     value is Some && value->Some_0@.len() != 0
 }
 
-pub(crate) open spec fn chinese_locale(bytes: Seq<u8>) -> bool {
+pub open spec fn chinese_locale(bytes: Seq<u8>) -> bool {
     bytes == "zh".spec_bytes() || bytes == "zh-CN".spec_bytes()
         || (bytes.len() >= 5 && bytes.take(5) == "zh_CN".spec_bytes())
 }
