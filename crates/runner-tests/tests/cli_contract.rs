@@ -2600,26 +2600,29 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         dir.path().join("chrono-harness"),
     )
     .unwrap();
-    let mut consumer = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
-        .arg("check-invocation-v1")
-        .current_dir(dir.path())
-        .env(selector, "ci")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+    let query = |request: &Value, admit_entry: bool| {
+        let mut consumer = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+            .arg("check-invocation-v1")
+            .current_dir(dir.path())
+            .env(selector, "ci")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(
+            consumer.stdin.take().unwrap(),
+            &json!({
+                "mode": "scoped-request",
+                "request": request,
+                "config": config,
+                "admit_entry": admit_entry,
+            }),
+        )
         .unwrap();
-    serde_json::to_writer(
-        consumer.stdin.take().unwrap(),
-        &json!({
-            "mode": "scoped-request",
-            "request": report["request"],
-            "config": config,
-            "admit_entry": true,
-        }),
-    )
-    .unwrap();
-    let checked = consumer.wait_with_output().unwrap();
+        consumer.wait_with_output().unwrap()
+    };
+    let checked = query(&report["request"], true);
     assert!(
         checked.status.success(),
         "{}",
@@ -2629,6 +2632,35 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         serde_json::from_slice::<Value>(&checked.stdout).unwrap(),
         Value::Null
     );
+
+    let rejects = |request: &Value, stderr: &[u8]| {
+        let output = query(request, true);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(output.stderr, stderr);
+    };
+    let accepts = |request: &Value, admit_entry| {
+        let output = query(request, admit_entry);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(output.stdout, b"null");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    };
+
+    let mut changed = report["request"].clone();
+    let argv = std::mem::replace(&mut changed["observations"]["entry"]["argv"], json!([]));
+    let preparation = changed["observations"]["preparation"]
+        .as_object_mut()
+        .unwrap()
+        .remove("request")
+        .unwrap();
+    rejects(&changed, b"E_ROUTE_MISSING: canonical argv differs\n");
+    accepts(&changed, false);
+    changed["observations"]["entry"]["argv"] = argv;
+    rejects(&changed, b"missing short preparation request\n");
+    changed["observations"]["preparation"]["request"] = preparation;
+    assert_eq!(changed, report["request"]);
+    accepts(&changed, true);
+
     let judge = &report["judge"];
     for (field, digest) in [
         ("stdout_original", judge["stdout_sha256"].as_str().unwrap()),
