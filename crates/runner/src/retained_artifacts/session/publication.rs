@@ -1,9 +1,13 @@
 //! Producer-held directories with optional host adoption. Reads and publication capabilities
 //! remain in the same session as reference updates and admission.
+#[cfg(verus_keep_ghost)]
+use std::collections::BTreeMap;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::cmp::OrdSpec;
 
 #[cfg(verus_keep_ghost)]
 use super::identifiers;
@@ -59,6 +63,72 @@ fn read_token_boundaries_preserve_the_last_issued_value() {
     assert(last == Ok::<u64, &str>(u64::MAX) && issued == u64::MAX);
     let exhausted = next_token(&mut issued);
     assert(exhausted == Err::<u64, &str>("read id exhausted") && issued == u64::MAX);
+}
+
+/// Match the requested text against the session's registered keys, borrowing the live value.
+fn active<'a, V>(open: &'a BTreeMap<String, V>, path: &String) -> (out: Result<&'a V, String>)
+    requires
+        vstd::laws_cmp::obeys_cmp::<String>(),
+        vstd::std_specs::btree::btree_map_inv(open),
+    ensures match out {
+        Ok(value) => exists|key: String| #[trigger] open@.contains_key(key)
+            && key@ == path@ && *value == open@[key],
+        Err(error) => error@ == "no active publication at "@ + path@
+            && forall|key: String| #[trigger] open@.contains_key(key) ==> key@ != path@,
+    },
+{
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
+    let found = open.get::<String>(path);
+    assert(vstd::std_specs::btree::btree_map_get_ensures(open, path, found));
+    match found {
+        Some(value) => {
+            proof {
+                let key = choose|key: String| #[trigger] open@.contains_key(key)
+                    && path.cmp_spec(&key) is Equal && open@[key] == *value;
+                assert(key@ == path@);
+            }
+            Ok(value)
+        },
+        None => {
+            assert forall|key: String| #[trigger] open@.contains_key(key) implies key@ != path@ by {
+                assert(!(path.cmp_spec(&key) is Equal));
+            }
+            let mut error = "no active publication at ".to_string();
+            error.push_str(path.as_str());
+            Err(error)
+        },
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn active_publications_borrow_the_matching_entry_and_preserve_missing_text()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+{
+    proof {
+        reveal_strlit("a");
+        reveal_strlit("ab");
+        reveal_strlit("a/.");
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    let mut entries = BTreeMap::new();
+    let a = "a".to_string();
+    let ab = "ab".to_string();
+    let alias = "a/.".to_string();
+    entries.insert(a.clone(), 1u8);
+    entries.insert(ab.clone(), 2u8);
+    let first = active(&entries, &a);
+    let second = active(&entries, &ab);
+    let missing = active(&entries, &alias);
+    assert(first is Ok && *first->Ok_0 == 1);
+    assert(second is Ok && *second->Ok_0 == 2);
+    assert(missing is Err && missing->Err_0@ == "no active publication at "@ + "a/."@);
 }
 }
 
@@ -249,11 +319,6 @@ impl Publications {
         Ok(json!(token))
     }
 
-    fn active(&self, path: &str) -> Result<&Publication, String> {
-        self.open
-            .get(path)
-            .ok_or_else(|| format!("no active publication at {path}"))
-    }
     pub(super) fn apply(
         &mut self,
         root: &Path,
@@ -341,13 +406,13 @@ impl Publications {
                 Ok(json!(adopted))
             }
             Action::CheckLength { path, length } => {
-                self.active(&path)?.check_length(length)?;
+                active(&self.open, &path)?.check_length(length)?;
                 Ok(Value::Null)
             }
             Action::HardLink { path, source, name } => {
                 crate::relative_path(&name)?;
                 let destination = no_symlink_parents(root, &format!("{path}/{name}"))?;
-                self.active(&path)?.hard_link_file(&source, &destination)?;
+                active(&self.open, &path)?.hard_link_file(&source, &destination)?;
                 Ok(Value::Null)
             }
             Action::Read { path, consumer } => {
@@ -360,10 +425,10 @@ impl Publications {
             Action::Scope { path, inputs } => {
                 let scope = match verified_release::publication_read_scope(path, inputs) {
                     PublicationReadScope::Inputs(path) => {
-                        retention::publication_read_scope(self.active(&path)?)?
+                        retention::publication_read_scope(active(&self.open, &path)?)?
                     }
                     PublicationReadScope::Output(path) => {
-                        retention::published_output_scope(self.active(&path)?)?
+                        retention::published_output_scope(active(&self.open, &path)?)?
                     }
                     PublicationReadScope::RootInputs => retention::read_scope(root)?,
                     PublicationReadScope::MissingOutput => {
@@ -386,7 +451,7 @@ impl Publications {
             Action::CreateMember { path, name } => {
                 crate::relative_path(&name)?;
                 let destination = no_symlink_parents(root, &format!("{path}/{name}"))?;
-                self.active(&path)?.create_directory(&destination)?;
+                active(&self.open, &path)?.create_directory(&destination)?;
                 Ok(Value::Null)
             }
             Action::Enroll {
@@ -431,29 +496,28 @@ impl Publications {
             }
             Action::ReserveContent { path, length } => {
                 let target = no_symlink_parents(root, &path)?;
-                self.active(&path)?.reserve_external_file(&target, length)?;
+                active(&self.open, &path)?.reserve_external_file(&target, length)?;
                 Ok(json!(target))
             }
             Action::ReserveWrite { path, name, length } => {
                 crate::relative_path(&name)?;
                 let destination = no_symlink_parents(root, &format!("{path}/{name}"))?;
-                self.active(&path)?
-                    .reserve_external_file(&destination, length)?;
+                active(&self.open, &path)?.reserve_external_file(&destination, length)?;
                 Ok(json!(destination))
             }
             Action::Copy { path, source, name } => {
                 crate::relative_path(&name)?;
                 let destination = no_symlink_parents(root, &format!("{path}/{name}"))?;
-                retention::copy_adopted(Some(self.active(&path)?), &source, &destination)?;
+                retention::copy_adopted(Some(active(&self.open, &path)?), &source, &destination)?;
                 Ok(Value::Null)
             }
             Action::AcceptConsumer { path, consumer } => {
-                self.active(&path)?.accept_consumer(&consumer)?;
+                active(&self.open, &path)?.accept_consumer(&consumer)?;
                 Ok(Value::Null)
             }
-            Action::ProtectConsumer { path, consumer } => {
-                Ok(json!(self.active(&path)?.protect_consumer(&consumer)?))
-            }
+            Action::ProtectConsumer { path, consumer } => Ok(json!(
+                active(&self.open, &path)?.protect_consumer(&consumer)?
+            )),
             Action::Reference { slot, path, inputs } => {
                 self.reference(root, slot, path, &inputs, false)
             }

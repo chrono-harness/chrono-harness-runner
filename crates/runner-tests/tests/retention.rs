@@ -14579,12 +14579,22 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
         let created=query(collection(json!({"kind":"create","parent":".chrono-harness/state/fixtures","prefix":"inv-","producer":"fixture","consumer_prefix":"publication-recheck","outcome":null}))).unwrap();
         assert_eq!(created["adopted"], true);
         let directory = created["path"].as_str().unwrap();
-        assert!(
-            query(collection(
-                json!({"kind":"create-member","path":directory,"name":"../outside"})
-            ))
-            .is_err()
+        let alias = format!("{directory}/.");
+        let check_length =
+            |path: &str| collection(json!({"kind":"check-length","path":path,"length":0}));
+        assert_eq!(
+            query(check_length(&alias)),
+            Err(format!("no active publication at {alias}"))
         );
+        assert_eq!(query(check_length(directory)), Ok(Value::Null));
+        for parent in [directory, alias.as_str()] {
+            assert_eq!(
+                query(collection(
+                    json!({"kind":"create-member","path":parent,"name":"../outside"})
+                )),
+                Err("invalid relative path: \"../outside\"".into())
+            );
+        }
         query(collection(
             json!({"kind":"create-member","path":directory,"name":"first"}),
         ))
@@ -14600,12 +14610,13 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
         .unwrap();
         let member = format!("{directory}/first/data");
         assert_eq!(query(fact(json!({"action":"member","producer":"fixture","path":directory,"member":member,"sha256":chrono_harness::sha256(&[0xff]),"length":1}))).unwrap(), true);
-        assert!(
+        assert_eq!(
             query(collection(
                 json!({"kind":"create-member","path":directory,"name":"late"})
-            ))
-            .is_err()
+            )),
+            Err(format!("no active publication at {directory}"))
         );
+        assert!(!root.join(directory).join("late").exists());
         let begun = query(json!({"operation":"begin-directory","producer":"fixture","path":path,"reference":"reader","intent":{"dispatch":true},"rooted":true})).unwrap();
         let id = begun["id"].as_str().unwrap();
         // Replace only the temporary fixture's lease entry. The open descriptor
