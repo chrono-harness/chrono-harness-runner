@@ -444,6 +444,43 @@ fn local_preparation_checks_the_origin_before_reading_registered_files() {
     expect_true(policy::validate_local_preparation("local", true, true, unread).is_err());
 }
 
+#[cfg(verus_keep_ghost)]
+fn scoped_invocation_keeps_the_first_error_and_the_same_request() {
+    use policy::invocation_query::admit_scoped_request;
+
+    let request = (7u8, 11u8);
+    let argv = 23u8;
+    let config = 41u8;
+    let unread = |_: &(u8, u8), _: &u8| -> Result<(), u8> requires false, { panic!() };
+    let resolve = |seen: &(u8, u8), args: &u8| -> (out: Result<(), u8>)
+        requires *seen == request, *args == argv,
+        ensures out == Ok::<(), u8>(()),
+    { Ok(()) };
+    let bad_entry = |seen: &(u8, u8), args: &u8| -> (out: Result<(), u8>)
+        requires *seen == request, *args == argv,
+        ensures out == Err::<(), u8>(17),
+    { Err(17) };
+    let bad_preparation = |seen: &(u8, u8), cfg: &u8| -> (out: Result<(), u8>)
+        requires *seen == request, *cfg == config,
+        ensures out == Err::<(), u8>(29),
+    { Err(29) };
+    let validate = |seen: &(u8, u8), cfg: &u8| -> (out: Result<(), u8>)
+        requires *seen == request, *cfg == config,
+        ensures out == Ok::<(), u8>(()),
+    { Ok(()) };
+
+    let disabled = admit_scoped_request(false, true, &request, &argv, &config, unread, unread);
+    assert(disabled == Ok::<(), u8>(()));
+    let non_short = admit_scoped_request(true, false, &request, &argv, &config, resolve, unread);
+    assert(non_short == Ok::<(), u8>(()));
+    let first = admit_scoped_request(true, true, &request, &argv, &config, bad_entry, unread);
+    assert(first == Err::<(), u8>(17));
+    let second = admit_scoped_request(true, true, &request, &argv, &config, resolve, bad_preparation);
+    assert(second == Err::<(), u8>(29));
+    let accepted = admit_scoped_request(true, true, &request, &argv, &config, resolve, validate);
+    assert(accepted == Ok::<(), u8>(()));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn request_header_selector_and_profile_precedence() {
     proof { reveal_strlit("local"); reveal_strlit("ci"); reveal_strlit("other");
