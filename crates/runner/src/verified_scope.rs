@@ -131,6 +131,26 @@ impl PartialEq for Scope {
 impl Eq for Scope {}
 
 impl Scope {
+    /// A report takes the branch for this scope and passes its original field.
+    pub(crate) fn dispatch_report_path<U, C>(&self, unit_report: U, collection_report: C)
+        -> (out: Result<String, String>)
+        where U: FnOnce(&String) -> Result<String, String>,
+            C: FnOnce(&String) -> Result<String, String>,
+        requires match self {
+            Self::Unit { unit } => unit_report.requires((unit,)),
+            Self::Collect { manifest } => collection_report.requires((manifest,)),
+        },
+        ensures match self {
+            Self::Unit { unit } => unit_report.ensures((unit,), out),
+            Self::Collect { manifest } => collection_report.ensures((manifest,), out),
+        },
+    {
+        match self {
+            Self::Unit { unit } => unit_report(unit),
+            Self::Collect { manifest } => collection_report(manifest),
+        }
+    }
+
     pub fn short_argv(&self) -> (args: Vec<String>)
         ensures match self {
             Self::Unit { unit } => args.len() == 2

@@ -275,6 +275,41 @@ pub fn collection_limit(value: Option<u64>) -> (valid: bool)
     match value { Some(bytes) => bytes > 0 && bytes <= 64 * 1024 * 1024, None => false }
 }
 
+fn full_unit_schema(version: Option<u64>) -> (enabled: bool)
+    ensures enabled == (version == Some(3u64) || version == Some(4u64) || version == Some(5u64)),
+{
+    matches!(version, Some(3 | 4 | 5))
+}
+
+fn full_unit_limits<F: Fn(&str) -> Option<u64>>(read: F) -> (out: Result<(), &'static str>)
+    requires
+        read.requires(("manifest_bytes",)),
+        read.requires(("report_bytes",)),
+    ensures exists|manifest: Option<u64>|
+        #[trigger] read.ensures(("manifest_bytes",), manifest)
+        && if !(manifest is Some && 1 <= manifest->Some_0 <= 67108864) {
+            out == Err::<(), &str>("invalid execution_units limit manifest_bytes")
+        } else {
+            exists|report: Option<u64>| #[trigger] read.ensures(("report_bytes",), report)
+                && if !(report is Some && 1 <= report->Some_0 <= 67108864) {
+                    out == Err::<(), &str>("invalid execution_units limit report_bytes")
+                } else { out == Ok::<(), &str>(()) }
+        },
+{
+    let manifest = read("manifest_bytes");
+    assert(read.ensures(("manifest_bytes",), manifest));
+    if !collection_limit(manifest) {
+        return Err("invalid execution_units limit manifest_bytes");
+    }
+    let report = read("report_bytes");
+    assert(read.ensures(("report_bytes",), report));
+    if !collection_limit(report) {
+        Err("invalid execution_units limit report_bytes")
+    } else {
+        Ok(())
+    }
+}
+
 /// Both the configured collection and each registered unit must have at least one member.
 pub fn nonempty_registration(count: usize) -> (ok: bool)
     ensures ok == (count > 0),
@@ -771,11 +806,10 @@ pub fn report_paths(profile: &serde_json::Value, evidence: Option<&str>) -> Resu
 pub fn full_execution_units(
     profile: &serde_json::Value,
 ) -> Result<Option<serde_json::Value>, String> {
-    if !matches!(
+    if !full_unit_schema(
         profile
             .get("schema_version")
             .and_then(serde_json::Value::as_u64),
-        Some(3 | 4 | 5)
     ) {
         return Ok(None);
     }
@@ -810,11 +844,7 @@ pub fn full_execution_units(
         .ok_or("execution_units.collection_limits missing")?;
     let limits: BTreeMap<String, u64> = serde_json::from_value(collection_limits.clone())
         .map_err(|e| format!("invalid execution_units.collection_limits: {e}"))?;
-    for key in ["manifest_bytes", "report_bytes"] {
-        if !collection_limit(limits.get(key).copied()) {
-            return Err(format!("invalid execution_units limit {key}"));
-        }
-    }
+    full_unit_limits(|key| limits.get(key).copied())?;
     for (unit_id, unit) in &units {
         id(unit_id)?;
         if !nonempty_registration(unit.tests.len()) {
@@ -925,65 +955,90 @@ fn unit_scope_report<D, I, R>(schema: &str, unit: &String, decode: D, invalid: I
     Ok(row.report_path.clone())
 }
 
-/// Obtain every unit path before validating the manifest and publication set.
-fn collect_scope_report<'a, D, C>(schema: &str, manifest: &'a str, report: &'a str, read: D, check: C)
-    -> (out: Result<String, String>)
+/// Stop at the first invalid field. Validate the manifest only after the entire stream succeeds.
+fn collect_scope_report<'a, I, D, N, C>(
+    schema: &str, manifest: &'a str, report: &'a str, read: D, next: N, check: C,
+    #[cfg(verus_keep_ghost)] Ghost(remaining): Ghost<spec_fn(I) -> Seq<Option<&'a str>>>,
+) -> (out: Result<String, String>)
     where
-        D: FnOnce() -> Option<Vec<Option<&'a str>>>,
+        D: FnOnce() -> Option<(I, usize)>,
+        N: Fn(I) -> (I, Option<&'a str>),
         C: FnOnce(&'a str, &'a str, Vec<String>) -> Result<(), String>,
     requires
         read.requires(()),
+        forall|start: I, len: usize| #[trigger] read.ensures((), Some((start, len)))
+            ==> remaining(start).len() == len,
+        forall|cursor: I| remaining(cursor).len() > 0 ==> #[trigger] next.requires((cursor,)),
+        forall|cursor: I, tail: I, path: Option<&'a str>|
+            #[trigger] next.ensures((cursor,), (tail, path)) && remaining(cursor).len() > 0
+            ==> path == remaining(cursor)[0] && remaining(tail) == remaining(cursor).skip(1),
         forall|paths: Vec<String>| check.requires((manifest, report, paths)),
     ensures if schema@ != PROFILE@ {
         out is Err && out->Err_0@ == "unit/collect selection requires chrono-ci-check/v3"@
-    } else { exists|observed: Option<Vec<Option<&'a str>>>|
+    } else { exists|observed: Option<(I, usize)>|
         #[trigger] read.ensures((), observed) && match observed {
             None => out is Err && out->Err_0@ == "unit definitions"@,
-            Some(fields) => if exists|i: int| 0 <= i < fields.len()
-                && (#[trigger] fields@[i]) is None {
-                out is Err && out->Err_0@ == "unit report path"@
-            } else {
-                exists|paths: Vec<String>, checked: Result<(), String>|
-                    paths.len() == fields.len()
-                    && (forall|i: int| 0 <= i < paths.len() ==> (#[trigger] paths@[i])@
-                        == fields@[i]->Some_0@)
-                    && #[trigger] check.ensures((manifest, report, paths), checked)
-                    && match checked {
-                        Err(error) => out == Err::<String, String>(error),
-                        Ok(()) => out is Ok && out->Ok_0@ == report@,
-                    }
+            Some((start, len)) => {
+                let fields = remaining(start);
+                if exists|i: int| 0 <= i < len && (#[trigger] fields[i]) is None {
+                    out is Err && out->Err_0@ == "unit report path"@
+                } else {
+                    exists|paths: Vec<String>, checked: Result<(), String>|
+                        paths.len() == len
+                        && (forall|i: int| 0 <= i < paths.len() ==> (#[trigger] paths@[i])@
+                            == fields[i]->Some_0@)
+                        && #[trigger] check.ensures((manifest, report, paths), checked)
+                        && match checked {
+                            Err(error) => out == Err::<String, String>(error),
+                            Ok(()) => out is Ok && out->Ok_0@ == report@,
+                        }
+                }
             },
         } },
 {
     admit_report_schema(schema)?;
     let observed = read();
     assert(read.ensures((), observed));
-    let Some(fields) = observed else {
+    let Some((mut cursor, len)) = observed else {
         return Err("unit definitions".to_string());
     };
+    let ghost start = cursor;
+    let ghost fields = remaining(start);
     let mut paths: Vec<String> = Vec::new();
     let mut i = 0;
-    while i < fields.len()
+    while i < len
         invariant
-            schema@ == PROFILE@, i <= fields.len(), paths.len() == i, read.ensures((), Some(fields)),
+            schema@ == PROFILE@, i <= len, paths.len() == i,
+            read.ensures((), Some((start, len))), fields == remaining(start), fields.len() == len,
+            remaining(cursor) == fields.skip(i as int),
+            forall|state: I| remaining(state).len() > 0 ==> #[trigger] next.requires((state,)),
+            forall|state: I, tail: I, path: Option<&'a str>|
+                #[trigger] next.ensures((state,), (tail, path)) && remaining(state).len() > 0
+                ==> path == remaining(state)[0] && remaining(tail) == remaining(state).skip(1),
             forall|paths: Vec<String>| check.requires((manifest, report, paths)),
-            forall|j: int| 0 <= j < i ==> (#[trigger] fields@[j]) is Some,
-            forall|j: int| 0 <= j < i ==> (#[trigger] paths@[j])@ == fields@[j]->Some_0@,
-        decreases fields.len() - i,
+            forall|j: int| 0 <= j < i ==> (#[trigger] fields[j]) is Some,
+            forall|j: int| 0 <= j < i ==> (#[trigger] paths@[j])@ == fields[j]->Some_0@,
+        decreases len - i,
     {
-        let Some(path) = fields[i] else {
-            assert(fields@[i as int] is None);
+        let before = cursor;
+        let (tail, field) = next(before);
+        assert(next.ensures((before,), (tail, field)));
+        assert(field == fields[i as int]);
+        let Some(path) = field else {
             return Err("unit report path".to_string());
         };
-        assert(fields@[i as int] == Some(path));
         let ghost previous = paths@;
         paths.push(path.to_string());
         assert forall|j: int| 0 <= j <= i implies
-            (#[trigger] paths@[j])@ == fields@[j]->Some_0@ by {
+            (#[trigger] paths@[j])@ == fields[j]->Some_0@ by {
             if j < i {
                 assert(paths@[j] == previous[j]);
             }
         }
+        proof {
+            fields.lemma_seq_skip_skip(i as int);
+        }
+        cursor = tail;
         i += 1;
     }
     let checked = check(manifest, report, paths);
@@ -1001,30 +1056,36 @@ impl Scope {
         self.profile_argv(profile["schema_version"].as_i64())
     }
 
+    // verus-boundary 5d19f6b2757cc466ea241d4743e7b05330a528489fe404b874e6cc554d37ac31 Bind the verified Scope branches to full JSON unit decoding or ordered borrowed paths, and supply the native path checks.
     pub fn report_path(&self, c: &CheckConfig) -> Result<String, String> {
-        match self {
-            Self::Unit { unit } => unit_scope_report(
-                &c.schema,
-                unit,
-                || serde_json::from_value(c.policy["units"].clone()).map_err(|e| e.to_string()),
-                |bad| invalid_id(bad),
-                relative_path,
-            ),
-            Self::Collect { manifest } => collect_scope_report(
-                &c.schema,
-                manifest,
-                &c.report_path,
-                || {
-                    c.policy["units"].as_object().map(|units| {
-                        units
-                            .values()
-                            .map(|unit| unit["report_path"].as_str())
-                            .collect()
-                    })
-                },
-                |manifest, report, paths| validate_collection_paths(manifest, report, &paths),
-            ),
-        }
+        self.dispatch_report_path(
+            |unit| {
+                unit_scope_report(
+                    &c.schema,
+                    unit,
+                    || serde_json::from_value(c.policy["units"].clone()).map_err(|e| e.to_string()),
+                    |bad| invalid_id(bad),
+                    relative_path,
+                )
+            },
+            |manifest| {
+                collect_scope_report(
+                    &c.schema,
+                    manifest,
+                    &c.report_path,
+                    || {
+                        c.policy["units"]
+                            .as_object()
+                            .map(|units| (units.values(), units.len()))
+                    },
+                    |mut rows| {
+                        let path = rows.next().and_then(|row| row["report_path"].as_str());
+                        (rows, path)
+                    },
+                    |manifest, report, paths| validate_collection_paths(manifest, report, &paths),
+                )
+            },
+        )
     }
 }
 
