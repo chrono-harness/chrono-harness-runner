@@ -8,6 +8,8 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use super::identifiers;
 #[cfg(verus_keep_ghost)]
+use super::next_observation;
+#[cfg(verus_keep_ghost)]
 use super::recovery_text;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
@@ -28,6 +30,36 @@ pub fn report_settlement(adopted: bool, held_original: Option<&str>, original: &
         None => if adopted { ReportSettlement::Reject } else { ReportSettlement::Unmanaged },
     }
 }
+
+fn next_token(issued: &mut u64) -> (result: Result<u64, &'static str>)
+    ensures
+        if *old(issued) < u64::MAX {
+            *final(issued) as int == *old(issued) as int + 1
+                && result == Ok::<u64, &str>(*final(issued))
+        } else {
+            *final(issued) == *old(issued)
+                && result == Err::<u64, &str>("read id exhausted")
+        },
+{
+    let Some(next) = next_observation(*issued) else {
+        return Err("read id exhausted");
+    };
+    *issued = next;
+    Ok(next)
+}
+
+#[cfg(verus_keep_ghost)]
+fn read_token_boundaries_preserve_the_last_issued_value() {
+    let mut issued = 0u64;
+    let first = next_token(&mut issued);
+    assert(first == Ok::<u64, &str>(1) && issued == 1);
+
+    let mut issued = u64::MAX - 1;
+    let last = next_token(&mut issued);
+    assert(last == Ok::<u64, &str>(u64::MAX) && issued == u64::MAX);
+    let exhausted = next_token(&mut issued);
+    assert(exhausted == Err::<u64, &str>("read id exhausted") && issued == u64::MAX);
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -35,7 +67,7 @@ use super::*;
 #[cfg(not(verus_keep_ghost))]
 use crate::ownership::Lease;
 #[cfg(not(verus_keep_ghost))]
-use crate::verified_release::{self, PublicationReadScope};
+use crate::verified_release::{self, PublicationReadScope, next_observation};
 #[cfg(not(verus_keep_ghost))]
 use serde::Deserialize;
 #[cfg(not(verus_keep_ghost))]
@@ -174,15 +206,9 @@ pub(super) struct Publications {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Publications {
-    fn next_token(&mut self) -> Result<u64, String> {
-        self.next_read =
-            verified_release::next_observation(self.next_read).ok_or("read id exhausted")?;
-        Ok(self.next_read)
-    }
-
     fn retain_read(&mut self, guard: Option<Lease>) -> Result<Value, String> {
         if let Some(guard) = guard {
-            let token = self.next_token()?;
+            let token = next_token(&mut self.next_read)?;
             self.reads
                 .insert(token, ReadLease::Original { _guard: guard });
             Ok(json!(token))
@@ -205,7 +231,7 @@ impl Publications {
             return Ok(Value::Null);
         };
         let token = if held_by_reader {
-            let token = self.next_token()?;
+            let token = next_token(&mut self.next_read)?;
             self.reads
                 .insert(token, ReadLease::ReportSlot(slot.clone()));
             Some(token)
@@ -344,7 +370,7 @@ impl Publications {
                         return Err("output scope requires a publication".into());
                     }
                 };
-                let token = self.next_token()?;
+                let token = next_token(&mut self.next_read)?;
                 self.scopes.insert(token, scope);
                 Ok(json!(token))
             }
