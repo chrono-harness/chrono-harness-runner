@@ -394,6 +394,59 @@ proof fn identify_slot<V>(entries: &BTreeMap<String, V>, text: &String, key: Str
     assert(stored == key);
 }
 
+/// Admit the member before borrowing its owner and dispatching the write.
+fn write_member<'a, P, R, A, D, N, T, F>(
+    open: &'a BTreeMap<String, P>, root: R, path: &String, name: &String, argument: A,
+    check_name: N, resolve: T, write: F,
+) -> (out: Result<D, String>)
+    where N: FnOnce(&String) -> Result<(), String>, T: FnOnce(R, &String, &String) -> Result<D, String>,
+        F: FnOnce(&'a P, &D, A) -> Result<(), String>,
+    requires
+        vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(open),
+        check_name.requires((name,)),
+        check_name.ensures((name,), Ok::<(), String>(())) ==> resolve.requires((root, path, name)),
+        forall|publication: &'a P, target: &D|
+            check_name.ensures((name,), Ok::<(), String>(()))
+                && resolve.ensures((root, path, name), Ok::<D, String>(*target))
+                && slot_occupied(open@, *path) && *publication == open@[slot_key(open@, *path)]
+            ==> write.requires((publication, target, argument)),
+    ensures
+        exists|checked: Result<(), String>| #[trigger] check_name.ensures((name,), checked)
+            && match checked {
+                Err(error) => out == Err::<D, String>(error),
+                Ok(()) => exists|resolved: Result<D, String>| #[trigger] resolve.ensures((root, path, name), resolved)
+                    && match resolved {
+                        Err(error) => out == Err::<D, String>(error),
+                        Ok(target) => if slot_occupied(open@, *path) {
+                            exists|publication: &'a P, effect: Result<(), String>|
+                                #[trigger] write.ensures((publication, &target, argument), effect)
+                                && *publication == open@[slot_key(open@, *path)]
+                                && match effect {
+                                    Err(error) => out == Err::<D, String>(error),
+                                    Ok(()) => out == Ok::<D, String>(target),
+                                }
+                        } else { out is Err && out->Err_0@ == "no active publication at "@ + path@ },
+                    },
+            },
+{
+    let checked = check_name(name);
+    assert(check_name.ensures((name,), checked));
+    checked?;
+    let resolved = resolve(root, path, name);
+    assert(resolve.ensures((root, path, name), resolved));
+    let target = resolved?;
+    let publication = active(open, path)?;
+    proof {
+        let stored = choose|key: String| #[trigger] open@.contains_key(key)
+            && key@ == path@ && open@[key] == *publication;
+        identify_slot(open, path, stored);
+    }
+    let effect = write(publication, &target, argument);
+    assert(write.ensures((publication, &target, argument), effect));
+    effect?;
+    Ok(target)
+}
+
 spec fn without_slot<V>(entries: Map<String, V>, text: String) -> Map<String, V> {
     if slot_occupied(entries, text) { entries.remove(slot_key(entries, text)) } else { entries }
 }
@@ -689,6 +742,60 @@ fn end_scope<S>(scopes: &mut BTreeMap<u64, S>, token: u64) -> (out: Result<(), S
         Some(_) => Ok(()),
         None => Err("read scope is not active".to_string()),
     }
+}
+
+#[cfg(verus_keep_ghost)]
+fn member_writes_preserve_the_first_failure_and_the_checked_target()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof {
+        reveal_strlit("a");
+        reveal_strlit("ab");
+        reveal_strlit("member");
+        reveal_strlit("../member");
+        reveal_strlit("bad name");
+        reveal_strlit("bad destination");
+    }
+    let mut open = BTreeMap::new();
+    let path = "a".to_string();
+    let near = "ab".to_string();
+    let name = "member".to_string();
+    let invalid = "../member".to_string();
+    let stored = path.clone();
+    let ghost key = stored;
+    let ghost other = near;
+    open.insert(stored, 7u8);
+    assert(open@ == Map::<String, u8>::empty().insert(key, 7u8));
+    open.insert(near, 8u8);
+    assert(open@ == Map::<String, u8>::empty().insert(key, 7u8).insert(other, 8u8));
+    assert(key@ == path@);
+    proof { identify_slot(&open, &path, key); }
+
+    let bad_name = write_member(&open, 1u8, &path, &invalid, 17u8,
+        |s: &String| -> (r: Result<(), String>) requires s@ == "../member"@,
+            ensures r is Err && r->Err_0@ == "bad name"@, { Err("bad name".to_string()) },
+        |_: u8, _: &String, _: &String| -> (r: Result<u8, String>) requires false, { Ok(0) },
+        |_: &u8, _: &u8, _: u8| -> (r: Result<(), String>) requires false, { Ok(()) });
+    assert(bad_name is Err && bad_name->Err_0@ == "bad name"@);
+
+    let valid_name = |s: &String| -> (r: Result<(), String>) requires s@ == "member"@,
+        ensures r == Ok::<(), String>(()), { Ok(()) };
+    let bad_destination = write_member(&open, 1u8, &path, &name, 17u8, valid_name,
+        |root: u8, path: &String, name: &String| -> (r: Result<u8, String>)
+            requires root == 1 && path@ == "a"@ && name@ == "member"@,
+            ensures r is Err && r->Err_0@ == "bad destination"@, { Err("bad destination".to_string()) },
+        |_: &u8, _: &u8, _: u8| -> (r: Result<(), String>) requires false, { Ok(()) });
+    assert(bad_destination is Err && bad_destination->Err_0@ == "bad destination"@);
+
+    let written = write_member(&open, 2u8, &path, &name, 19u8, valid_name,
+        |root: u8, path: &String, name: &String| -> (r: Result<u8, String>)
+            requires root == 2 && path@ == "a"@ && name@ == "member"@,
+            ensures r == Ok::<u8, String>(3), { Ok(3) },
+        |publication: &u8, target: &u8, size: u8| -> (r: Result<(), String>)
+            requires *publication == 7 && *target == 3 && size == 19,
+            ensures r == Ok::<(), String>(()), { Ok(()) });
+    assert(written == Ok::<u8, String>(3));
 }
 
 #[cfg(verus_keep_ghost)]
@@ -1202,6 +1309,10 @@ impl Publications {
         let acquire = |slot: &String, original: &String, inputs: &[String]| {
             retention::reference_report(root, slot, original, inputs, None)
         };
+        let check_member_name = |name: &String| crate::relative_path(name);
+        let member_destination = |root: &Path, path: &String, name: &String| {
+            no_symlink_parents(root, &format!("{path}/{name}"))
+        };
         let read = |publications: &mut Self, path: &String, source| {
             read_publication(
                 &mut publications.reads,
@@ -1292,12 +1403,17 @@ impl Publications {
                 active(&self.open, &path)?.check_length(length)?;
                 Ok(Value::Null)
             }
-            Action::HardLink { path, source, name } => {
-                crate::relative_path(&name)?;
-                let destination = no_symlink_parents(root, &format!("{path}/{name}"))?;
-                active(&self.open, &path)?.hard_link_file(&source, &destination)?;
-                Ok(Value::Null)
-            }
+            Action::HardLink { path, source, name } => write_member(
+                &self.open,
+                root,
+                &path,
+                &name,
+                &source,
+                check_member_name,
+                member_destination,
+                |publication, target, source| publication.hard_link_file(source, target),
+            )
+            .map(|_| Value::Null),
             Action::Read { path, consumer } => read(self, &path, ReadSource::Direct(consumer)),
             Action::Scope { path, inputs } => start_scope(
                 &self.open,
@@ -1323,12 +1439,17 @@ impl Publications {
                 acquire,
             )
             .map(|token| json!(token)),
-            Action::CreateMember { path, name } => {
-                crate::relative_path(&name)?;
-                let destination = no_symlink_parents(root, &format!("{path}/{name}"))?;
-                active(&self.open, &path)?.create_directory(&destination)?;
-                Ok(Value::Null)
-            }
+            Action::CreateMember { path, name } => write_member(
+                &self.open,
+                root,
+                &path,
+                &name,
+                (),
+                check_member_name,
+                member_destination,
+                |publication, target, ()| publication.create_directory(target),
+            )
+            .map(|_| Value::Null),
             Action::Enroll {
                 path,
                 producer,
@@ -1360,18 +1481,30 @@ impl Publications {
                 active(&self.open, &path)?.reserve_external_file(&target, length)?;
                 Ok(json!(target))
             }
-            Action::ReserveWrite { path, name, length } => {
-                crate::relative_path(&name)?;
-                let destination = no_symlink_parents(root, &format!("{path}/{name}"))?;
-                active(&self.open, &path)?.reserve_external_file(&destination, length)?;
-                Ok(json!(destination))
-            }
-            Action::Copy { path, source, name } => {
-                crate::relative_path(&name)?;
-                let destination = no_symlink_parents(root, &format!("{path}/{name}"))?;
-                retention::copy_adopted(Some(active(&self.open, &path)?), &source, &destination)?;
-                Ok(Value::Null)
-            }
+            Action::ReserveWrite { path, name, length } => write_member(
+                &self.open,
+                root,
+                &path,
+                &name,
+                length,
+                check_member_name,
+                member_destination,
+                |publication, target, length| publication.reserve_external_file(target, length),
+            )
+            .map(|destination| json!(destination)),
+            Action::Copy { path, source, name } => write_member(
+                &self.open,
+                root,
+                &path,
+                &name,
+                &source,
+                check_member_name,
+                member_destination,
+                |publication, target, source| {
+                    retention::copy_adopted(Some(publication), source, target)
+                },
+            )
+            .map(|_| Value::Null),
             Action::AcceptConsumer { path, consumer } => {
                 active(&self.open, &path)?.accept_consumer(&consumer)?;
                 Ok(Value::Null)

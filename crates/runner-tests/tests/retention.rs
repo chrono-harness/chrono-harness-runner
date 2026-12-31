@@ -14859,6 +14859,72 @@ fn live_directory<T>(
 }
 
 #[test]
+fn publication_session_member_writes_preserve_destination_and_source() {
+    if !isolated_capability_test(
+        "publication_session_member_writes_preserve_destination_and_source",
+    ) {
+        return;
+    }
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    let host = host(256, 16);
+    let root = host.path().canonicalize().unwrap();
+    let path = ".chrono-harness/state/fixtures/member-writes";
+    let missing = ".chrono-harness/state/fixtures/member-writes-next";
+    let source = root.join("link-input");
+    let copy_source = root.join("copy-input");
+    fs::write(&source, b"linked").unwrap();
+    fs::write(&copy_source, b"copied").unwrap();
+    fs::create_dir(root.join(missing)).unwrap();
+    symlink(root, root.join(missing).join("outside")).unwrap();
+    let publication = |action| json!({"operation":"publication","action":action});
+    let copy = |path: &str, name: &str| {
+        publication(json!({"kind":"copy","path":path,"name":name,"source":copy_source}))
+    };
+    let blocked = root.join(missing).join("outside");
+    let target = root.join(path).join("reserved");
+    assert_eq!(
+        session_replies(
+            &root,
+            &[
+                copy(missing, "outside/file"),
+                publication(
+                    json!({"kind":"create-at","path":path,"producer":"fixture","directory":true,"outcome":null}),
+                ),
+                publication(
+                    json!({"kind":"hard-link","path":path,"name":"linked","source":source})
+                ),
+                copy(path, "copied"),
+                publication(
+                    json!({"kind":"reserve-write","path":path,"name":"reserved","length":2})
+                ),
+                publication(json!({"kind":"close","path":path})),
+            ],
+        ),
+        vec![
+            Err(format!(
+                "symlink path is not allowed: {}",
+                blocked.display()
+            )),
+            Ok(json!(true)),
+            Ok(Value::Null),
+            Ok(Value::Null),
+            Ok(json!(target)),
+            Ok(Value::Null),
+        ]
+    );
+    let linked = root.join(path).join("linked");
+    let copied = root.join(path).join("copied");
+    assert_eq!(fs::read(&linked).unwrap(), b"linked");
+    assert_eq!(
+        fs::metadata(linked).unwrap().ino(),
+        fs::metadata(source).unwrap().ino()
+    );
+    assert_eq!(fs::read(copied).unwrap(), b"copied");
+    assert!(!root.join("file").exists());
+}
+
+#[test]
 fn rooted_session_binds_independent_processes_and_releases_the_exact_original() {
     if !isolated_capability_test(
         "rooted_session_binds_independent_processes_and_releases_the_exact_original",
