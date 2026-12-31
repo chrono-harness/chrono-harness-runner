@@ -429,6 +429,7 @@ fn settle<L, F>(
         reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
         assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
     }
+    let ghost before = slots@;
     let claim = slots.get::<String>(slot);
     assert(vstd::std_specs::btree::btree_map_get_ensures(slots, slot, claim));
     proof {
@@ -458,13 +459,14 @@ fn settle<L, F>(
     }
     let result = commit(slot, path);
     assert(commit.ensures((slot, path), result));
-    if let Err(error) = result { return Err(error); }
+    if result.is_err() { return result; }
     if let Some(value) = claim {
+        assert(*value == before[slot_key(before, *slot)]);
         if !value.held_by_reader {
             remove_slot(slots, slot);
         }
     }
-    Ok(())
+    result
 }
 
 #[cfg(verus_keep_ghost)]
@@ -567,15 +569,18 @@ fn report_slot_settlement_and_read_release_preserve_the_other_owner()
     let path_b = "other".to_string();
     let slot_a = a.clone();
     let slot_b = b.clone();
+    let owned_a = path_a.clone();
+    let owned_b = path_b.clone();
     let ghost key_a = slot_a;
     let ghost key_b = slot_b;
     assert(a@.len() == 1 && b@.len() == 2);
     assert(path_a@.len() == 8 && path_b@.len() == 5);
-    let reader = reference(&mut slots, &mut reads, &mut issued, slot_a, path_a.clone(), &[], true,
+    assert(owned_a@ == path_a@ && owned_b@ == path_b@);
+    let reader = reference(&mut slots, &mut reads, &mut issued, slot_a, owned_a, &[], true,
         |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
             ensures r == Ok::<Option<u8>, String>(Some(7u8)), { Ok(Some(7u8)) });
     assert(reader == Ok::<Option<u64>, String>(Some(1u64)));
-    let ordinary = reference(&mut slots, &mut reads, &mut issued, slot_b, path_b.clone(), &[], false,
+    let ordinary = reference(&mut slots, &mut reads, &mut issued, slot_b, owned_b, &[], false,
         |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
             ensures r == Ok::<Option<u8>, String>(Some(8u8)), { Ok(Some(8u8)) });
     assert(ordinary == Ok::<Option<u64>, String>(None));
@@ -596,10 +601,12 @@ fn report_slot_settlement_and_read_release_preserve_the_other_owner()
         |_: &String, _: &String| -> (r: Result<(), String>)
             ensures r is Err && r->Err_0@ == "native settlement failed"@, { Err("native settlement failed".to_string()) });
     assert(failed is Err && failed->Err_0@ == "native settlement failed"@ && slots@ == both);
-    let completed = settle(&mut slots, true, &a, &path_a,
-        |slot: &String, path: &String| -> (r: Result<(), String>)
-            requires slot@ == "a"@ && path@ == "original"@,
-            ensures r is Ok, { Ok(()) });
+    assert(matches_report(slots@, a, path_a));
+    let accept_reader = |slot: &String, path: &String| -> (r: Result<(), String>)
+        requires slot@ == "a"@ && path@ == "original"@,
+        ensures r == Ok::<(), String>(()), { Ok(()) };
+    let completed = settle(&mut slots, true, &a, &path_a, accept_reader);
+    assert(accept_reader.ensures((&a, &path_a), completed));
     assert(completed == Ok::<(), String>(()) && slots@ == both);
     let released = release_read(&mut reads, &mut slots, 2);
     assert(released == Ok::<(), String>(()) && slots@ == both);
@@ -610,8 +617,11 @@ fn report_slot_settlement_and_read_release_preserve_the_other_owner()
     assert(repeated is Err && repeated->Err_0@ == "read capability is not active"@);
     assert(slots@ == both.remove(key_a));
     proof { identify_slot(&slots, &b, key_b); }
-    let retried = settle(&mut slots, true, &b, &path_b,
-        |_: &String, _: &String| -> (r: Result<(), String>) ensures r is Ok, { Ok(()) });
+    assert(matches_report(slots@, b, path_b));
+    let accept_ordinary = |_: &String, _: &String| -> (r: Result<(), String>)
+        ensures r == Ok::<(), String>(()), { Ok(()) };
+    let retried = settle(&mut slots, true, &b, &path_b, accept_ordinary);
+    assert(accept_ordinary.ensures((&b, &path_b), retried));
     assert(retried == Ok::<(), String>(()) && slots@ == both.remove(key_a).remove(key_b));
     let unmanaged = settle(&mut slots, false, &a, &path_a,
         |_: &String, _: &String| -> (r: Result<(), String>) requires false, { Ok(()) });
