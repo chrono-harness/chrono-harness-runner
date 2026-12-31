@@ -12748,6 +12748,82 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
 }
 
 #[test]
+fn publication_session_scope_hands_off_only_the_selected_publications_inputs() {
+    if !isolated_capability_test(
+        "publication_session_scope_hands_off_only_the_selected_publications_inputs",
+    ) {
+        return;
+    }
+    let host = host(256, 16);
+    let root = host.path();
+    let input = tree(root, "scope-input");
+    let source = inventory(root)
+        .begin("fixture", &input, json!(null))
+        .unwrap();
+    let input_id = json!(source.id());
+    source.complete(json!(null)).unwrap();
+
+    let inputs = ".chrono-harness/state/fixtures/inputs-scope";
+    let output = ".chrono-harness/state/fixtures/output-scope";
+    let alias = format!("{inputs}/.");
+    let publication = |action| json!({"operation":"publication","action":action});
+    let create = |path: &str| {
+        publication(
+            json!({"kind":"create-at","path":path,"producer":"fixture","directory":true,"outcome":null}),
+        )
+    };
+    let scope = |path: Option<&str>, inputs: bool| {
+        publication(json!({"kind":"scope","path":path,"inputs":inputs}))
+    };
+    let read = || publication(json!({"kind":"read","path":input}));
+    let end = |token| publication(json!({"kind":"end-scope","token":token}));
+    let release = |token| publication(json!({"kind":"release-read","token":token}));
+
+    assert_eq!(
+        session_replies(
+            root,
+            &[
+                json!({"operation":"explicit-read-scopes"}),
+                create(inputs),
+                create(output),
+                scope(None, false),
+                scope(Some(&alias), true),
+                scope(Some(output), false),
+                read(),
+                release(2),
+                end(1),
+                scope(Some(inputs), true),
+                read(),
+                release(4),
+                end(3),
+            ],
+        ),
+        vec![
+            Ok(Value::Null),
+            Ok(json!(true)),
+            Ok(json!(true)),
+            Err("output scope requires a publication".into()),
+            Err(format!("no active publication at {alias}")),
+            Ok(json!(1)),
+            Ok(json!(2)),
+            Ok(Value::Null),
+            Ok(Value::Null),
+            Ok(json!(3)),
+            Ok(json!(4)),
+            Ok(Value::Null),
+            Ok(Value::Null),
+        ]
+    );
+    let saved = ledger(root);
+    let outputs = saved["outputs"].as_array().unwrap();
+    for (path, keeps_input) in [(inputs, true), (output, false)] {
+        let row = outputs.iter().find(|row| row["path"] == path).unwrap();
+        let references = row["references"].as_array().unwrap();
+        assert_eq!(references.contains(&input_id), keeps_input, "{path}");
+    }
+}
+
+#[test]
 fn publication_settlement_and_release_keep_the_exact_slot_owner() {
     if !isolated_capability_test("publication_settlement_and_release_keep_the_exact_slot_owner") {
         return;

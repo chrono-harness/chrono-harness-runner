@@ -13,9 +13,7 @@ use vstd::std_specs::cmp::OrdSpec;
 #[cfg(verus_keep_ghost)]
 use super::identifiers;
 #[cfg(verus_keep_ghost)]
-use super::next_observation;
-#[cfg(verus_keep_ghost)]
-use super::recovery_text;
+use super::{PublicationReadScope, next_observation, publication_read_scope, recovery_text};
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
 verus! {
@@ -514,6 +512,106 @@ fn close_publication<P>(open: &mut BTreeMap<String, P>, path: &String)
     }
 }
 
+spec fn scope_handoff<S>(
+    acquired: Result<S, String>, before: Map<u64, S>, after: Map<u64, S>,
+    previous: u64, issued: u64, out: Result<u64, String>,
+) -> bool {
+    match acquired {
+        Err(error) => out == Err::<u64, String>(error) && after == before && issued == previous,
+        Ok(scope) => if previous == u64::MAX {
+            out is Err && out->Err_0@ == "read id exhausted"@ && after == before && issued == previous
+        } else {
+            issued as int == previous as int + 1 && out == Ok::<u64, String>(issued)
+                && after == before.insert(issued, scope)
+        },
+    }
+}
+
+/// Acquire the selected scope before reserving its session token.
+fn start_scope<'a, P, S, R, I, O, F>(
+    open: &'a BTreeMap<String, P>, scopes: &mut BTreeMap<u64, S>, issued: &mut u64,
+    root: R, path: Option<String>, inputs: bool, input_scope: I, output_scope: O, root_scope: F,
+) -> (out: Result<u64, String>)
+    where I: FnOnce(&'a P) -> Result<S, String>, O: FnOnce(&'a P) -> Result<S, String>,
+        F: FnOnce(R) -> Result<S, String>,
+    requires
+        vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(open), btree_map_inv(old(scopes)),
+        match path {
+            Some(key) => slot_occupied(open@, key) ==> forall|p: &'a P|
+                *p == open@[slot_key(open@, key)] ==>
+                    if inputs { input_scope.requires((p,)) } else { output_scope.requires((p,)) },
+            None => inputs ==> root_scope.requires((root,)),
+        },
+    ensures
+        btree_map_inv(final(scopes)),
+        match path {
+            Some(key) => if slot_occupied(open@, key) {
+                if inputs {
+                    exists|p: &'a P, acquired: Result<S, String>|
+                        #[trigger] input_scope.ensures((p,), acquired)
+                        && *p == open@[slot_key(open@, key)]
+                        && scope_handoff(acquired, old(scopes)@, final(scopes)@, *old(issued), *final(issued), out)
+                } else {
+                    exists|p: &'a P, acquired: Result<S, String>|
+                        #[trigger] output_scope.ensures((p,), acquired)
+                        && *p == open@[slot_key(open@, key)]
+                        && scope_handoff(acquired, old(scopes)@, final(scopes)@, *old(issued), *final(issued), out)
+                }
+            } else {
+                out is Err && out->Err_0@ == "no active publication at "@ + key@
+                    && final(scopes)@ == old(scopes)@ && *final(issued) == *old(issued)
+            },
+            None => if inputs {
+                exists|acquired: Result<S, String>| #[trigger] root_scope.ensures((root,), acquired)
+                    && scope_handoff(acquired, old(scopes)@, final(scopes)@, *old(issued), *final(issued), out)
+            } else {
+                out is Err && out->Err_0@ == "output scope requires a publication"@
+                    && final(scopes)@ == old(scopes)@ && *final(issued) == *old(issued)
+            },
+        },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let acquired = match publication_read_scope(path, inputs) {
+        PublicationReadScope::Inputs(key) => {
+            let publication = active(open, &key)?;
+            proof {
+                let stored = choose|stored: String| #[trigger] open@.contains_key(stored)
+                    && stored@ == key@ && open@[stored] == *publication;
+                identify_slot(open, &key, stored);
+            }
+            let scope = input_scope(publication);
+            assert(input_scope.ensures((publication,), scope));
+            scope
+        },
+        PublicationReadScope::Output(key) => {
+            let publication = active(open, &key)?;
+            proof {
+                let stored = choose|stored: String| #[trigger] open@.contains_key(stored)
+                    && stored@ == key@ && open@[stored] == *publication;
+                identify_slot(open, &key, stored);
+            }
+            let scope = output_scope(publication);
+            assert(output_scope.ensures((publication,), scope));
+            scope
+        },
+        PublicationReadScope::RootInputs => {
+            let scope = root_scope(root);
+            assert(root_scope.ensures((root,), scope));
+            scope
+        },
+        PublicationReadScope::MissingOutput => {
+            return Err("output scope requires a publication".to_string());
+        },
+    };
+    let scope = acquired?;
+    let token = match next_token(issued) {
+        Ok(token) => token,
+        Err(error) => return Err(error.to_string()),
+    };
+    scopes.insert(token, scope);
+    Ok(token)
+}
+
 fn end_scope<S>(scopes: &mut BTreeMap<u64, S>, token: u64) -> (out: Result<(), String>)
     requires btree_map_inv(old(scopes)),
     ensures
@@ -602,6 +700,87 @@ fn complete_close_and_end_scope_consume_only_the_selected_entry()
     assert(ended == Ok::<(), String>(()) && scopes@ == initial.remove(1));
     assert(ended_again is Err && ended_again->Err_0@ == "read scope is not active"@);
     assert(scopes@.contains_key(2) && scopes@[2] == 8);
+}
+
+#[cfg(verus_keep_ghost)]
+fn scope_handoffs_use_the_selected_publication_and_issue_after_acquiring()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof {
+        reveal_strlit("a");
+        reveal_strlit("ab");
+        reveal_strlit("a/.");
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    let a = "a".to_string();
+    let ab = "ab".to_string();
+    let alias = "a/.".to_string();
+    let stored_a = a.clone();
+    let stored_ab = ab.clone();
+    let ghost first = stored_a;
+    let ghost second = stored_ab;
+    assert(first@ == a@ && second@ == ab@);
+    assert(a@.len() == 1 && ab@.len() == 2 && alias@.len() == 3);
+    let mut open = BTreeMap::new();
+    open.insert(stored_a, 1u8);
+    assert(open@ == Map::<String, u8>::empty().insert(first, 1u8));
+    open.insert(stored_ab, 2u8);
+    assert(open@ == Map::<String, u8>::empty().insert(first, 1u8).insert(second, 2u8));
+    proof {
+        identify_slot(&open, &a, first);
+        identify_slot(&open, &ab, second);
+        assert(!slot_occupied(open@, alias));
+    }
+
+    let mut scopes = BTreeMap::new();
+    let mut issued = u64::MAX - 2;
+    let input = start_scope(&open, &mut scopes, &mut issued, 9u8, Some(a), true,
+        |p: &u8| -> (r: Result<u8, String>) requires *p == 1, ensures r == Ok::<u8, String>(7), { Ok(7) },
+        |_: &u8| -> (r: Result<u8, String>) requires false, { Ok(0) },
+        |_: u8| -> (r: Result<u8, String>) requires false, { Ok(0) });
+    assert(input == Ok::<u64, String>(u64::MAX - 1) && issued == u64::MAX - 1);
+    assert(scopes@ == Map::<u64, u8>::empty().insert(u64::MAX - 1, 7u8));
+
+    let ab_again = ab.clone();
+    proof { identify_slot(&open, &ab_again, second); }
+    let output = start_scope(&open, &mut scopes, &mut issued, 9u8, Some(ab), false,
+        |_: &u8| -> (r: Result<u8, String>) requires false, { Ok(0) },
+        |p: &u8| -> (r: Result<u8, String>) requires *p == 2, ensures r == Ok::<u8, String>(8), { Ok(8) },
+        |_: u8| -> (r: Result<u8, String>) requires false, { Ok(0) });
+    assert(output == Ok::<u64, String>(u64::MAX) && issued == u64::MAX);
+    let ghost both = Map::<u64, u8>::empty().insert(u64::MAX - 1, 7u8).insert(u64::MAX, 8u8);
+    assert(scopes@ == both);
+
+    let failed = start_scope(&open, &mut scopes, &mut issued, 9u8, Some(ab_again), true,
+        |p: &u8| -> (r: Result<u8, String>) requires *p == 2,
+            ensures r is Err && r->Err_0@ == "scope acquisition failed"@, { Err("scope acquisition failed".to_string()) },
+        |_: &u8| -> (r: Result<u8, String>) requires false, { Ok(0) },
+        |_: u8| -> (r: Result<u8, String>) requires false, { Ok(0) });
+    assert(failed is Err && failed->Err_0@ == "scope acquisition failed"@);
+    assert(issued == u64::MAX && scopes@ == both);
+    let exhausted = start_scope(&open, &mut scopes, &mut issued, 9u8, None, true,
+        |_: &u8| -> (r: Result<u8, String>) requires false, { Ok(0) },
+        |_: &u8| -> (r: Result<u8, String>) requires false, { Ok(0) },
+        |root: u8| -> (r: Result<u8, String>) requires root == 9, ensures r == Ok::<u8, String>(9), { Ok(9) });
+    assert(exhausted is Err && exhausted->Err_0@ == "read id exhausted"@);
+    assert(issued == u64::MAX && scopes@ == both);
+    let missing = start_scope(&open, &mut scopes, &mut issued, 9u8, Some(alias), false,
+        |_: &u8| -> (r: Result<u8, String>) requires false, { Ok(0) },
+        |_: &u8| -> (r: Result<u8, String>) requires false, { Ok(0) },
+        |_: u8| -> (r: Result<u8, String>) requires false, { Ok(0) });
+    assert(missing is Err && missing->Err_0@ == "no active publication at "@ + "a/."@);
+    let no_output = start_scope(&open, &mut scopes, &mut issued, 9u8, None, false,
+        |_: &u8| -> (r: Result<u8, String>) requires false, { Ok(0) },
+        |_: &u8| -> (r: Result<u8, String>) requires false, { Ok(0) },
+        |_: u8| -> (r: Result<u8, String>) requires false, { Ok(0) });
+    assert(no_output is Err && no_output->Err_0@ == "output scope requires a publication"@);
+    assert(issued == u64::MAX && scopes@ == both);
+    let ended = end_scope(&mut scopes, u64::MAX);
+    assert(ended == Ok::<(), String>(()));
+    assert(scopes@ == both.remove(u64::MAX) && issued == u64::MAX);
 }
 
 #[cfg(verus_keep_ghost)]
@@ -769,7 +948,7 @@ use super::*;
 #[cfg(not(verus_keep_ghost))]
 use crate::ownership::Lease;
 #[cfg(not(verus_keep_ghost))]
-use crate::verified_release::{self, PublicationReadScope, next_observation};
+use crate::verified_release::{PublicationReadScope, next_observation, publication_read_scope};
 #[cfg(not(verus_keep_ghost))]
 use serde::Deserialize;
 #[cfg(not(verus_keep_ghost))]
@@ -1001,23 +1180,18 @@ impl Publications {
                 };
                 retain_read(&mut self.reads, &mut self.next_read, guard).map(|token| json!(token))
             }
-            Action::Scope { path, inputs } => {
-                let scope = match verified_release::publication_read_scope(path, inputs) {
-                    PublicationReadScope::Inputs(path) => {
-                        retention::publication_read_scope(active(&self.open, &path)?)?
-                    }
-                    PublicationReadScope::Output(path) => {
-                        retention::published_output_scope(active(&self.open, &path)?)?
-                    }
-                    PublicationReadScope::RootInputs => retention::read_scope(root)?,
-                    PublicationReadScope::MissingOutput => {
-                        return Err("output scope requires a publication".into());
-                    }
-                };
-                let token = next_token(&mut self.next_read)?;
-                self.scopes.insert(token, scope);
-                Ok(json!(token))
-            }
+            Action::Scope { path, inputs } => start_scope(
+                &self.open,
+                &mut self.scopes,
+                &mut self.next_read,
+                root,
+                path,
+                inputs,
+                retention::publication_read_scope,
+                retention::published_output_scope,
+                retention::read_scope,
+            )
+            .map(|token| json!(token)),
             Action::EndScope { token } => end_scope(&mut self.scopes, token).map(|()| Value::Null),
             Action::ReferenceHeld { slot, path, inputs } => reference(
                 &mut self.slots,
