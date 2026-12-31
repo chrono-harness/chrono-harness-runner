@@ -112,6 +112,50 @@ fn full_unit_limits_include_both_endpoints() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn full_unit_id_and_empty_tests_precede_the_path(
+    invalid: &String, valid: &String, unit: &policy::units::Unit,
+)
+    requires !policy::units::full_unit_id(*invalid), policy::units::full_unit_id(*valid),
+        unit.tests@.len() == 0,
+{
+    use policy::units::{FullUnitError, admit_full_unit_row};
+    let forbidden = |_: &str| -> (result: Result<(), String>) requires false, { Ok(()) };
+    let invalid_result = admit_full_unit_row(invalid, unit, &forbidden);
+    assert(invalid_result matches Err(FullUnitError::InvalidId));
+    let empty_result = admit_full_unit_row(valid, unit, &forbidden);
+    assert(empty_result matches Err(FullUnitError::NoTests));
+}
+
+#[cfg(verus_keep_ghost)]
+fn full_unit_preserves_the_error_for_its_own_report<'a>(
+    id: &String, unit: &'a policy::units::Unit, expected_path: &'a str,
+)
+    requires policy::units::full_unit_id(*id), unit.tests@.len() > 0,
+        unit.report_path@ == expected_path@,
+{
+    use policy::units::{FullUnitError, admit_full_unit_row, artifact_result};
+    let relative = |path: &'a str| -> (result: Result<(), String>)
+        requires path@ == expected_path@,
+        ensures result is Err && result->Err_0@ == "path observation failed"@,
+    { Err("path observation failed".to_string()) };
+    let result = admit_full_unit_row(id, unit, &relative);
+    assert(result matches Err(FullUnitError::ReportPath(error))
+        && error@ == "path observation failed"@) by {
+        let (path, checked, admitted) =
+            choose|path: &'a str, checked: Result<(), String>, admitted: Result<(), String>|
+                path@ == unit.report_path@ && relative.ensures((path,), checked)
+                && #[trigger] artifact_result(path, checked, admitted)
+                && match admitted {
+                    Ok(()) => result is Ok,
+                    Err(error) => result matches Err(FullUnitError::ReportPath(reported))
+                        && reported == error,
+                };
+        assert(relative.ensures((path,), checked));
+        assert(checked is Err && admitted == checked);
+    }
+}
+
+#[cfg(verus_keep_ghost)]
 fn report_names_preserve_all_contexts_and_first_errors<'a>(evidence: &'a str, a: &'a str, b: &'a str) {
     use policy::units::{report_outputs, reserved_inputs, reserved_through};
     let args = [Some("--context"), Some(a), None, Some("--context"), Some(b), None, Some("--context")];

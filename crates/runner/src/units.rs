@@ -845,13 +845,11 @@ pub fn full_execution_units(
     let limits: BTreeMap<String, u64> = serde_json::from_value(collection_limits.clone())
         .map_err(|e| format!("invalid execution_units.collection_limits: {e}"))?;
     full_unit_limits(|key| limits.get(key).copied())?;
-    for (unit_id, unit) in &units {
-        id(unit_id)?;
-        if !nonempty_registration(unit.tests.len()) {
-            return Err(format!("execution unit has no tests: {unit_id}"));
-        }
-        artifact_path(&unit.report_path)?;
-    }
+    admit_full_unit_rows(&units, relative_path).map_err(|(unit_id, failure)| match failure {
+        FullUnitError::InvalidId => invalid_id(unit_id),
+        FullUnitError::NoTests => format!("execution unit has no tests: {unit_id}"),
+        FullUnitError::ReportPath(error) => error,
+    })?;
     Ok(Some(serde_json::json!({
         "units": units,
         "shared_operations": shared,
@@ -879,6 +877,143 @@ pub fn artifact_path(path: &str) -> Result<(), String> {
 }
 
 verus! {
+
+pub(crate) enum FullUnitError {
+    InvalidId,
+    NoTests,
+    ReportPath(String),
+}
+
+pub(crate) open spec fn full_unit_id(id: String) -> bool {
+    identifiers::identifier(vstd::utf8::encode_utf8(id@))
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn full_unit_row_result<'a, R: Fn(&'a str) -> Result<(), String>>(
+    id: String, unit: Unit, relative: R, out: Result<(), FullUnitError>,
+) -> bool {
+    if !full_unit_id(id) {
+        out matches Err(FullUnitError::InvalidId)
+    } else if unit.tests@.len() == 0 {
+        out matches Err(FullUnitError::NoTests)
+    } else {
+        exists|path: &'a str, checked: Result<(), String>, admitted: Result<(), String>|
+            path@ == unit.report_path@ && relative.ensures((path,), checked)
+            && #[trigger] artifact_result(path, checked, admitted)
+            && match admitted {
+                Ok(()) => out is Ok,
+                Err(error) => out matches Err(FullUnitError::ReportPath(reported)) && reported == error,
+            }
+    }
+}
+
+pub(crate) fn admit_full_unit_row<'a, R: Fn(&'a str) -> Result<(), String>>(
+    id: &String, unit: &'a Unit, relative: &R,
+) -> (out: Result<(), FullUnitError>)
+    requires full_unit_id(*id) && unit.tests@.len() != 0
+        ==> forall|path: &'a str| path@ == unit.report_path@ ==> #[trigger] relative.requires((path,)),
+    ensures full_unit_row_result(*id, *unit, *relative, out),
+{
+    if admit_id(id.as_str()).is_err() {
+        return Err(FullUnitError::InvalidId);
+    }
+    if !nonempty_registration(unit.tests.len()) {
+        return Err(FullUnitError::NoTests);
+    }
+    let path = unit.report_path.as_str();
+    assert(path@ == unit.report_path@);
+    let checked = relative(path);
+    assert(relative.ensures((path,), checked));
+    let admitted = admit_artifact(path, checked);
+    assert(artifact_result(path, checked, admitted));
+    match admitted {
+        Ok(()) => Ok(()),
+        Err(error) => Err(FullUnitError::ReportPath(error)),
+    }
+}
+
+#[verifier::prophetic]
+spec fn full_unit_rows_result<'a, R: Fn(&'a str) -> Result<(), String>>(
+    rows: Seq<(String, Unit)>, relative: R, out: Result<(), (&'a String, FullUnitError)>,
+) -> bool {
+    match out {
+        Ok(()) => forall|i: int| 0 <= i < rows.len() ==>
+            full_unit_row_result((#[trigger] rows[i]).0, rows[i].1, relative, Ok(())),
+        Err((id, failure)) => exists|i: int| 0 <= i < rows.len() && (#[trigger] rows[i]).0 == *id
+            && full_unit_row_result(rows[i].0, rows[i].1, relative, Err(failure))
+            && (forall|j: int| 0 <= j < i ==>
+                full_unit_row_result((#[trigger] rows[j]).0, rows[j].1, relative, Ok(()))),
+    }
+}
+
+/// Validate the decoded registrations in ascending key order, without looking past a rejection.
+fn admit_full_unit_rows<'a, R: Fn(&'a str) -> Result<(), String>>(
+    units: &'a BTreeMap<String, Unit>, relative: R,
+) -> (out: Result<(), (&'a String, FullUnitError)>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_wf(units),
+        forall|path: &'a str| relative.requires((path,)),
+    ensures exists|rows: Seq<(String, Unit)>|
+        rows.to_set() == units@.kv_pairs()
+        && (forall|i: int, j: int| #![trigger rows[i], rows[j]]
+            0 <= i < j < rows.len() ==> rows[i].0.cmp_spec(&rows[j].0) is Less)
+        && #[trigger] full_unit_rows_result(rows, relative, out),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut iter = units.iter();
+    let ghost items = iter.remaining();
+    let ghost rows = items.unref();
+    let ghost keys = rows.map(|i: int, row: (String, Unit)| row.0);
+    proof {
+        assert(keys =~= items.map_values(|row: (&String, &Unit)| *row.0));
+        vstd::std_specs::btree::axiom_increasing_seq_meaning(keys);
+        assert forall|i: int, j: int| #![trigger rows[i], rows[j]]
+            0 <= i < j < rows.len() implies rows[i].0.cmp_spec(&rows[j].0) is Less by {
+            assert(keys[i].cmp_spec(&keys[j]) is Less);
+        }
+    }
+    let ghost mut consumed = 0int;
+    loop
+        invariant
+            iter.remaining() == items.skip(consumed), rows == items.unref(),
+            0 <= consumed <= rows.len(), rows.to_set() == units@.kv_pairs(),
+            forall|i: int, j: int| #![trigger rows[i], rows[j]]
+                0 <= i < j < rows.len() ==> rows[i].0.cmp_spec(&rows[j].0) is Less,
+            forall|path: &'a str| relative.requires((path,)),
+            forall|i: int| 0 <= i < consumed ==>
+                full_unit_row_result((#[trigger] rows[i]).0, rows[i].1, relative, Ok(())),
+        decreases rows.len() - consumed,
+    {
+        let Some((id, unit)) = iter.next() else {
+            assert(consumed == rows.len());
+            assert(full_unit_rows_result(rows, relative, Ok(())));
+            return Ok(());
+        };
+        assert(*id == rows[consumed].0 && *unit == rows[consumed].1);
+        match admit_full_unit_row(id, unit, &relative) {
+            Ok(()) => {}
+            Err(error) => {
+                let out = Err((id, error));
+                assert(full_unit_row_result(rows[consumed].0, rows[consumed].1, relative, Err(error)));
+                assert(full_unit_rows_result(rows, relative, out));
+                return out;
+            }
+        }
+        proof {
+            items.lemma_seq_skip_skip(consumed);
+            let prior = consumed;
+            consumed = prior + 1;
+            assert(iter.remaining() =~= items.skip(consumed));
+            assert forall|i: int| 0 <= i < consumed implies
+                full_unit_row_result((#[trigger] rows[i]).0, rows[i].1, relative, Ok(())) by {
+                if i < prior {
+                    assert(full_unit_row_result(rows[i].0, rows[i].1, relative, Ok(())));
+                } else {
+                    assert(i == prior);
+                }
+            }
+        }
+    }
+}
 
 fn admit_report_schema(schema: &str) -> (out: Result<(), String>)
     ensures if schema@ == PROFILE@ { out is Ok } else {

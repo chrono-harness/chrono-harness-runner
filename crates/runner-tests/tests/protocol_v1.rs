@@ -616,6 +616,69 @@ fn scoped_ci_queries_use_the_registered_report_and_publication_policy() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn full_execution_units_returns_the_first_bad_registration_and_recovers() {
+    use std::io::Write;
+
+    let first_report = ".chrono-harness/state/a.json";
+    let cases: [(&str, &[&str], &str, &[&str]); 5] = [
+        ("a/b", &[], "outside.json", &[]),
+        ("a", &[], "outside.json", &[]),
+        ("a", &["test:a"], "outside.json", &[]),
+        ("a", &["test:a"], first_report, &[]),
+        ("a", &["test:a"], first_report, &["test:z"]),
+    ];
+    let mut input = Vec::new();
+    for (first_id, first_tests, first_path, last_tests) in cases {
+        let first = value!({"tests": first_tests, "report_path": first_path});
+        let last = value!({"tests": last_tests, "report_path": ".chrono-harness/state/z.json"});
+        // Keep z first on the wire so the input order differs from the decoded map order.
+        writeln!(
+            input,
+            concat!(
+                r#"{{"operation":"full-execution-units","profile":{{"schema_version":5,"execution_units":{{"#,
+                r#""units":{{"z":{last},{id}:{first}}},"shared_operations":{{}},"#,
+                r#""report_path":".chrono-harness/state/collection.json","#,
+                r#""collection_limits":{{"manifest_bytes":1,"report_bytes":67108864}}}}}}}}"#,
+            ),
+            last = last,
+            id = value!(first_id),
+            first = first,
+        )
+        .unwrap();
+    }
+
+    let mut output = Vec::new();
+    chrono_harness::judge_evidence::serve(input.as_slice(), &mut output).unwrap();
+    let replies: Vec<Result<serde_json::Value, String>> =
+        serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .unwrap();
+    assert_eq!(
+        replies,
+        [
+            Err("invalid CI unit ID: \"a/b\"".into()),
+            Err("execution unit has no tests: a".into()),
+            Err(
+                "unit reports and collection manifests must reside in .chrono-harness/state/"
+                    .into()
+            ),
+            Err("execution unit has no tests: z".into()),
+            Ok(value!({
+                "units": {
+                    "a": {"tests": ["test:a"], "report_path": ".chrono-harness/state/a.json"},
+                    "z": {"tests": ["test:z"], "report_path": ".chrono-harness/state/z.json"},
+                },
+                "shared_operations": {},
+                "report_path": ".chrono-harness/state/collection.json",
+                "collection_limits": {"manifest_bytes": 1, "report_bytes": 67108864},
+            })),
+        ]
+    );
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn judge_evidence_unit_tests_select_one_registered_unit_and_recover_after_errors() {
     let units = value!({
         "example": {"tests": ["example-test"], "report_path": ".chrono-harness/state/example.json"},
