@@ -296,16 +296,17 @@ fn reference<L, F>(
     let ghost before = *slots;
     let entry = ReportReference { original, _guard: guard, held_by_reader };
     let previous = slots.insert(slot, entry);
+    let ghost observed = previous;
     proof {
-        assert(vstd::std_specs::btree::btree_map_insert_ensures(&before, slots, slot, entry, previous));
-        if let Some(prior) = previous {
+        assert(vstd::std_specs::btree::btree_map_insert_ensures(&before, slots, slot, entry, observed));
+        if let Some(prior) = observed {
             let key = choose|key: String| #[trigger] before@.contains_key(key)
                 && slot.cmp_spec(&key) is Equal && prior == before@[key]
                 && slots@ == before@.insert(key, entry);
             assert(key@ == slot@);
             assert(slot_occupied(before@, slot));
         }
-        assert(previous is None);
+        assert(observed is None);
     }
     Ok(token)
 }
@@ -359,11 +360,15 @@ fn report_handoffs_distinguish_absence_failure_and_both_owners()
             ensures r == Ok::<Option<u8>, String>(Some(2u8)), { Ok(Some(2u8)) });
     assert(exhausted is Err && exhausted->Err_0@ == "read id exhausted"@ && issued == u64::MAX);
     assert(slots@ == Map::empty() && reads@ == Map::empty());
-    let registered = reference(&mut slots, &mut reads, &mut issued, slot.clone(), path.clone(), &inputs, false,
+    let registered_slot = slot.clone();
+    let ghost registered_key = registered_slot;
+    let registered = reference(&mut slots, &mut reads, &mut issued, registered_slot, path.clone(), &inputs, false,
         |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
             ensures r == Ok::<Option<u8>, String>(Some(3u8)), { Ok(Some(3u8)) });
     assert(registered == Ok::<Option<u64>, String>(None) && issued == u64::MAX && reads@ == Map::empty());
     let ghost before = slots@;
+    assert(before.contains_key(registered_key));
+    assert(registered_key@ == slot@);
     assert(slot_occupied(before, slot));
     let duplicate = reference(&mut slots, &mut reads, &mut issued, slot, path, &inputs, true,
         |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
