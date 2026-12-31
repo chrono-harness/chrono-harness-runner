@@ -2343,13 +2343,13 @@ fn check(args: &[&str], entry: Value) -> Result<CliOutput, String> {
             Some(binding),
         )
         .map(|(code, report)| {
-            let console = match verified_cli::completed(code, &report) {
-                Ok(console) => console,
-                Err(projection_error) => {
-                    short_console::projection_fallback(code, &report, &projection_error)
-                }
-            };
-            output((code, console))
+            let projection = verified_cli::completed(code, &report);
+            output(short_console::complete_projection(
+                code,
+                &report,
+                projection,
+                |code, report, error| short_console::projection_fallback(code, report, &error),
+            ))
         });
         return result.map_err(|error| {
             match prepared::retain_original(&root, &retention, "check-error", error.as_bytes()) {

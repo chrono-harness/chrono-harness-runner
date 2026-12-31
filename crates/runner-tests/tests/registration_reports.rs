@@ -1011,6 +1011,91 @@ fn full_report_forwards_real_named_outputs_and_warn_without_inventing_observatio
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn short_check_keeps_the_published_report_when_the_console_cannot_decode_it() {
+    let mut host = Host::new();
+    install_report_fixture(&mut host, "named", &[("observations", vec![])]);
+    host.edit(".chrono-harness/config.json", |config| {
+        config["canonical_check"] = json!({
+            "operation": "validate.delta",
+            "argv": [config["runner"]["path"], "check"],
+            "profile": ".chrono-harness/config.json",
+            "inputs": {
+                "inherit_environment": ["CHRONO_CHECK_SOURCE", "CHRONO_TEST_AUTHENTICATION"],
+                "local": {"operation": "prepare.local", "tool": "producer", "argv": ["run-full"]},
+            },
+        });
+        config["tools"].as_array_mut().unwrap().push(json!({
+            "id": "producer",
+            "program": env!("CARGO_BIN_EXE_chrono-test-prepared-producer"),
+            "resolution": "PATH-once",
+            "version_argv": ["version"],
+        }));
+    });
+
+    let run = |host: &Host| {
+        write(
+            host.root(),
+            ".chrono-harness/state/context.json",
+            &host.context(),
+        );
+        let output = Command::new(host.root().join(".chrono-harness/bin/chrono-harness"))
+            .current_dir(host.root())
+            .env("CHRONO_CHECK_SOURCE", "local")
+            .env(
+                "CHRONO_TEST_AUTHENTICATION",
+                "inert authentication fixture λ",
+            )
+            .arg("check")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let stdout = run(&host);
+    let path = stdout
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("Original report: ")
+        .unwrap();
+    let original = fs::read(host.root().join(path)).unwrap();
+    let report: Value = serde_json::from_slice(&original).unwrap();
+    assert!(report["tests"].is_array());
+    assert_eq!(report["candidate"], host.candidate);
+    assert_eq!(report["status"], "warn");
+    assert_eq!(report["report_path"], path);
+    let description =
+        chrono_harness::verified_cli::completed(0, std::str::from_utf8(&original).unwrap())
+            .unwrap_err();
+    assert!(
+        description.starts_with("invalid type: map, expected a sequence"),
+        "{description}",
+    );
+    assert_eq!(
+        stdout,
+        format!("check projection unavailable (exit 0): {description}\nOriginal report: {path}\n")
+    );
+
+    // The second judge fixture supplies no console operation summary.
+    install_report_fixture(&mut host, "conflict", &[("first", vec![])]);
+    let recovered = run(&host);
+    assert!(
+        recovered.starts_with("check: pass (exit 0)\n"),
+        "{recovered}"
+    );
+    assert_eq!(fs::read(host.root().join(path)).unwrap(), original);
+
+    let evidence =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("regression-evidence/short-projection");
+    fs::create_dir_all(&evidence).unwrap();
+    fs::write(evidence.join("fallback.stdout"), stdout).unwrap();
+    fs::write(evidence.join("restored.stdout"), recovered).unwrap();
+    fs::write(evidence.join("original.json"), original).unwrap();
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn full_report_missing_responses_and_conflicting_outputs_remain_unresolved() {
     let mut h = Host::new();
     install_report_fixture(
