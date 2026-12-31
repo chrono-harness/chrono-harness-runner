@@ -737,12 +737,13 @@ fn scope_handoffs_use_the_selected_publication_and_issue_after_acquiring()
 
     let mut scopes = BTreeMap::new();
     let mut issued = u64::MAX - 2;
+    let ghost penultimate = (u64::MAX - 1) as u64;
     let input = start_scope(&open, &mut scopes, &mut issued, 9u8, Some(a), true,
         |p: &u8| -> (r: Result<u8, String>) requires *p == 1, ensures r == Ok::<u8, String>(7), { Ok(7) },
         |_: &u8| -> (r: Result<u8, String>) requires false, { Ok(0) },
         |_: u8| -> (r: Result<u8, String>) requires false, { Ok(0) });
-    assert(input == Ok::<u64, String>(u64::MAX - 1) && issued == u64::MAX - 1);
-    assert(scopes@ == Map::<u64, u8>::empty().insert(u64::MAX - 1, 7u8));
+    assert(input == Ok::<u64, String>(penultimate) && issued == penultimate);
+    assert(scopes@ == Map::<u64, u8>::empty().insert(penultimate, 7u8));
 
     let ab_again = ab.clone();
     proof { identify_slot(&open, &ab_again, second); }
@@ -751,7 +752,7 @@ fn scope_handoffs_use_the_selected_publication_and_issue_after_acquiring()
         |p: &u8| -> (r: Result<u8, String>) requires *p == 2, ensures r == Ok::<u8, String>(8), { Ok(8) },
         |_: u8| -> (r: Result<u8, String>) requires false, { Ok(0) });
     assert(output == Ok::<u64, String>(u64::MAX) && issued == u64::MAX);
-    let ghost both = Map::<u64, u8>::empty().insert(u64::MAX - 1, 7u8).insert(u64::MAX, 8u8);
+    let ghost both = Map::<u64, u8>::empty().insert(penultimate, 7u8).insert(u64::MAX, 8u8);
     assert(scopes@ == both);
 
     let failed = start_scope(&open, &mut scopes, &mut issued, 9u8, Some(ab_again), true,
