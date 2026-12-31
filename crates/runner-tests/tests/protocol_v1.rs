@@ -649,16 +649,20 @@ fn full_execution_units_returns_the_first_bad_registration_and_recovers() {
 
     let mut output = Vec::new();
     chrono_harness::judge_evidence::serve(input.as_slice(), &mut output).unwrap();
-    let replies: Vec<Result<serde_json::Value, String>> = serde_json::Deserializer::from_slice(&output)
-        .into_iter()
-        .collect::<Result<_, _>>()
-        .unwrap();
+    let replies: Vec<Result<serde_json::Value, String>> =
+        serde_json::Deserializer::from_slice(&output)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .unwrap();
     assert_eq!(
         replies,
         [
             Err("invalid CI unit ID: \"a/b\"".into()),
             Err("execution unit has no tests: a".into()),
-            Err("unit reports and collection manifests must reside in .chrono-harness/state/".into()),
+            Err(
+                "unit reports and collection manifests must reside in .chrono-harness/state/"
+                    .into()
+            ),
             Err("execution unit has no tests: z".into()),
             Ok(value!({
                 "units": {
