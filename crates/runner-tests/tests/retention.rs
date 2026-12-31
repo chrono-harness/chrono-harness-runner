@@ -12680,6 +12680,8 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
     let mut requests = Vec::new();
     for action in [
         refer("reference", &old.path),
+        refer("reference-held", "../outside"),
+        close("release-read", 1),
         settle(&old.path),
         refer("reference-held", &new.path),
         json!({"kind":"scope","path":null,"inputs":true}),
@@ -12689,8 +12691,13 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
         settle(&new.path),
         close("release-read", 1),
         close("end-scope", 2),
+        close("end-scope", 2),
         close("release-read", 1),
         settle(&old.path),
+        json!({"kind":"read","path":new.path}),
+        close("release-read", 3),
+        json!({"kind":"read-selected","path":new.path,"slot":slot}),
+        close("release-read", 4),
     ] {
         serde_json::to_writer(
             &mut requests,
@@ -12706,11 +12713,17 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
         .lines()
         .map(|reply| serde_json::from_str(reply).unwrap())
         .collect();
+    assert_eq!(replies[1], Err("report slot already open".into()));
+    assert_eq!(replies[2], Err("read capability is not active".into()));
+    assert_eq!(replies[6], Err("read scope is not active".into()));
+    assert_eq!(replies[12], Err("read scope is not active".into()));
     let ok = |value: Value| Some(value);
     assert_eq!(
         replies.into_iter().map(Result::ok).collect::<Vec<_>>(),
         vec![
             ok(Value::Null),
+            None,
+            None,
             ok(Value::Null),
             ok(json!(1)),
             ok(json!(2)),
@@ -12721,12 +12734,274 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
             ok(Value::Null),
             ok(Value::Null),
             None,
-            None
+            None,
+            None,
+            ok(json!(3)),
+            ok(Value::Null),
+            ok(json!(4)),
+            ok(Value::Null)
         ]
     );
     maintain_fixture_rounds_to(root, 1);
     assert!(!root.join(&old.path).exists());
     assert_eq!(read_original(root, &new, None).unwrap(), b"new report");
+}
+
+#[test]
+fn publication_session_reads_expired_original_only_through_its_existing_owners() {
+    if !isolated_capability_test(
+        "publication_session_reads_expired_original_only_through_its_existing_owners",
+    ) {
+        return;
+    }
+    let host = deadline_host();
+    let root = host.path();
+    let path = ".chrono-harness/state/fixtures/expired-report";
+    let bytes = b"sealed report";
+    fs::write(root.join(path), bytes).unwrap();
+    let report = inventory(root).begin("fixture", path, json!(null)).unwrap();
+    let id = report.id().to_owned();
+    report.complete_sealed(json!({"exit_code":0})).unwrap();
+    let owner = "explicit-owner";
+    inventory(root)
+        .reference(owner, std::slice::from_ref(&id))
+        .unwrap();
+
+    let slot = "unit/check.json";
+    let near_slot = "unit/check-next.json";
+    let publication = |action| json!({"operation":"publication","action":action});
+    assert_eq!(
+        session_replies(
+            root,
+            &[
+                publication(json!({"kind":"reference","slot":slot,"path":path,"inputs":[]})),
+                publication(json!({"kind":"settle","slot":slot,"path":path})),
+            ],
+        ),
+        vec![Ok(Value::Null), Ok(Value::Null)]
+    );
+
+    let snapshot = ledger(root);
+    let mut original = snapshot["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(original["manifest"]["sealed"], true);
+    original["lifetime"] = json!({"created_at":1,"deadline":2});
+    original["expires"] = json!(2);
+    retention_state::replace_output(root, &original);
+    let expired = ledger(root);
+    let read = |consumer: Option<&str>| {
+        publication(json!({"kind":"read","path":path,"consumer":consumer}))
+    };
+    let selected =
+        |slot: &str| publication(json!({"kind":"read-selected","path":path,"slot":slot}));
+    let release = |token| publication(json!({"kind":"release-read","token":token}));
+    let missing_owner = Err("existing retention consumer unavailable".to_owned());
+    assert_eq!(
+        session_replies(
+            root,
+            &[
+                json!({"operation":"explicit-read-scopes"}),
+                read(None),
+                read(Some("wrong-owner")),
+                selected(near_slot),
+                read(Some(owner)),
+                selected(slot),
+                release(1),
+                release(2),
+            ],
+        ),
+        vec![
+            Ok(Value::Null),
+            Err(format!(
+                "output creation deadline closed: {id}; transfer valuable bytes and consumers before expiry"
+            )),
+            missing_owner.clone(),
+            missing_owner,
+            Ok(json!(1)),
+            Ok(json!(2)),
+            Ok(Value::Null),
+            Ok(Value::Null),
+        ]
+    );
+    assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
+    assert_eq!(ledger(root), expired);
+}
+
+#[test]
+fn publication_session_scope_hands_off_only_the_selected_publications_inputs() {
+    if !isolated_capability_test(
+        "publication_session_scope_hands_off_only_the_selected_publications_inputs",
+    ) {
+        return;
+    }
+    let host = host(256, 16);
+    let root = host.path();
+    let input = tree(root, "scope-input");
+    let source = inventory(root)
+        .begin("fixture", &input, json!(null))
+        .unwrap();
+    let input_id = json!(source.id());
+    source.complete(json!(null)).unwrap();
+
+    let inputs = ".chrono-harness/state/fixtures/inputs-scope";
+    let output = ".chrono-harness/state/fixtures/output-scope";
+    let alias = format!("{inputs}/.");
+    let publication = |action| json!({"operation":"publication","action":action});
+    let create = |path: &str| {
+        publication(
+            json!({"kind":"create-at","path":path,"producer":"fixture","directory":true,"outcome":null}),
+        )
+    };
+    let scope = |path: Option<&str>, inputs: bool| {
+        publication(json!({"kind":"scope","path":path,"inputs":inputs}))
+    };
+    let read = || publication(json!({"kind":"read","path":input}));
+    let end = |token| publication(json!({"kind":"end-scope","token":token}));
+    let release = |token| publication(json!({"kind":"release-read","token":token}));
+
+    assert_eq!(
+        session_replies(
+            root,
+            &[
+                json!({"operation":"explicit-read-scopes"}),
+                create(inputs),
+                create(output),
+                scope(None, false),
+                scope(Some(&alias), true),
+                scope(Some(output), false),
+                read(),
+                release(2),
+                end(1),
+                scope(Some(inputs), true),
+                read(),
+                release(4),
+                end(3),
+            ],
+        ),
+        vec![
+            Ok(Value::Null),
+            Ok(json!(true)),
+            Ok(json!(true)),
+            Err("output scope requires a publication".into()),
+            Err(format!("no active publication at {alias}")),
+            Ok(json!(1)),
+            Ok(json!(2)),
+            Ok(Value::Null),
+            Ok(Value::Null),
+            Ok(json!(3)),
+            Ok(json!(4)),
+            Ok(Value::Null),
+            Ok(Value::Null),
+        ]
+    );
+    let saved = ledger(root);
+    let outputs = saved["outputs"].as_array().unwrap();
+    for (path, keeps_input) in [(inputs, true), (output, false)] {
+        let row = outputs.iter().find(|row| row["path"] == path).unwrap();
+        let references = row["references"].as_array().unwrap();
+        assert_eq!(references.contains(&input_id), keeps_input, "{path}");
+    }
+}
+
+#[test]
+fn publication_settlement_and_release_keep_the_exact_slot_owner() {
+    if !isolated_capability_test("publication_settlement_and_release_keep_the_exact_slot_owner") {
+        return;
+    }
+    use chrono_harness::prepared::retain_original;
+
+    let host = report_host();
+    let root = host.path();
+    let directory = ".chrono-harness/state/preparation/";
+    let activity = inventory(root).read_scope().unwrap();
+    let first = retain_original(root, directory, "report", b"reader report").unwrap();
+    let second = retain_original(root, directory, "report", b"ordinary report").unwrap();
+    drop(activity);
+    let a = "first/check.json";
+    let b = "second/check.json";
+    let reference = |kind: &str, slot: &str, path: &str, inputs: &[&str]| json!({"kind":kind,"slot":slot,"path":path,"inputs":inputs});
+    let settle = |slot: &str, path: &str| json!({"kind":"settle","slot":slot,"path":path});
+    let release = |token: u64| json!({"kind":"release-read","token":token});
+    let policy = root.join(POLICY_PATH);
+    let original_policy = fs::read(&policy).unwrap();
+    let mut invalid_policy: Value = serde_json::from_slice(&original_policy).unwrap();
+    invalid_policy["max_lifetime_seconds"] = json!(0);
+    let invalid_policy = serde_json::to_vec(&invalid_policy).unwrap();
+    let mismatch = || -> Result<Value, String> {
+        Err("report settlement requires the active reference for this slot and original".into())
+    };
+    let occupied = || -> Result<Value, String> { Err("report slot already open".into()) };
+    let bad_inputs =
+        |slot: &str, path: &str| reference("reference-held", slot, path, &["../outside"]);
+
+    live_directory(root, |query| {
+        assert_eq!(
+            query(json!({"operation":"explicit-read-scopes"})),
+            Ok(Value::Null)
+        );
+        let mut publish = |action| query(json!({"operation":"publication","action":action}));
+        assert_eq!(
+            publish(reference("reference-held", a, &first.path, &[])),
+            Ok(json!(1))
+        );
+        assert_eq!(
+            publish(reference("reference", b, &second.path, &[])),
+            Ok(Value::Null)
+        );
+        assert_eq!(
+            publish(json!({"kind":"read","path":first.path})),
+            Ok(json!(2))
+        );
+
+        fs::write(&policy, &invalid_policy).unwrap();
+        let wrong_slot = publish(settle("missing/check.json", &second.path));
+        let wrong_original = publish(settle(b, &first.path));
+        let native_failure = publish(settle(b, &second.path));
+        let ordinary_still_open = publish(bad_inputs(b, &second.path));
+        fs::write(&policy, &original_policy).unwrap();
+        assert_eq!(fs::read(&policy).unwrap(), original_policy);
+        assert_eq!(wrong_slot, mismatch());
+        assert_eq!(wrong_original, mismatch());
+        assert_eq!(
+            native_failure,
+            Err("invalid finite output retention policy".into())
+        );
+        assert_eq!(ordinary_still_open, occupied());
+
+        assert_eq!(publish(settle(a, &first.path)), Ok(Value::Null));
+        assert_eq!(publish(bad_inputs(a, &first.path)), occupied());
+        assert_eq!(publish(release(2)), Ok(Value::Null));
+        assert_eq!(publish(bad_inputs(a, &first.path)), occupied());
+        assert_eq!(publish(bad_inputs(b, &second.path)), occupied());
+        assert_eq!(publish(release(1)), Ok(Value::Null));
+        assert_eq!(
+            publish(bad_inputs(a, &first.path)),
+            Err("invalid relative path: \"../outside\"".into())
+        );
+        assert_eq!(publish(bad_inputs(b, &second.path)), occupied());
+        assert_eq!(
+            publish(release(1)),
+            Err("read capability is not active".into())
+        );
+
+        assert_eq!(publish(settle(b, &second.path)), Ok(Value::Null));
+        assert_eq!(publish(settle(b, &second.path)), mismatch());
+        assert_eq!(
+            publish(reference("reference-held", b, &second.path, &[])),
+            Ok(json!(3))
+        );
+        assert_eq!(publish(release(3)), Ok(Value::Null));
+    });
+    assert_eq!(fs::read(root.join(&first.path)).unwrap(), b"reader report");
+    assert_eq!(
+        fs::read(root.join(&second.path)).unwrap(),
+        b"ordinary report"
+    );
 }
 
 #[test]
@@ -14371,6 +14646,30 @@ fn producer_session_keeps_host_ownership_and_cleans_unmanaged_interrupted_stages
 
     let address = format!("{directory}/report.json");
     std::fs::write(root.join(&address), b"ok").unwrap();
+    let publication = |action: Value| json!({"operation":"publication","action":action});
+    let reference = |slot: &str| {
+        publication(json!({"kind":"reference-held","slot":slot,"path":address,"inputs":[]}))
+    };
+    assert_eq!(
+        request(&[
+            publication(json!({"kind":"read","path":address})),
+            reference("unit/check.json"),
+            reference("unit/check.json"),
+            reference("../outside"),
+            publication(json!({"kind":"settle","slot":"unit/check.json","path":address})),
+            publication(json!({"kind":"scope","path":null,"inputs":true})),
+            publication(json!({"kind":"end-scope","token":1})),
+        ]),
+        vec![
+            Ok(Value::Null),
+            Ok(Value::Null),
+            Ok(Value::Null),
+            Err("invalid relative path: \"../outside\"".into()),
+            Ok(Value::Null),
+            Ok(json!(1)),
+            Ok(Value::Null),
+        ]
+    );
     let digest = chrono_harness::sha256(b"ok");
     let originals = json!({&address:{"hex":"6f6b","sha256":digest,"length":2}});
     let inspected = request(&[
@@ -14559,6 +14858,72 @@ fn live_directory<T>(
 }
 
 #[test]
+fn publication_session_member_writes_preserve_destination_and_source() {
+    if !isolated_capability_test(
+        "publication_session_member_writes_preserve_destination_and_source",
+    ) {
+        return;
+    }
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    let host = host(256, 16);
+    let root = host.path().canonicalize().unwrap();
+    let path = ".chrono-harness/state/fixtures/member-writes";
+    let missing = ".chrono-harness/state/fixtures/member-writes-next";
+    let source = root.join("link-input");
+    let copy_source = root.join("copy-input");
+    fs::write(&source, b"linked").unwrap();
+    fs::write(&copy_source, b"copied").unwrap();
+    fs::create_dir(root.join(missing)).unwrap();
+    symlink(&root, root.join(missing).join("outside")).unwrap();
+    let publication = |action| json!({"operation":"publication","action":action});
+    let copy = |path: &str, name: &str| {
+        publication(json!({"kind":"copy","path":path,"name":name,"source":copy_source}))
+    };
+    let blocked = root.join(missing).join("outside");
+    let target = root.join(path).join("reserved");
+    assert_eq!(
+        session_replies(
+            &root,
+            &[
+                copy(missing, "outside/file"),
+                publication(
+                    json!({"kind":"create-at","path":path,"producer":"fixture","directory":true,"outcome":null}),
+                ),
+                publication(
+                    json!({"kind":"hard-link","path":path,"name":"linked","source":source})
+                ),
+                copy(path, "copied"),
+                publication(
+                    json!({"kind":"reserve-write","path":path,"name":"reserved","length":2})
+                ),
+                publication(json!({"kind":"close","path":path})),
+            ],
+        ),
+        vec![
+            Err(format!(
+                "symlink path is not allowed: {}",
+                blocked.display()
+            )),
+            Ok(json!(true)),
+            Ok(Value::Null),
+            Ok(Value::Null),
+            Ok(json!(target)),
+            Ok(Value::Null),
+        ]
+    );
+    let linked = root.join(path).join("linked");
+    let copied = root.join(path).join("copied");
+    assert_eq!(fs::read(&linked).unwrap(), b"linked");
+    assert_eq!(
+        fs::metadata(linked).unwrap().ino(),
+        fs::metadata(source).unwrap().ino()
+    );
+    assert_eq!(fs::read(copied).unwrap(), b"copied");
+    assert!(!root.join("file").exists());
+}
+
+#[test]
 fn rooted_session_binds_independent_processes_and_releases_the_exact_original() {
     if !isolated_capability_test(
         "rooted_session_binds_independent_processes_and_releases_the_exact_original",
@@ -14579,12 +14944,22 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
         let created=query(collection(json!({"kind":"create","parent":".chrono-harness/state/fixtures","prefix":"inv-","producer":"fixture","consumer_prefix":"publication-recheck","outcome":null}))).unwrap();
         assert_eq!(created["adopted"], true);
         let directory = created["path"].as_str().unwrap();
-        assert!(
-            query(collection(
-                json!({"kind":"create-member","path":directory,"name":"../outside"})
-            ))
-            .is_err()
+        let alias = format!("{directory}/.");
+        let check_length =
+            |path: &str| collection(json!({"kind":"check-length","path":path,"length":0}));
+        assert_eq!(
+            query(check_length(&alias)),
+            Err(format!("no active publication at {alias}"))
         );
+        assert_eq!(query(check_length(directory)), Ok(Value::Null));
+        for parent in [directory, alias.as_str()] {
+            assert_eq!(
+                query(collection(
+                    json!({"kind":"create-member","path":parent,"name":"../outside"})
+                )),
+                Err("invalid relative path: \"../outside\"".into())
+            );
+        }
         query(collection(
             json!({"kind":"create-member","path":directory,"name":"first"}),
         ))
@@ -14600,12 +14975,13 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
         .unwrap();
         let member = format!("{directory}/first/data");
         assert_eq!(query(fact(json!({"action":"member","producer":"fixture","path":directory,"member":member,"sha256":chrono_harness::sha256(&[0xff]),"length":1}))).unwrap(), true);
-        assert!(
+        assert_eq!(
             query(collection(
                 json!({"kind":"create-member","path":directory,"name":"late"})
-            ))
-            .is_err()
+            )),
+            Err(format!("no active publication at {directory}"))
         );
+        assert!(!root.join(directory).join("late").exists());
         let begun = query(json!({"operation":"begin-directory","producer":"fixture","path":path,"reference":"reader","intent":{"dispatch":true},"rooted":true})).unwrap();
         let id = begun["id"].as_str().unwrap();
         // Replace only the temporary fixture's lease entry. The open descriptor
@@ -14712,6 +15088,58 @@ fn rooted_session_binds_independent_processes_and_releases_the_exact_original() 
         .unwrap();
     assert_eq!(round["accounting_errors"], json!([]), "{round}");
     assert!(!root.join(path).exists(), "{round}");
+}
+
+#[test]
+fn publication_completion_failure_consumes_only_the_exact_open_path() {
+    if !isolated_capability_test("publication_completion_failure_consumes_only_the_exact_open_path")
+    {
+        return;
+    }
+    let host = host(256, 16);
+    let root = host.path();
+    let failed = ".chrono-harness/state/fixtures/first";
+    let neighbor = ".chrono-harness/state/fixtures/first-next";
+    let near = format!("{failed}/.");
+    let publication = |action| json!({"operation":"publication","action":action});
+    let create = |path: &str| {
+        publication(
+            json!({"kind":"create-at","path":path,"producer":"fixture","directory":false,"outcome":null}),
+        )
+    };
+    let complete = |path: &str, outcome: Value| {
+        publication(json!({"kind":"complete","path":path,"outcome":outcome}))
+    };
+    let close = |path: &str| publication(json!({"kind":"close","path":path}));
+    let oversized = json!("x".repeat(16_384));
+    let missing = Err("no active publication".to_owned());
+    assert_eq!(
+        session_replies(
+            root,
+            &[
+                create(failed),
+                create(neighbor),
+                complete(&near, oversized.clone()),
+                close(&near),
+                complete(failed, oversized),
+                complete(failed, Value::Null),
+                close(neighbor),
+                close(neighbor),
+            ],
+        ),
+        vec![
+            Ok(json!(true)),
+            Ok(json!(true)),
+            missing.clone(),
+            missing.clone(),
+            Err("output outcome metadata bound".into()),
+            missing.clone(),
+            Ok(Value::Null),
+            missing,
+        ]
+    );
+    assert!(root.join(failed).is_file());
+    assert!(root.join(neighbor).is_file());
 }
 
 #[test]
