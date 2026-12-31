@@ -121,13 +121,33 @@ fn active_publications_borrow_the_matching_entry_and_preserve_missing_text()
     let a = "a".to_string();
     let ab = "ab".to_string();
     let alias = "a/.".to_string();
-    entries.insert(a.clone(), 1u8);
-    entries.insert(ab.clone(), 2u8);
+    let stored_a = a.clone();
+    let stored_ab = ab.clone();
+    let ghost first_key = stored_a;
+    let ghost second_key = stored_ab;
+    proof {
+        assert(a@.len() == 1 && ab@.len() == 2 && alias@.len() == 3);
+        assert(first_key@ == a@ && second_key@ == ab@);
+    }
+    entries.insert(stored_a, 1u8);
+    assert(entries@ == Map::<String, u8>::empty().insert(first_key, 1u8));
+    entries.insert(stored_ab, 2u8);
+    assert(entries@ == Map::<String, u8>::empty().insert(first_key, 1u8).insert(second_key, 2u8));
     let first = active(&entries, &a);
     let second = active(&entries, &ab);
     let missing = active(&entries, &alias);
-    assert(first is Ok && *first->Ok_0 == 1);
-    assert(second is Ok && *second->Ok_0 == 2);
+    assert(first is Ok && *first->Ok_0 == 1) by {
+        assert(entries@.contains_key(first_key));
+        let key = choose|key: String| #[trigger] entries@.contains_key(key)
+            && key@ == a@ && *first->Ok_0 == entries@[key];
+        assert(key == first_key);
+    }
+    assert(second is Ok && *second->Ok_0 == 2) by {
+        assert(entries@.contains_key(second_key));
+        let key = choose|key: String| #[trigger] entries@.contains_key(key)
+            && key@ == ab@ && *second->Ok_0 == entries@[key];
+        assert(key == second_key);
+    }
     assert(missing is Err && missing->Err_0@ == "no active publication at "@ + "a/."@);
 }
 }
