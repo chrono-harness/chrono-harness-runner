@@ -12680,6 +12680,8 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
     let mut requests = Vec::new();
     for action in [
         refer("reference", &old.path),
+        refer("reference-held", "../outside"),
+        close("release-read", 1),
         settle(&old.path),
         refer("reference-held", &new.path),
         json!({"kind":"scope","path":null,"inputs":true}),
@@ -12691,6 +12693,10 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
         close("end-scope", 2),
         close("release-read", 1),
         settle(&old.path),
+        json!({"kind":"read","path":new.path}),
+        close("release-read", 3),
+        json!({"kind":"read-selected","path":new.path,"slot":slot}),
+        close("release-read", 4),
     ] {
         serde_json::to_writer(
             &mut requests,
@@ -12706,11 +12712,15 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
         .lines()
         .map(|reply| serde_json::from_str(reply).unwrap())
         .collect();
+    assert_eq!(replies[1], Err("report slot already open".into()));
+    assert_eq!(replies[2], Err("read capability is not active".into()));
     let ok = |value: Value| Some(value);
     assert_eq!(
         replies.into_iter().map(Result::ok).collect::<Vec<_>>(),
         vec![
             ok(Value::Null),
+            None,
+            None,
             ok(Value::Null),
             ok(json!(1)),
             ok(json!(2)),
@@ -12721,7 +12731,11 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
             ok(Value::Null),
             ok(Value::Null),
             None,
-            None
+            None,
+            ok(json!(3)),
+            ok(Value::Null),
+            ok(json!(4)),
+            ok(Value::Null)
         ]
     );
     maintain_fixture_rounds_to(root, 1);
@@ -14371,6 +14385,28 @@ fn producer_session_keeps_host_ownership_and_cleans_unmanaged_interrupted_stages
 
     let address = format!("{directory}/report.json");
     std::fs::write(root.join(&address), b"ok").unwrap();
+    let publication = |action: Value| json!({"operation":"publication","action":action});
+    let reference = |slot: &str| {
+        publication(json!({"kind":"reference-held","slot":slot,"path":address,"inputs":[]}))
+    };
+    assert_eq!(
+        request(&[
+            publication(json!({"kind":"read","path":address})),
+            reference("unit/check.json"),
+            reference("unit/check.json"),
+            reference("../outside"),
+            publication(json!({"kind":"scope","path":null,"inputs":true})),
+            publication(json!({"kind":"end-scope","token":1})),
+        ]),
+        vec![
+            Ok(Value::Null),
+            Ok(Value::Null),
+            Ok(Value::Null),
+            Err("invalid relative path: \"../outside\"".into()),
+            Ok(json!(1)),
+            Ok(Value::Null),
+        ]
+    );
     let digest = chrono_harness::sha256(b"ok");
     let originals = json!({&address:{"hex":"6f6b","sha256":digest,"length":2}});
     let inspected = request(&[

@@ -1,11 +1,12 @@
 //! Producer-held directories with optional host adoption. Reads and publication capabilities
 //! remain in the same session as reference updates and admission.
-#[cfg(verus_keep_ghost)]
 use std::collections::BTreeMap;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::btree_map_inv;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::cmp::OrdSpec;
 
@@ -150,6 +151,239 @@ fn active_publications_borrow_the_matching_entry_and_preserve_missing_text()
     }
     assert(missing is Err && missing->Err_0@ == "no active publication at "@ + "a/."@);
 }
+struct ReportReference<L> {
+    original: String,
+    _guard: L,
+    held_by_reader: bool,
+}
+
+enum ReadLease<L> {
+    Original { _guard: L },
+    ReportSlot(String),
+}
+
+/// A missing lease consumes no number. A successful read moves the actual lease
+/// into the entry named by the returned number.
+fn retain_read<L>(
+    reads: &mut BTreeMap<u64, ReadLease<L>>, issued: &mut u64, guard: Result<Option<L>, String>,
+) -> (out: Result<Option<u64>, String>)
+    requires btree_map_inv(old(reads)),
+    ensures
+        btree_map_inv(final(reads)),
+        match guard {
+            Err(error) => out == Err::<Option<u64>, String>(error)
+                && *final(issued) == *old(issued) && final(reads)@ == old(reads)@,
+            Ok(None) => out == Ok::<Option<u64>, String>(None)
+                && *final(issued) == *old(issued) && final(reads)@ == old(reads)@,
+            Ok(Some(lease)) => if *old(issued) == u64::MAX {
+                out is Err && out->Err_0@ == "read id exhausted"@
+                    && *final(issued) == *old(issued) && final(reads)@ == old(reads)@
+            } else {
+                *final(issued) as int == *old(issued) as int + 1
+                    && out == Ok::<Option<u64>, String>(Some(*final(issued)))
+                    && final(reads)@ == old(reads)@.insert(*final(issued), ReadLease::Original { _guard: lease })
+            },
+        },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let guard = match guard {
+        Err(error) => return Err(error),
+        Ok(None) => return Ok(None),
+        Ok(Some(guard)) => guard,
+    };
+    let token = match next_token(issued) {
+        Err(error) => return Err(error.to_string()),
+        Ok(token) => token,
+    };
+    reads.insert(token, ReadLease::Original { _guard: guard });
+    Ok(Some(token))
+}
+
+spec fn slot_occupied<L>(slots: Map<String, ReportReference<L>>, slot: String) -> bool {
+    exists|key: String| #[trigger] slots.contains_key(key) && key@ == slot@
+}
+
+/// Acquisition can already have staged a persistent reference when numbering
+/// fails. Only the in-session tables and counter are described here.
+fn reference<L, F>(
+    slots: &mut BTreeMap<String, ReportReference<L>>, reads: &mut BTreeMap<u64, ReadLease<L>>,
+    issued: &mut u64, slot: String, original: String, inputs: &[String], held_by_reader: bool, acquire: F,
+) -> (out: Result<Option<u64>, String>)
+    where F: FnOnce(&String, &String, &[String]) -> Result<Option<L>, String>,
+    requires
+        vstd::laws_cmp::obeys_cmp::<String>(),
+        btree_map_inv(old(slots)), btree_map_inv(old(reads)),
+        !slot_occupied(old(slots)@, slot) ==> acquire.requires((&slot, &original, inputs)),
+    ensures
+        btree_map_inv(final(slots)), btree_map_inv(final(reads)),
+        if slot_occupied(old(slots)@, slot) {
+            out is Err && out->Err_0@ == "report slot already open"@
+                && *final(issued) == *old(issued) && final(reads)@ == old(reads)@
+                && final(slots)@ == old(slots)@
+        } else {
+            exists|acquired: Result<Option<L>, String>| #[trigger] acquire.ensures((&slot, &original, inputs), acquired)
+                && match acquired {
+                    Err(error) => out == Err::<Option<u64>, String>(error)
+                        && *final(issued) == *old(issued) && final(reads)@ == old(reads)@
+                        && final(slots)@ == old(slots)@,
+                    Ok(None) => out == Ok::<Option<u64>, String>(None)
+                        && *final(issued) == *old(issued) && final(reads)@ == old(reads)@
+                        && final(slots)@ == old(slots)@,
+                    Ok(Some(lease)) => if held_by_reader && *old(issued) == u64::MAX {
+                        out is Err && out->Err_0@ == "read id exhausted"@
+                            && *final(issued) == *old(issued) && final(reads)@ == old(reads)@
+                            && final(slots)@ == old(slots)@
+                    } else {
+                        &&& final(slots)@ == old(slots)@.insert(slot, ReportReference {
+                            original, _guard: lease, held_by_reader,
+                        })
+                        &&& if held_by_reader {
+                            let token = *final(issued);
+                            let entry = final(reads)@[token];
+                            &&& token as int == *old(issued) as int + 1
+                            &&& out == Ok::<Option<u64>, String>(Some(token))
+                            &&& final(reads)@ == old(reads)@.insert(token, entry)
+                            &&& entry is ReportSlot && entry->ReportSlot_0@ == slot@
+                        } else {
+                            out == Ok::<Option<u64>, String>(None)
+                                && *final(issued) == *old(issued) && final(reads)@ == old(reads)@
+                        }
+                    },
+                }
+        },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    let occupied = slots.contains_key::<String>(&slot);
+    assert(vstd::std_specs::btree::btree_map_contains_key_ensures(slots, &slot, occupied));
+    assert(occupied == slot_occupied(slots@, slot)) by {
+        if occupied {
+            let key = choose|key: String| #[trigger] slots@.contains_key(key)
+                && slot.cmp_spec(&key) is Equal;
+            assert(key@ == slot@);
+        } else {
+            assert forall|key: String| #[trigger] slots@.contains_key(key)
+                implies key@ != slot@ by { assert(!(slot.cmp_spec(&key) is Equal)); }
+        }
+    }
+    if occupied {
+        return Err("report slot already open".to_string());
+    }
+    let acquired = acquire(&slot, &original, inputs);
+    assert(acquire.ensures((&slot, &original, inputs), acquired));
+    let guard = match acquired {
+        Err(error) => return Err(error),
+        Ok(None) => return Ok(None),
+        Ok(Some(guard)) => guard,
+    };
+    let token = if held_by_reader {
+        let token = match next_token(issued) {
+            Err(error) => return Err(error.to_string()),
+            Ok(token) => token,
+        };
+        let name = slot.clone();
+        assert(name@ == slot@);
+        reads.insert(token, ReadLease::ReportSlot(name));
+        Some(token)
+    } else {
+        None
+    };
+    let ghost before = *slots;
+    let entry = ReportReference { original, _guard: guard, held_by_reader };
+    let previous = slots.insert(slot, entry);
+    proof {
+        assert(vstd::std_specs::btree::btree_map_insert_ensures(&before, slots, slot, entry, previous));
+        if let Some(prior) = previous {
+            let key = choose|key: String| #[trigger] before@.contains_key(key)
+                && slot.cmp_spec(&key) is Equal && prior == before@[key]
+                && slots@ == before@.insert(key, entry);
+            assert(key@ == slot@);
+            assert(slot_occupied(before@, slot));
+        }
+        assert(previous is None);
+    }
+    Ok(token)
+}
+#[cfg(verus_keep_ghost)]
+fn read_handoffs_preserve_the_guard_and_the_next_number() {
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut reads = BTreeMap::new();
+    let mut issued = 0u64;
+    let absent = retain_read::<u8>(&mut reads, &mut issued, Ok(None));
+    assert(absent == Ok::<Option<u64>, String>(None) && issued == 0 && reads@ == Map::empty());
+    let error = "admission failed".to_string();
+    let ghost original_error = error;
+    let failed = retain_read(&mut reads, &mut issued, Err(error));
+    assert(failed == Err::<Option<u64>, String>(original_error) && issued == 0 && reads@ == Map::empty());
+    let last = retain_read(&mut reads, &mut issued, Ok(Some(7u8)));
+    assert(last == Ok::<Option<u64>, String>(Some(1)) && issued == 1);
+    assert(reads@[1] == (ReadLease::Original { _guard: 7u8 }));
+    let ghost before = reads@;
+    let mut exhausted = u64::MAX;
+    let rejected = retain_read(&mut reads, &mut exhausted, Ok(Some(8u8)));
+    assert(rejected is Err && rejected->Err_0@ == "read id exhausted"@);
+    assert(exhausted == u64::MAX && reads@ == before);
+}
+
+#[cfg(verus_keep_ghost)]
+fn report_handoffs_distinguish_absence_failure_and_both_owners()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof {
+        reveal_strlit("slot");
+        reveal_strlit("original");
+    }
+    let mut slots = BTreeMap::new();
+    let mut reads = BTreeMap::new();
+    let mut issued = u64::MAX;
+    let slot = "slot".to_string();
+    let path = "original".to_string();
+    let inputs = Vec::<String>::new();
+    let empty = reference(&mut slots, &mut reads, &mut issued, slot.clone(), path.clone(), &inputs, true,
+        |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
+            ensures r == Ok::<Option<u8>, String>(None), { Ok(None) });
+    assert(empty == Ok::<Option<u64>, String>(None) && slots@ == Map::empty() && reads@ == Map::empty());
+    let failed = reference(&mut slots, &mut reads, &mut issued, slot.clone(), path.clone(), &inputs, true,
+        |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
+            ensures r is Err && r->Err_0@ == "acquisition failed"@, { Err("acquisition failed".to_string()) });
+    assert(failed is Err && failed->Err_0@ == "acquisition failed"@ && issued == u64::MAX);
+    assert(slots@ == Map::empty() && reads@ == Map::empty());
+    let exhausted = reference(&mut slots, &mut reads, &mut issued, slot.clone(), path.clone(), &inputs, true,
+        |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
+            ensures r == Ok::<Option<u8>, String>(Some(2u8)), { Ok(Some(2u8)) });
+    assert(exhausted is Err && exhausted->Err_0@ == "read id exhausted"@ && issued == u64::MAX);
+    assert(slots@ == Map::empty() && reads@ == Map::empty());
+    let registered = reference(&mut slots, &mut reads, &mut issued, slot.clone(), path.clone(), &inputs, false,
+        |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
+            ensures r == Ok::<Option<u8>, String>(Some(3u8)), { Ok(Some(3u8)) });
+    assert(registered == Ok::<Option<u64>, String>(None) && issued == u64::MAX && reads@ == Map::empty());
+    let ghost before = slots@;
+    assert(slot_occupied(before, slot));
+    let duplicate = reference(&mut slots, &mut reads, &mut issued, slot, path, &inputs, true,
+        |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
+            requires false, { Ok(None) });
+    assert(duplicate is Err && duplicate->Err_0@ == "report slot already open"@);
+    assert(slots@ == before && reads@ == Map::empty() && issued == u64::MAX);
+    let mut fresh_slots = BTreeMap::new();
+    let mut next = u64::MAX - 1;
+    let name = "slot".to_string();
+    let original = "original".to_string();
+    let ghost new_key = name;
+    let ghost new_owner = original;
+    let held = reference(&mut fresh_slots, &mut reads, &mut next, name, original, &inputs, true,
+        |s: &String, p: &String, a: &[String]| -> (r: Result<Option<u8>, String>)
+            requires s@ == "slot"@ && p@ == "original"@ && a.len() == 0,
+            ensures r == Ok::<Option<u8>, String>(Some(4u8)), { Ok(Some(4u8)) });
+    assert(held == Ok::<Option<u64>, String>(Some(u64::MAX)) && next == u64::MAX);
+    assert(fresh_slots@[new_key] == (ReportReference { original: new_owner, _guard: 4u8, held_by_reader: true }));
+    assert(reads@[u64::MAX] is ReportSlot && reads@[u64::MAX]->ReportSlot_0@ == new_key@);
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -273,72 +507,16 @@ pub(super) enum Action {
     },
 }
 #[cfg(not(verus_keep_ghost))]
-struct ReportReference {
-    original: String,
-    _guard: Lease,
-    held_by_reader: bool,
-}
-
-#[cfg(not(verus_keep_ghost))]
-enum ReadLease {
-    Original { _guard: Lease },
-    ReportSlot(String),
-}
-
-#[cfg(not(verus_keep_ghost))]
 #[derive(Default)]
 pub(super) struct Publications {
     open: BTreeMap<String, Publication>,
-    slots: BTreeMap<String, ReportReference>,
-    reads: BTreeMap<u64, ReadLease>,
+    slots: BTreeMap<String, ReportReference<Lease>>,
+    reads: BTreeMap<u64, ReadLease<Lease>>,
     next_read: u64,
     scopes: BTreeMap<u64, retention::ReadScope>,
 }
 #[cfg(not(verus_keep_ghost))]
 impl Publications {
-    fn retain_read(&mut self, guard: Option<Lease>) -> Result<Value, String> {
-        if let Some(guard) = guard {
-            let token = next_token(&mut self.next_read)?;
-            self.reads
-                .insert(token, ReadLease::Original { _guard: guard });
-            Ok(json!(token))
-        } else {
-            Ok(Value::Null)
-        }
-    }
-    fn reference(
-        &mut self,
-        root: &Path,
-        slot: String,
-        original: String,
-        inputs: &[String],
-        held_by_reader: bool,
-    ) -> Result<Value, String> {
-        if self.slots.contains_key(&slot) {
-            return Err("report slot already open".into());
-        }
-        let Some(guard) = retention::reference_report(root, &slot, &original, inputs, None)? else {
-            return Ok(Value::Null);
-        };
-        let token = if held_by_reader {
-            let token = next_token(&mut self.next_read)?;
-            self.reads
-                .insert(token, ReadLease::ReportSlot(slot.clone()));
-            Some(token)
-        } else {
-            None
-        };
-        self.slots.insert(
-            slot,
-            ReportReference {
-                original,
-                _guard: guard,
-                held_by_reader,
-            },
-        );
-        Ok(json!(token))
-    }
-
     pub(super) fn apply(
         &mut self,
         root: &Path,
@@ -351,6 +529,9 @@ impl Publications {
                 .and_then(Path::to_str)
                 .map(str::to_owned)
                 .ok_or("invalid publication path".to_owned())
+        };
+        let acquire = |slot: &String, original: &String, inputs: &[String]| {
+            retention::reference_report(root, slot, original, inputs, None)
         };
         match action {
             Action::Create {
@@ -437,10 +618,10 @@ impl Publications {
             }
             Action::Read { path, consumer } => {
                 let guard = match consumer {
-                    Some(consumer) => retention::consumer_read_guard(root, &path, &consumer)?,
-                    None => retention::read_guard(root, &path)?,
+                    Some(consumer) => retention::consumer_read_guard(root, &path, &consumer),
+                    None => retention::read_guard(root, &path),
                 };
-                self.retain_read(guard)
+                retain_read(&mut self.reads, &mut self.next_read, guard).map(|token| json!(token))
             }
             Action::Scope { path, inputs } => {
                 let scope = match verified_release::publication_read_scope(path, inputs) {
@@ -465,9 +646,17 @@ impl Publications {
                     .ok_or("read scope is not active")?;
                 Ok(Value::Null)
             }
-            Action::ReferenceHeld { slot, path, inputs } => {
-                self.reference(root, slot, path, &inputs, true)
-            }
+            Action::ReferenceHeld { slot, path, inputs } => reference(
+                &mut self.slots,
+                &mut self.reads,
+                &mut self.next_read,
+                slot,
+                path,
+                &inputs,
+                true,
+                acquire,
+            )
+            .map(|token| json!(token)),
             Action::CreateMember { path, name } => {
                 crate::relative_path(&name)?;
                 let destination = no_symlink_parents(root, &format!("{path}/{name}"))?;
@@ -501,8 +690,8 @@ impl Publications {
                     root,
                     &path,
                     &retention::current_report_role(&slot),
-                )?;
-                self.retain_read(guard)
+                );
+                retain_read(&mut self.reads, &mut self.next_read, guard).map(|token| json!(token))
             }
             Action::ReleaseRead { token } => {
                 if let ReadLease::ReportSlot(slot) = self
@@ -538,9 +727,17 @@ impl Publications {
             Action::ProtectConsumer { path, consumer } => Ok(json!(
                 active(&self.open, &path)?.protect_consumer(&consumer)?
             )),
-            Action::Reference { slot, path, inputs } => {
-                self.reference(root, slot, path, &inputs, false)
-            }
+            Action::Reference { slot, path, inputs } => reference(
+                &mut self.slots,
+                &mut self.reads,
+                &mut self.next_read,
+                slot,
+                path,
+                &inputs,
+                false,
+                acquire,
+            )
+            .map(|token| json!(token)),
             Action::Settle { slot, path } => {
                 let claim = self.slots.get(&slot);
                 match report_settlement(inventory.is_some(), claim.map(|c| c.original.as_str()), &path) {
