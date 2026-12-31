@@ -14876,7 +14876,7 @@ fn publication_session_member_writes_preserve_destination_and_source() {
     fs::write(&source, b"linked").unwrap();
     fs::write(&copy_source, b"copied").unwrap();
     fs::create_dir(root.join(missing)).unwrap();
-    symlink(root, root.join(missing).join("outside")).unwrap();
+    symlink(&root, root.join(missing).join("outside")).unwrap();
     let publication = |action| json!({"operation":"publication","action":action});
     let copy = |path: &str, name: &str| {
         publication(json!({"kind":"copy","path":path,"name":name,"source":copy_source}))
