@@ -2694,6 +2694,30 @@ fn expect_order(actual: Ordering, expected: Ordering)
     expect_status_true(equal);
 }
 
+#[cfg(verus_keep_ghost)]
+fn report_scope_invokes_only_the_matching_branch(unit_id: &str, manifest_path: &str) {
+    use policy::scopes::Scope;
+    let unit = Scope::Unit { unit: unit_id.to_owned() };
+    let from_unit = unit.dispatch_report_path(
+        |actual: &String| -> (out: Result<String, String>)
+            requires actual@ == unit_id@,
+            ensures out is Ok && out->Ok_0@ == unit_id@,
+            { Ok(actual.clone()) },
+        |_: &String| -> Result<String, String> requires false, { Ok(String::new()) },
+    );
+    assert(from_unit is Ok && from_unit->Ok_0@ == unit_id@);
+
+    let collect = Scope::Collect { manifest: manifest_path.to_owned() };
+    let from_collect = collect.dispatch_report_path(
+        |_: &String| -> Result<String, String> requires false, { Ok(String::new()) },
+        |actual: &String| -> (out: Result<String, String>)
+            requires actual@ == manifest_path@,
+            ensures out is Err && out->Err_0@ == manifest_path@,
+            { Err(actual.clone()) },
+    );
+    assert(from_collect is Err && from_collect->Err_0@ == manifest_path@);
+}
+
 fn scope_preserves_full_text(text: &str) {
     use policy::scopes::Selection;
     let unit = policy::scopes::Scope::Unit { unit: text.to_owned() };

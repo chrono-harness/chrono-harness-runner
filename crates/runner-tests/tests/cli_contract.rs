@@ -2957,6 +2957,49 @@ fn full_unit_selector_rejects_legacy_profile_before_launch() {
 }
 
 #[test]
+fn full_execution_units_admit_registered_versions_and_order_limits() {
+    use chrono_harness::units::full_execution_units;
+
+    let mut profile = json!({"schema_version": 2, "execution_units": null});
+    assert_eq!(full_execution_units(&profile), Ok(None));
+    profile["schema_version"] = json!(5);
+    assert_eq!(
+        full_execution_units(&profile),
+        Err("collection report path".into())
+    );
+
+    profile["execution_units"] = json!({
+        "units": {"one": {"tests": ["test:one"], "report_path": ".chrono-harness/state/one.json"}},
+        "shared_operations": {},
+        "report_path": ".chrono-harness/state/collection.json",
+        "collection_limits": {"manifest_bytes": 1, "report_bytes": 67108864}
+    });
+    for version in [3, 4, 5] {
+        profile["schema_version"] = json!(version);
+        assert_eq!(
+            full_execution_units(&profile),
+            Ok(Some(profile["execution_units"].clone()))
+        );
+    }
+    profile["execution_units"]["collection_limits"]["manifest_bytes"] = json!(0);
+    profile["execution_units"]["collection_limits"]["report_bytes"] = json!(67108865);
+    assert_eq!(
+        full_execution_units(&profile),
+        Err("invalid execution_units limit manifest_bytes".into())
+    );
+    profile["execution_units"]["collection_limits"]["manifest_bytes"] = json!(67108864);
+    assert_eq!(
+        full_execution_units(&profile),
+        Err("invalid execution_units limit report_bytes".into())
+    );
+    profile["execution_units"]["collection_limits"]["report_bytes"] = json!(1);
+    assert_eq!(
+        full_execution_units(&profile),
+        Ok(Some(profile["execution_units"].clone()))
+    );
+}
+
+#[test]
 fn full_execution_units_reject_duplicate_report_paths() {
     let profile = json!({
         "schema_version": 3,
