@@ -12759,12 +12759,11 @@ fn publication_session_reads_expired_original_only_through_its_existing_owners()
     let path = ".chrono-harness/state/fixtures/expired-report";
     let bytes = b"sealed report";
     fs::write(root.join(path), bytes).unwrap();
-    let inventory = inventory(root);
-    let report = inventory.begin("fixture", path, json!(null)).unwrap();
+    let report = inventory(root).begin("fixture", path, json!(null)).unwrap();
     let id = report.id().to_owned();
     report.complete_sealed(json!({"exit_code":0})).unwrap();
     let owner = "explicit-owner";
-    inventory
+    inventory(root)
         .reference(owner, std::slice::from_ref(&id))
         .unwrap();
 
