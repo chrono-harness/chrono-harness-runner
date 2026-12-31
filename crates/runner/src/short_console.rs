@@ -19,6 +19,51 @@ pub fn original_locator<'a>(retained: Option<&'a str>, report_path: Option<&'a s
     match retained { Some(path) => Some(path), None => report_path }
 }
 
+/// A presentation failure changes only the console text.
+pub(crate) fn complete_projection<'a, F: FnOnce(u8, &'a str, String) -> String>(
+    code: u8, report: &'a str, projection: Result<String, String>, fallback: F,
+) -> (out: (u8, String))
+    requires projection is Err ==> fallback.requires((code, report, projection->Err_0)),
+    ensures out.0 == code,
+        match projection {
+            Ok(console) => out.1 == console,
+            Err(error) => fallback.ensures((code, report, error), out.1),
+        },
+{
+    match projection {
+        Ok(console) => (code, console),
+        Err(error) => (code, fallback(code, report, error)),
+    }
+}
+
+pub(crate) fn fallback_text(
+    header: String, error: &str, retained: Option<&str>, report_path: Option<&str>,
+) -> (out: String)
+    ensures out@ == header@ + summary(error@) + "\n"@
+        + match retained {
+            Some(path) => "Original report: "@ + path@ + "\n"@,
+            None => match report_path {
+                Some(path) => "Original report: "@ + path@ + "\n"@,
+                None => "Original report locator unavailable in serialized result.\n"@,
+            },
+        },
+{
+    let mut out = header;
+    out.push_str(brief(error).as_str());
+    out.push_str("\n");
+    match original_locator(retained, report_path) {
+        Some(path) => {
+            let ghost prefix = out@;
+            out.push_str("Original report: ");
+            out.push_str(path);
+            out.push_str("\n");
+            assert(out@ =~= prefix + ("Original report: "@ + path@ + "\n"@));
+        },
+        None => out.push_str("Original report locator unavailable in serialized result.\n"),
+    }
+    out
+}
+
 pub fn display_operation(status: &str) -> (show: bool)
     ensures show == (status@ == "failed"@ || status@ == "error"@ || status@ == "blocked"@),
 {
@@ -337,24 +382,27 @@ struct Locator {
 #[cfg(not(verus_keep_ghost))]
 /// Preserve the completed check's exit code when only its human projection is
 /// malformed. The published report remains the sole locator authority.
+// verus-boundary eb013d30589c0200860e9ab88ff3ee9fb87dd10647193097207fbed533d8168e Supply the native exit label and decoded string fields from the published report to fallback_text.
 pub(crate) fn projection_fallback(code: u8, text: &str, error: &str) -> String {
-    let mut out = format!(
-        "check projection unavailable (exit {code}): {}\n",
-        brief(error)
-    );
     let locator = serde_json::from_str::<Locator>(text).ok();
-    match locator.as_ref().and_then(|l| {
-        original_locator(
-            l.retained_report
+    let (retained, report_path) = locator.as_ref().map_or((None, None), |locator| {
+        (
+            locator
+                .retained_report
                 .as_ref()
                 .and_then(serde_json::Value::as_str),
-            l.report_path.as_ref().and_then(serde_json::Value::as_str),
+            locator
+                .report_path
+                .as_ref()
+                .and_then(serde_json::Value::as_str),
         )
-    }) {
-        Some(path) => out.push_str(&format!("Original report: {path}\n")),
-        None => out.push_str("Original report locator unavailable in serialized result.\n"),
-    }
-    out
+    });
+    fallback_text(
+        format!("check projection unavailable (exit {code}): "),
+        error,
+        retained,
+        report_path,
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]

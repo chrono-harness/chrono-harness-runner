@@ -2271,16 +2271,9 @@ pub fn dispatch(args: &[&str]) -> CliOutput {
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary cba9a365355c68ee3d3ec075e139402899b35d2fd5af4b905e62d61a9d3dac6f Supply each requested locale variable as UTF-8 text, or absence on a native read error.
 fn cli_message(english: &'static str, chinese: &'static str) -> &'static str {
-    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .into_iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .find(|value| !value.is_empty());
-    match locale.as_deref() {
-        Some("zh" | "zh-CN") => chinese,
-        Some(value) if value.starts_with("zh_CN") => chinese,
-        _ => english,
-    }
+    verified_cli::localized_message(english, chinese, |key| std::env::var(key).ok())
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn dispatch_observed(args: &[&str], entry: Value) -> CliOutput {
@@ -2350,13 +2343,13 @@ fn check(args: &[&str], entry: Value) -> Result<CliOutput, String> {
             Some(binding),
         )
         .map(|(code, report)| {
-            let console = match verified_cli::completed(code, &report) {
-                Ok(console) => console,
-                Err(projection_error) => {
-                    short_console::projection_fallback(code, &report, &projection_error)
-                }
-            };
-            output((code, console))
+            let projection = verified_cli::completed(code, &report);
+            output(short_console::complete_projection(
+                code,
+                &report,
+                projection,
+                |code, report, error| short_console::projection_fallback(code, report, &error),
+            ))
         });
         return result.map_err(|error| {
             match prepared::retain_original(&root, &retention, "check-error", error.as_bytes()) {

@@ -3,6 +3,8 @@
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 #[cfg(all(verus_keep_ghost, not(feature = "linked-identifiers")))]
 pub use crate::verified_status::identifiers;
@@ -52,6 +54,81 @@ pub use crate::short_console::{completed, display_operation, original_locator};
 pub use short_console::{display_operation, original_locator};
 
 verus! {
+
+pub open spec fn locale_is_set(value: Option<String>) -> bool {
+    value is Some && value->Some_0@.len() != 0
+}
+
+pub open spec fn chinese_locale(bytes: Seq<u8>) -> bool {
+    bytes == "zh".spec_bytes() || bytes == "zh-CN".spec_bytes()
+        || (bytes.len() >= 5 && bytes.take(5) == "zh_CN".spec_bytes())
+}
+
+fn message_for_locale(locale: &str, english: &'static str, chinese: &'static str)
+    -> (out: &'static str)
+    ensures out == if chinese_locale(locale.spec_bytes()) { chinese } else { english },
+{
+    let bytes = locale.as_bytes();
+    if identifiers::equal_bytes(bytes, "zh".as_bytes())
+        || identifiers::equal_bytes(bytes, "zh-CN".as_bytes())
+        || (bytes.len() >= 5 && identifiers::equal_bytes(&bytes[..5], "zh_CN".as_bytes()))
+    {
+        chinese
+    } else {
+        english
+    }
+}
+
+/// Query only as far as the first readable nonempty locale.
+pub(crate) fn localized_message<F: Fn(&'static str) -> Option<String>>(
+    english: &'static str, chinese: &'static str, read: F,
+) -> (out: &'static str)
+    requires
+        read.requires(("LC_ALL",)),
+        forall|first: Option<String>| #[trigger] read.ensures(("LC_ALL",), first)
+            && !locale_is_set(first) ==> read.requires(("LC_MESSAGES",)),
+        forall|first: Option<String>, second: Option<String>|
+            #[trigger] read.ensures(("LC_ALL",), first)
+            && #[trigger] read.ensures(("LC_MESSAGES",), second)
+            && !locale_is_set(first) && !locale_is_set(second) ==> read.requires(("LANG",)),
+    ensures exists|first: Option<String>| #[trigger] read.ensures(("LC_ALL",), first)
+        && if locale_is_set(first) {
+            out == if chinese_locale(vstd::utf8::encode_utf8(first->Some_0@)) { chinese } else { english }
+        } else {
+            exists|second: Option<String>| #[trigger] read.ensures(("LC_MESSAGES",), second)
+            && if locale_is_set(second) {
+                out == if chinese_locale(vstd::utf8::encode_utf8(second->Some_0@)) { chinese } else { english }
+            } else {
+                exists|third: Option<String>| #[trigger] read.ensures(("LANG",), third)
+                && out == if locale_is_set(third) && chinese_locale(vstd::utf8::encode_utf8(third->Some_0@)) {
+                    chinese
+                } else { english }
+            }
+        },
+{
+    let first = read("LC_ALL");
+    assert(read.ensures(("LC_ALL",), first));
+    if let Some(ref locale) = first {
+        if !locale.is_empty() {
+            return message_for_locale(locale.as_str(), english, chinese);
+        }
+    }
+    let second = read("LC_MESSAGES");
+    assert(read.ensures(("LC_MESSAGES",), second));
+    if let Some(ref locale) = second {
+        if !locale.is_empty() {
+            return message_for_locale(locale.as_str(), english, chinese);
+        }
+    }
+    let third = read("LANG");
+    assert(read.ensures(("LANG",), third));
+    if let Some(ref locale) = third {
+        if !locale.is_empty() {
+            return message_for_locale(locale.as_str(), english, chinese);
+        }
+    }
+    english
+}
 
 /// Return the original failed operation and its stream phase.
 pub fn publish_bytes<S, E, W, F>(state: S, write: W, flush: F)

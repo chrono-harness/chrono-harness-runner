@@ -28,6 +28,53 @@ fn expect_true(value: bool)
     if !value { panic!(); }
 }
 
+#[cfg(verus_keep_ghost)]
+fn locale_selection_does_not_require_lower_priority_reads() {
+    proof { reveal_strlit("C"); reveal_strlit("zh-CN"); }
+    let first = |key: &'static str| -> (out: Option<String>)
+        requires key == "LC_ALL",
+        ensures out is Some && out->Some_0@ == "C"@,
+        { Some("C".to_owned()) };
+    let _ = policy::localized_message("english", "chinese", first);
+
+    let second = |key: &'static str| -> (out: Option<String>)
+        requires key == "LC_ALL" || key == "LC_MESSAGES",
+        ensures if key == "LC_ALL" { out is None }
+            else { out is Some && out->Some_0@ == "zh-CN"@ },
+        {
+            if policy::identifiers::equal_text(key, "LC_ALL") { None } else { Some("zh-CN".to_owned()) }
+        };
+    let _ = policy::localized_message("english", "chinese", second);
+}
+
+#[cfg(verus_keep_ghost)]
+fn projection_failure_keeps_the_code_and_uses_the_same_report() {
+    use policy::short_console::{complete_projection, fallback_text};
+
+    let skip = |_: u8, _: &'static str, error: String| -> String
+        requires false,
+        { error };
+    let projected = complete_projection(2, "report", Ok("console".to_owned()), skip);
+    expect_true(projected.0 == 2);
+    expect_true(projected.1.as_str() == "console");
+
+    let render = |code: u8, report: &'static str, error: String| -> (out: String)
+        requires code == 19, report == "report", error@ == "bad"@,
+        ensures out@ == "fallback"@,
+        { "fallback".to_owned() };
+    let projected = complete_projection(19, "report", Err("bad".to_owned()), render);
+    expect_true(projected.0 == 19);
+    expect_true(projected.1.as_str() == "fallback");
+
+    let retained = fallback_text("prefix ".to_owned(), "bad", Some("sealed"), Some("latest"));
+    assert(retained@.skip(retained@.len() - ("sealed"@ + "\n"@).len()) =~= "sealed"@ + "\n"@);
+    let report_path = fallback_text("prefix ".to_owned(), "bad", None, Some("latest"));
+    assert(report_path@.skip(report_path@.len() - ("latest"@ + "\n"@).len()) =~= "latest"@ + "\n"@);
+    let unavailable = fallback_text("prefix ".to_owned(), "bad", None, None);
+    let ghost suffix = "Original report locator unavailable in serialized result.\n"@;
+    assert(unavailable@.skip(unavailable@.len() - suffix.len()) =~= suffix);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn callsites_are_published_once_per_subscriber() {
     let mut seen = std::collections::HashSet::new();

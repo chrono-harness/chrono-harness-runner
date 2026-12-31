@@ -3489,6 +3489,62 @@ fn help_and_version_are_information_only() {
             .starts_with("chrono-harness ")
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn real_help_and_usage_select_the_first_readable_nonempty_locale() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    let root = TempDir::new().unwrap();
+    let value = |text: &str| Some(OsString::from(text));
+    let invalid = Some(OsString::from_vec(vec![0xff]));
+    for (all, messages, lang, chinese) in [
+        (None, None, None, false),
+        (value("C"), value("zh-CN"), value("zh_CN.UTF-8"), false),
+        (value(""), value("zh-CN"), value("C"), true),
+        (invalid.clone(), value(""), value("zh_CN.UTF-8"), true),
+        (None, invalid, value("zh"), true),
+        (value("zh-CN.UTF-8"), value("zh"), None, false),
+    ] {
+        let run = |argument| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"));
+            command.env_clear().current_dir(root.path()).arg(argument);
+            for (key, locale) in [
+                ("LC_ALL", &all),
+                ("LC_MESSAGES", &messages),
+                ("LANG", &lang),
+            ] {
+                if let Some(locale) = locale {
+                    command.env(key, locale);
+                }
+            }
+            command.output().unwrap()
+        };
+        let help = run("--help");
+        assert_eq!(help.status.code(), Some(0));
+        assert!(help.stderr.is_empty());
+        let text = String::from_utf8(help.stdout).unwrap();
+        assert!(text.starts_with("chrono-harness check\nchrono-harness check --unit ID\n"));
+        assert!(text.contains(if chinese {
+            "短命令读取 .chrono-harness/config.json"
+        } else {
+            "Configured short checks read .chrono-harness/config.json"
+        }));
+
+        let usage = run("unknown-command");
+        assert_eq!(usage.status.code(), Some(2));
+        assert!(usage.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(usage.stderr).unwrap(),
+            if chinese {
+                "E_USAGE: 请用 --help 查看用法\n"
+            } else {
+                "E_USAGE: use --help\n"
+            }
+        );
+    }
+}
+
 #[test]
 fn exact_argv_and_spaced_cwd_reach_child() {
     let dir = tempfile::Builder::new()

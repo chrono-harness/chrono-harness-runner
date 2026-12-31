@@ -66,7 +66,7 @@ fn main() {
     std::fs::create_dir_all(report_file.parent().unwrap()).unwrap();
     std::fs::write(&report_file, &report).unwrap();
     let report_sha256 = sha256(&report);
-    let result = json!({
+    let mut result = json!({
         "schema": "chrono-check-inputs/v1",
         "request_sha256": sha256(&input),
         "source": request["source"],
@@ -83,6 +83,22 @@ fn main() {
         },
         "originals": [{"path": report_path, "sha256": report_sha256}],
     });
+    if std::env::args().nth(1).as_deref() == Some("run-full") {
+        let path = ".chrono-harness/state/context.json";
+        let bytes = std::fs::read(std::path::Path::new(root).join(path)).unwrap();
+        let context: Value = serde_json::from_slice(&bytes).unwrap();
+        let digest = sha256(&bytes);
+        result["base"] = context["base"].clone();
+        result["candidate"] = context["candidate"].clone();
+        result["context"] = json!({
+            "path": path, "raw": bytes, "sha256": digest,
+            "semantic_digest": chrono_harness::wire::digest(&context).unwrap(),
+        });
+        result["originals"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path": path, "sha256": digest}));
+    }
     serde_json::to_writer(io::stdout(), &result).unwrap();
     io::stdout().write_all(b"\n").unwrap();
 }
