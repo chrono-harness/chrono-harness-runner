@@ -310,6 +310,163 @@ fn reference<L, F>(
     }
     Ok(token)
 }
+
+/// The stored key may differ from a fresh String with the same text.
+spec fn slot_key<L>(slots: Map<String, ReportReference<L>>, slot: String) -> String {
+    choose|key: String| #[trigger] slots.contains_key(key) && key@ == slot@
+}
+
+proof fn identify_slot<L>(slots: &BTreeMap<String, ReportReference<L>>, slot: &String, key: String)
+    requires
+        vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(slots),
+        slots@.contains_key(key), key@ == slot@,
+    ensures slot_occupied(slots@, *slot), slot_key(slots@, *slot) == key,
+{
+    reveal(vstd::laws_cmp::obeys_cmp_ord);
+    reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+    assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    let stored = slot_key(slots@, *slot);
+    assert(slots@.contains_key(stored));
+    assert(stored.cmp_spec(&key) is Equal);
+    assert(stored == key);
+}
+
+spec fn without_slot<L>(slots: Map<String, ReportReference<L>>, slot: String)
+    -> Map<String, ReportReference<L>>
+{
+    if slot_occupied(slots, slot) { slots.remove(slot_key(slots, slot)) } else { slots }
+}
+
+fn remove_slot<L>(slots: &mut BTreeMap<String, ReportReference<L>>, slot: &String)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(slots)),
+    ensures btree_map_inv(final(slots)), final(slots)@ == without_slot(old(slots)@, *slot),
+{
+    broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
+    let ghost before = *slots;
+    let removed = slots.remove::<String>(slot);
+    let ghost observed = removed;
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+        assert(vstd::std_specs::btree::btree_map_remove_ensures(&before, slots, slot, observed));
+        if let Some(value) = observed {
+            let key = choose|key: String| #[trigger] before@.contains_key(key)
+                && slot.cmp_spec(&key) is Equal && before@[key] == value
+                && slots@ == before@.remove(key);
+            assert(key@ == slot@);
+            identify_slot(&before, slot, key);
+        } else {
+            assert forall|key: String| #[trigger] before@.contains_key(key)
+                implies key@ != slot@ by { assert(!(slot.cmp_spec(&key) is Equal)); }
+        }
+    }
+}
+
+/// Only a report handle names a slot. An original read owns just its lease.
+fn release_read<L>(
+    reads: &mut BTreeMap<u64, ReadLease<L>>, slots: &mut BTreeMap<String, ReportReference<L>>, token: u64,
+) -> (out: Result<(), String>)
+    requires
+        vstd::laws_cmp::obeys_cmp::<String>(),
+        btree_map_inv(old(reads)), btree_map_inv(old(slots)),
+    ensures
+        btree_map_inv(final(reads)), btree_map_inv(final(slots)),
+        final(reads)@ == old(reads)@.remove(token),
+        if !old(reads)@.contains_key(token) {
+            out is Err && out->Err_0@ == "read capability is not active"@
+                && final(slots)@ == old(slots)@
+        } else {
+            out == Ok::<(), String>(()) && final(slots)@ == match old(reads)@[token] {
+                ReadLease::Original { .. } => old(slots)@,
+                ReadLease::ReportSlot(slot) => without_slot(old(slots)@, slot),
+            }
+        },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let lease = match reads.remove(&token) {
+        Some(lease) => lease,
+        None => return Err("read capability is not active".to_string()),
+    };
+    if let ReadLease::ReportSlot(slot) = lease {
+        remove_slot(slots, &slot);
+    }
+    Ok(())
+}
+
+spec fn matches_report<L>(slots: Map<String, ReportReference<L>>, slot: String, path: String) -> bool {
+    slot_occupied(slots, slot) && slots[slot_key(slots, slot)].original@ == path@
+}
+
+/// Settlement may have written durable state even on error. Only a successful
+/// ordinary settlement ends the session's claim. Readers release it by token.
+fn settle<L, F>(
+    slots: &mut BTreeMap<String, ReportReference<L>>, adopted: bool, slot: &String, path: &String, commit: F,
+) -> (out: Result<(), String>)
+    where F: FnOnce(&String, &String) -> Result<(), String>,
+    requires
+        vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(slots)),
+        matches_report(old(slots)@, *slot, *path) ==> commit.requires((slot, path)),
+    ensures
+        btree_map_inv(final(slots)),
+        if matches_report(old(slots)@, *slot, *path) {
+            &&& commit.ensures((slot, path), out)
+            &&& final(slots)@ == if out is Ok && !old(slots)@[slot_key(old(slots)@, *slot)].held_by_reader {
+                without_slot(old(slots)@, *slot)
+            } else { old(slots)@ }
+        } else {
+            &&& final(slots)@ == old(slots)@
+            &&& if !adopted && !slot_occupied(old(slots)@, *slot) {
+                out == Ok::<(), String>(())
+            } else {
+                out is Err && out->Err_0@ == "report settlement requires the active reference for this slot and original"@
+            }
+        },
+{
+    broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    let claim = slots.get::<String>(slot);
+    assert(vstd::std_specs::btree::btree_map_get_ensures(slots, slot, claim));
+    proof {
+        if let Some(value) = claim {
+            let key = choose|key: String| #[trigger] slots@.contains_key(key)
+                && slot.cmp_spec(&key) is Equal && slots@[key] == *value;
+            assert(key@ == slot@);
+            identify_slot(slots, slot, key);
+        } else {
+            assert forall|key: String| #[trigger] slots@.contains_key(key)
+                implies key@ != slot@ by { assert(!(slot.cmp_spec(&key) is Equal)); }
+        }
+    }
+    let held = match claim {
+        Some(value) => Some(value.original.as_str()),
+        None => None,
+    };
+    assert(recovery_text(held) == if slot_occupied(slots@, *slot) {
+        Some(slots@[slot_key(slots@, *slot)].original@)
+    } else { None });
+    match report_settlement(adopted, held, path.as_str()) {
+        ReportSettlement::Unmanaged => return Ok(()),
+        ReportSettlement::Reject => return Err(
+            "report settlement requires the active reference for this slot and original".to_string()
+        ),
+        ReportSettlement::Commit => {},
+    }
+    let result = commit(slot, path);
+    assert(commit.ensures((slot, path), result));
+    if let Err(error) = result { return Err(error); }
+    if let Some(value) = claim {
+        if !value.held_by_reader {
+            remove_slot(slots, slot);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(verus_keep_ghost)]
 fn read_handoffs_preserve_the_guard_and_the_next_number() {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
@@ -388,6 +545,77 @@ fn report_handoffs_distinguish_absence_failure_and_both_owners()
     assert(held == Ok::<Option<u64>, String>(Some(u64::MAX)) && next == u64::MAX);
     assert(fresh_slots@[new_key] == (ReportReference { original: new_owner, _guard: 4u8, held_by_reader: true }));
     assert(reads@[u64::MAX] is ReportSlot && reads@[u64::MAX]->ReportSlot_0@ == new_key@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn report_slot_settlement_and_read_release_preserve_the_other_owner()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof {
+        reveal_strlit("a");
+        reveal_strlit("bb");
+        reveal_strlit("original");
+        reveal_strlit("other");
+    }
+    let mut slots = BTreeMap::new();
+    let mut reads = BTreeMap::new();
+    let mut issued = 0u64;
+    let a = "a".to_string();
+    let b = "bb".to_string();
+    let path_a = "original".to_string();
+    let path_b = "other".to_string();
+    let slot_a = a.clone();
+    let slot_b = b.clone();
+    let ghost key_a = slot_a;
+    let ghost key_b = slot_b;
+    assert(a@.len() == 1 && b@.len() == 2);
+    assert(path_a@.len() == 8 && path_b@.len() == 5);
+    let reader = reference(&mut slots, &mut reads, &mut issued, slot_a, path_a.clone(), &[], true,
+        |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
+            ensures r == Ok::<Option<u8>, String>(Some(7u8)), { Ok(Some(7u8)) });
+    assert(reader == Ok::<Option<u64>, String>(Some(1u64)));
+    let ordinary = reference(&mut slots, &mut reads, &mut issued, slot_b, path_b.clone(), &[], false,
+        |_: &String, _: &String, _: &[String]| -> (r: Result<Option<u8>, String>)
+            ensures r == Ok::<Option<u8>, String>(Some(8u8)), { Ok(Some(8u8)) });
+    assert(ordinary == Ok::<Option<u64>, String>(None));
+    let original = retain_read(&mut reads, &mut issued, Ok(Some(9u8)));
+    assert(original == Ok::<Option<u64>, String>(Some(2u64)));
+    let ghost both = slots@;
+    assert(both.contains_key(key_a) && both.contains_key(key_b));
+    assert(key_a@ == a@ && key_b@ == b@);
+    proof {
+        identify_slot(&slots, &a, key_a);
+        identify_slot(&slots, &b, key_b);
+    }
+    let wrong = settle(&mut slots, true, &a, &path_b,
+        |_: &String, _: &String| -> (r: Result<(), String>) requires false, { Ok(()) });
+    assert(wrong is Err && wrong->Err_0@ == "report settlement requires the active reference for this slot and original"@);
+    assert(slots@ == both);
+    let failed = settle(&mut slots, true, &b, &path_b,
+        |_: &String, _: &String| -> (r: Result<(), String>)
+            ensures r is Err && r->Err_0@ == "native settlement failed"@, { Err("native settlement failed".to_string()) });
+    assert(failed is Err && failed->Err_0@ == "native settlement failed"@ && slots@ == both);
+    let completed = settle(&mut slots, true, &a, &path_a,
+        |slot: &String, path: &String| -> (r: Result<(), String>)
+            requires slot@ == "a"@ && path@ == "original"@,
+            ensures r is Ok, { Ok(()) });
+    assert(completed == Ok::<(), String>(()) && slots@ == both);
+    let released = release_read(&mut reads, &mut slots, 2);
+    assert(released == Ok::<(), String>(()) && slots@ == both);
+    assert(reads@.contains_key(1));
+    let held = release_read(&mut reads, &mut slots, 1);
+    assert(held == Ok::<(), String>(()) && slots@ == both.remove(key_a));
+    let repeated = release_read(&mut reads, &mut slots, 1);
+    assert(repeated is Err && repeated->Err_0@ == "read capability is not active"@);
+    assert(slots@ == both.remove(key_a));
+    proof { identify_slot(&slots, &b, key_b); }
+    let retried = settle(&mut slots, true, &b, &path_b,
+        |_: &String, _: &String| -> (r: Result<(), String>) ensures r is Ok, { Ok(()) });
+    assert(retried == Ok::<(), String>(()) && slots@ == both.remove(key_a).remove(key_b));
+    let unmanaged = settle(&mut slots, false, &a, &path_a,
+        |_: &String, _: &String| -> (r: Result<(), String>) requires false, { Ok(()) });
+    assert(unmanaged == Ok::<(), String>(()) && slots@ == Map::empty());
 }
 }
 
@@ -699,14 +927,7 @@ impl Publications {
                 retain_read(&mut self.reads, &mut self.next_read, guard).map(|token| json!(token))
             }
             Action::ReleaseRead { token } => {
-                if let ReadLease::ReportSlot(slot) = self
-                    .reads
-                    .remove(&token)
-                    .ok_or("read capability is not active")?
-                {
-                    self.slots.remove(&slot);
-                }
-                Ok(Value::Null)
+                release_read(&mut self.reads, &mut self.slots, token).map(|()| Value::Null)
             }
             Action::ReserveContent { path, length } => {
                 let target = no_symlink_parents(root, &path)?;
@@ -743,18 +964,14 @@ impl Publications {
                 acquire,
             )
             .map(|token| json!(token)),
-            Action::Settle { slot, path } => {
-                let claim = self.slots.get(&slot);
-                match report_settlement(inventory.is_some(), claim.map(|c| c.original.as_str()), &path) {
-                    ReportSettlement::Unmanaged => return Ok(Value::Null),
-                    ReportSettlement::Reject => return Err("report settlement requires the active reference for this slot and original".into()),
-                    ReportSettlement::Commit => retention::settle_report(root, &slot, &path)?,
-                }
-                if claim.is_some_and(|c| !c.held_by_reader) {
-                    self.slots.remove(&slot);
-                }
-                Ok(Value::Null)
-            }
+            Action::Settle { slot, path } => settle(
+                &mut self.slots,
+                inventory.is_some(),
+                &slot,
+                &path,
+                |slot, path| retention::settle_report(root, slot, path),
+            )
+            .map(|()| Value::Null),
             Action::Complete {
                 path,
                 outcome,

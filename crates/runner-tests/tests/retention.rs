@@ -12744,6 +12744,102 @@ fn publication_session_releases_each_report_slot_to_its_owner() {
 }
 
 #[test]
+fn publication_settlement_and_release_keep_the_exact_slot_owner() {
+    if !isolated_capability_test("publication_settlement_and_release_keep_the_exact_slot_owner") {
+        return;
+    }
+    use chrono_harness::prepared::retain_original;
+
+    let host = report_host();
+    let root = host.path();
+    let directory = ".chrono-harness/state/preparation/";
+    let activity = inventory(root).read_scope().unwrap();
+    let first = retain_original(root, directory, "report", b"reader report").unwrap();
+    let second = retain_original(root, directory, "report", b"ordinary report").unwrap();
+    drop(activity);
+    let a = "first/check.json";
+    let b = "second/check.json";
+    let reference = |kind: &str, slot: &str, path: &str, inputs: &[&str]| json!({"kind":kind,"slot":slot,"path":path,"inputs":inputs});
+    let settle = |slot: &str, path: &str| json!({"kind":"settle","slot":slot,"path":path});
+    let release = |token: u64| json!({"kind":"release-read","token":token});
+    let policy = root.join(POLICY_PATH);
+    let original_policy = fs::read(&policy).unwrap();
+    let mut invalid_policy: Value = serde_json::from_slice(&original_policy).unwrap();
+    invalid_policy["max_lifetime_seconds"] = json!(0);
+    let invalid_policy = serde_json::to_vec(&invalid_policy).unwrap();
+    let mismatch = || -> Result<Value, String> {
+        Err("report settlement requires the active reference for this slot and original".into())
+    };
+    let occupied = || -> Result<Value, String> { Err("report slot already open".into()) };
+    let bad_inputs =
+        |slot: &str, path: &str| reference("reference-held", slot, path, &["../outside"]);
+
+    live_directory(root, |query| {
+        assert_eq!(
+            query(json!({"operation":"explicit-read-scopes"})),
+            Ok(Value::Null)
+        );
+        let mut publish = |action| query(json!({"operation":"publication","action":action}));
+        assert_eq!(
+            publish(reference("reference-held", a, &first.path, &[])),
+            Ok(json!(1))
+        );
+        assert_eq!(
+            publish(reference("reference", b, &second.path, &[])),
+            Ok(Value::Null)
+        );
+        assert_eq!(
+            publish(json!({"kind":"read","path":first.path})),
+            Ok(json!(2))
+        );
+
+        fs::write(&policy, &invalid_policy).unwrap();
+        let wrong_slot = publish(settle("missing/check.json", &second.path));
+        let wrong_original = publish(settle(b, &first.path));
+        let native_failure = publish(settle(b, &second.path));
+        let ordinary_still_open = publish(bad_inputs(b, &second.path));
+        fs::write(&policy, &original_policy).unwrap();
+        assert_eq!(fs::read(&policy).unwrap(), original_policy);
+        assert_eq!(wrong_slot, mismatch());
+        assert_eq!(wrong_original, mismatch());
+        assert_eq!(
+            native_failure,
+            Err("invalid finite output retention policy".into())
+        );
+        assert_eq!(ordinary_still_open, occupied());
+
+        assert_eq!(publish(settle(a, &first.path)), Ok(Value::Null));
+        assert_eq!(publish(bad_inputs(a, &first.path)), occupied());
+        assert_eq!(publish(release(2)), Ok(Value::Null));
+        assert_eq!(publish(bad_inputs(a, &first.path)), occupied());
+        assert_eq!(publish(bad_inputs(b, &second.path)), occupied());
+        assert_eq!(publish(release(1)), Ok(Value::Null));
+        assert_eq!(
+            publish(bad_inputs(a, &first.path)),
+            Err("invalid relative path: \"../outside\"".into())
+        );
+        assert_eq!(publish(bad_inputs(b, &second.path)), occupied());
+        assert_eq!(
+            publish(release(1)),
+            Err("read capability is not active".into())
+        );
+
+        assert_eq!(publish(settle(b, &second.path)), Ok(Value::Null));
+        assert_eq!(publish(settle(b, &second.path)), mismatch());
+        assert_eq!(
+            publish(reference("reference-held", b, &second.path, &[])),
+            Ok(json!(3))
+        );
+        assert_eq!(publish(release(3)), Ok(Value::Null));
+    });
+    assert_eq!(fs::read(root.join(&first.path)).unwrap(), b"reader report");
+    assert_eq!(
+        fs::read(root.join(&second.path)).unwrap(),
+        b"ordinary report"
+    );
+}
+
+#[test]
 fn publication_stream_admits_exact_raw_bytes_and_drains_rejected_frames() {
     use std::io::{BufRead, Cursor};
     let host = host(512, 16);
@@ -14395,6 +14491,7 @@ fn producer_session_keeps_host_ownership_and_cleans_unmanaged_interrupted_stages
             reference("unit/check.json"),
             reference("unit/check.json"),
             reference("../outside"),
+            publication(json!({"kind":"settle","slot":"unit/check.json","path":address})),
             publication(json!({"kind":"scope","path":null,"inputs":true})),
             publication(json!({"kind":"end-scope","token":1})),
         ]),
@@ -14403,6 +14500,7 @@ fn producer_session_keeps_host_ownership_and_cleans_unmanaged_interrupted_stages
             Ok(Value::Null),
             Ok(Value::Null),
             Err("invalid relative path: \"../outside\"".into()),
+            Ok(Value::Null),
             Ok(json!(1)),
             Ok(Value::Null),
         ]
