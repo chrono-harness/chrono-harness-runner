@@ -199,8 +199,8 @@ fn retain_read<L>(
     Ok(Some(token))
 }
 
-spec fn slot_occupied<L>(slots: Map<String, ReportReference<L>>, slot: String) -> bool {
-    exists|key: String| #[trigger] slots.contains_key(key) && key@ == slot@
+spec fn slot_occupied<V>(entries: Map<String, V>, text: String) -> bool {
+    exists|key: String| #[trigger] entries.contains_key(key) && key@ == text@
 }
 
 /// Acquisition can already have staged a persistent reference when numbering
@@ -312,55 +312,58 @@ fn reference<L, F>(
 }
 
 /// The stored key may differ from a fresh String with the same text.
-spec fn slot_key<L>(slots: Map<String, ReportReference<L>>, slot: String) -> String {
-    choose|key: String| #[trigger] slots.contains_key(key) && key@ == slot@
+spec fn slot_key<V>(entries: Map<String, V>, text: String) -> String {
+    choose|key: String| #[trigger] entries.contains_key(key) && key@ == text@
 }
 
-proof fn identify_slot<L>(slots: &BTreeMap<String, ReportReference<L>>, slot: &String, key: String)
+proof fn identify_slot<V>(entries: &BTreeMap<String, V>, text: &String, key: String)
     requires
-        vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(slots),
-        slots@.contains_key(key), key@ == slot@,
-    ensures slot_occupied(slots@, *slot), slot_key(slots@, *slot) == key,
+        vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(entries),
+        entries@.contains_key(key), key@ == text@,
+    ensures slot_occupied(entries@, *text), slot_key(entries@, *text) == key,
 {
     reveal(vstd::laws_cmp::obeys_cmp_ord);
     reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
     assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
-    let stored = slot_key(slots@, *slot);
-    assert(slots@.contains_key(stored));
+    let stored = slot_key(entries@, *text);
+    assert(entries@.contains_key(stored));
     assert(stored.cmp_spec(&key) is Equal);
     assert(stored == key);
 }
 
-spec fn without_slot<L>(slots: Map<String, ReportReference<L>>, slot: String)
-    -> Map<String, ReportReference<L>>
-{
-    if slot_occupied(slots, slot) { slots.remove(slot_key(slots, slot)) } else { slots }
+spec fn without_slot<V>(entries: Map<String, V>, text: String) -> Map<String, V> {
+    if slot_occupied(entries, text) { entries.remove(slot_key(entries, text)) } else { entries }
 }
 
-fn remove_slot<L>(slots: &mut BTreeMap<String, ReportReference<L>>, slot: &String)
-    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(slots)),
-    ensures btree_map_inv(final(slots)), final(slots)@ == without_slot(old(slots)@, *slot),
+fn remove_slot<V>(entries: &mut BTreeMap<String, V>, text: &String) -> (out: Option<V>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(entries)),
+    ensures
+        btree_map_inv(final(entries)), final(entries)@ == without_slot(old(entries)@, *text),
+        if slot_occupied(old(entries)@, *text) {
+            out == Some(old(entries)@[slot_key(old(entries)@, *text)])
+        } else { out is None },
 {
     broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
-    let ghost before = *slots;
-    let removed = slots.remove::<String>(slot);
+    let ghost before = *entries;
+    let removed = entries.remove::<String>(text);
     let ghost observed = removed;
     proof {
         reveal(vstd::laws_cmp::obeys_cmp_ord);
         reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
         assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
-        assert(vstd::std_specs::btree::btree_map_remove_ensures(&before, slots, slot, observed));
+        assert(vstd::std_specs::btree::btree_map_remove_ensures(&before, entries, text, observed));
         if let Some(value) = observed {
             let key = choose|key: String| #[trigger] before@.contains_key(key)
-                && slot.cmp_spec(&key) is Equal && before@[key] == value
-                && slots@ == before@.remove(key);
-            assert(key@ == slot@);
-            identify_slot(&before, slot, key);
+                && text.cmp_spec(&key) is Equal && before@[key] == value
+                && entries@ == before@.remove(key);
+            assert(key@ == text@);
+            identify_slot(&before, text, key);
         } else {
             assert forall|key: String| #[trigger] before@.contains_key(key)
-                implies key@ != slot@ by { assert(!(slot.cmp_spec(&key) is Equal)); }
+                implies key@ != text@ by { assert(!(text.cmp_spec(&key) is Equal)); }
         }
     }
+    removed
 }
 
 /// Only a report handle names a slot. An original read owns just its lease.
@@ -389,7 +392,7 @@ fn release_read<L>(
         None => return Err("read capability is not active".to_string()),
     };
     if let ReadLease::ReportSlot(slot) = lease {
-        remove_slot(slots, &slot);
+        let _ = remove_slot(slots, &slot);
     }
     Ok(())
 }
@@ -463,10 +466,142 @@ fn settle<L, F>(
     if let Some(value) = claim {
         assert(*value == before[slot_key(before, *slot)]);
         if !value.held_by_reader {
-            remove_slot(slots, slot);
+            let _ = remove_slot(slots, slot);
         }
     }
     result
+}
+
+/// A completion consumes the exact publication before calling either finisher.
+/// Failure preserves the original finisher result and never puts the entry back.
+fn complete_publication<P, O, C, S>(
+    open: &mut BTreeMap<String, P>, path: &String, outcome: O, seal: bool, complete: C, sealed: S,
+) -> (out: Result<(), String>)
+    where C: FnOnce(P, O) -> Result<(), String>, S: FnOnce(P, O) -> Result<(), String>,
+    requires
+        vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(open)),
+        slot_occupied(old(open)@, *path) ==> {
+            let publication = old(open)@[slot_key(old(open)@, *path)];
+            if seal { sealed.requires((publication, outcome)) }
+            else { complete.requires((publication, outcome)) }
+        },
+    ensures
+        btree_map_inv(final(open)), final(open)@ == without_slot(old(open)@, *path),
+        if slot_occupied(old(open)@, *path) {
+            let publication = old(open)@[slot_key(old(open)@, *path)];
+            if seal { sealed.ensures((publication, outcome), out) }
+            else { complete.ensures((publication, outcome), out) }
+        } else { out is Err && out->Err_0@ == "no active publication"@ },
+{
+    let publication = match remove_slot(open, path) {
+        Some(publication) => publication,
+        None => return Err("no active publication".to_string()),
+    };
+    if seal { sealed(publication, outcome) } else { complete(publication, outcome) }
+}
+
+fn close_publication<P>(open: &mut BTreeMap<String, P>, path: &String)
+    -> (out: Result<(), String>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_map_inv(old(open)),
+    ensures
+        btree_map_inv(final(open)), final(open)@ == without_slot(old(open)@, *path),
+        if slot_occupied(old(open)@, *path) { out == Ok::<(), String>(()) }
+        else { out is Err && out->Err_0@ == "no active publication"@ },
+{
+    match remove_slot(open, path) {
+        Some(_) => Ok(()),
+        None => Err("no active publication".to_string()),
+    }
+}
+
+fn end_scope<S>(scopes: &mut BTreeMap<u64, S>, token: u64) -> (out: Result<(), String>)
+    requires btree_map_inv(old(scopes)),
+    ensures
+        btree_map_inv(final(scopes)), final(scopes)@ == old(scopes)@.remove(token),
+        if old(scopes)@.contains_key(token) { out == Ok::<(), String>(()) }
+        else { out is Err && out->Err_0@ == "read scope is not active"@ },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    match scopes.remove(&token) {
+        Some(_) => Ok(()),
+        None => Err("read scope is not active".to_string()),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn complete_close_and_end_scope_consume_only_the_selected_entry()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof {
+        reveal_strlit("a");
+        reveal_strlit("ab");
+        reveal_strlit("a/.");
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    let a = "a".to_string();
+    let ab = "ab".to_string();
+    let alias = "a/.".to_string();
+    let stored_a = a.clone();
+    let stored_ab = ab.clone();
+    let ghost first = stored_a;
+    let ghost second = stored_ab;
+    assert(a@.len() == 1 && ab@.len() == 2 && alias@.len() == 3);
+    assert(first@ == a@ && second@ == ab@);
+    let mut open = BTreeMap::new();
+    open.insert(stored_a, 1u8);
+    assert(open@ == Map::<String, u8>::empty().insert(first, 1u8));
+    open.insert(stored_ab, 2u8);
+    let ghost both = Map::<String, u8>::empty().insert(first, 1u8).insert(second, 2u8);
+    assert(open@ == both);
+    proof {
+        identify_slot(&open, &a, first);
+        identify_slot(&open, &ab, second);
+    }
+    let missing = complete_publication(&mut open, &alias, 7u8, true,
+        |_: u8, _: u8| -> (r: Result<(), String>) requires false, { Ok(()) },
+        |_: u8, _: u8| -> (r: Result<(), String>) requires false, { Ok(()) });
+    assert(missing is Err && missing->Err_0@ == "no active publication"@ && open@ == both);
+
+    let refused = complete_publication(&mut open, &a, 7u8, true,
+        |_: u8, _: u8| -> (r: Result<(), String>) requires false, { Ok(()) },
+        |publication: u8, outcome: u8| -> (r: Result<(), String>)
+            requires publication == 1 && outcome == 7,
+            ensures r is Err && r->Err_0@ == "seal failed"@,
+        { Err("seal failed".to_string()) });
+    assert(refused is Err && refused->Err_0@ == "seal failed"@);
+    assert(open@ == both.remove(first));
+    let replay = close_publication(&mut open, &a);
+    assert(replay is Err && replay->Err_0@ == "no active publication"@);
+    assert(open@ == both.remove(first));
+
+    proof { identify_slot(&open, &ab, second); }
+    let completed = complete_publication(&mut open, &ab, 8u8, false,
+        |publication: u8, outcome: u8| -> (r: Result<(), String>)
+            requires publication == 2 && outcome == 8,
+            ensures r == Ok::<(), String>(()),
+        { Ok(()) },
+        |_: u8, _: u8| -> (r: Result<(), String>) requires false, { Ok(()) });
+    assert(completed == Ok::<(), String>(()) && open@ == Map::empty());
+
+    let reopened = ab.clone();
+    let ghost reopened_key = reopened;
+    open.insert(reopened, 3u8);
+    assert(open@ == Map::<String, u8>::empty().insert(reopened_key, 3u8));
+    proof { identify_slot(&open, &ab, reopened_key); }
+    let mut scopes = BTreeMap::new();
+    scopes.insert(1u64, 7u8);
+    scopes.insert(2u64, 8u8);
+    let ghost initial = scopes@;
+    let closed = close_publication(&mut open, &ab);
+    assert(closed == Ok::<(), String>(()) && open@ == Map::empty() && scopes@ == initial);
+    let ended = end_scope(&mut scopes, 1);
+    let ended_again = end_scope(&mut scopes, 1);
+    assert(ended == Ok::<(), String>(()) && scopes@ == initial.remove(1));
+    assert(ended_again is Err && ended_again->Err_0@ == "read scope is not active"@);
+    assert(scopes@.contains_key(2) && scopes@[2] == 8);
 }
 
 #[cfg(verus_keep_ghost)]
@@ -883,12 +1018,7 @@ impl Publications {
                 self.scopes.insert(token, scope);
                 Ok(json!(token))
             }
-            Action::EndScope { token } => {
-                self.scopes
-                    .remove(&token)
-                    .ok_or("read scope is not active")?;
-                Ok(Value::Null)
-            }
+            Action::EndScope { token } => end_scope(&mut self.scopes, token).map(|()| Value::Null),
             Action::ReferenceHeld { slot, path, inputs } => reference(
                 &mut self.slots,
                 &mut self.reads,
@@ -986,18 +1116,17 @@ impl Publications {
                 path,
                 outcome,
                 seal,
-            } => {
-                let publication = self.open.remove(&path).ok_or("no active publication")?;
-                if seal {
-                    publication.complete_sealed(outcome)?;
-                } else {
-                    publication.complete(outcome)?;
-                }
-                Ok(Value::Null)
-            }
+            } => complete_publication(
+                &mut self.open,
+                &path,
+                outcome,
+                seal,
+                Publication::complete,
+                Publication::complete_sealed,
+            )
+            .map(|()| Value::Null),
             Action::Close { path } => {
-                self.open.remove(&path).ok_or("no active publication")?;
-                Ok(Value::Null)
+                close_publication(&mut self.open, &path).map(|()| Value::Null)
             }
         }
     }
