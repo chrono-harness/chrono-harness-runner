@@ -2924,6 +2924,23 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         false,
         b"initial scoped invocation requires short configuration\n",
     );
+    let mut non_short = profile.clone();
+    for version in [json!("5"), json!(5.0), Value::Null] {
+        non_short["schema_version"] = version;
+        rejects(
+            &changed,
+            &non_short,
+            false,
+            b"initial scoped invocation requires short configuration\n",
+        );
+    }
+    non_short.as_object_mut().unwrap().remove("schema_version");
+    rejects(
+        &changed,
+        &non_short,
+        false,
+        b"initial scoped invocation requires short configuration\n",
+    );
 
     let manifest = ".chrono-harness/state/manifest.json";
     changed["scope"] = json!({"kind":"collect", "manifest":manifest});
@@ -2940,6 +2957,25 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
     changed["observations"]["entry"]["argv"] =
         json!(["chrono-harness", "check", "--collect", manifest]);
     accepts(&changed, &profile, true);
+
+    profile["canonical_check"]["argv"] =
+        json!(["chrono-harness", "check", "{base}", "{candidate}"]);
+    changed["observations"]["entry"]["argv"] = json!([
+        "chrono-harness",
+        "check",
+        &changed["base"],
+        &changed["candidate"],
+        "--collect",
+        manifest
+    ]);
+    accepts(&changed, &profile, true);
+    changed["observations"]["entry"]["argv"][2] = changed["candidate"].clone();
+    rejects(
+        &changed,
+        &profile,
+        true,
+        b"E_ROUTE_MISSING: canonical argv differs\n",
+    );
 
     let judge = &report["judge"];
     for (field, digest) in [

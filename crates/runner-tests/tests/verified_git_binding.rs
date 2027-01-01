@@ -541,7 +541,7 @@ fn scoped_argv_selects_the_base_source_before_the_original_scope() {
     let config = 7u8;
     let scope = 11u8;
     let unread = |_: &u8| -> Result<Vec<String>, String> requires false, { panic!() };
-    let no_suffix = |_: &u8, _: &u8| -> Vec<String> requires false, { panic!() };
+    let no_suffix = |_: &u8, _: Option<i64>| -> Vec<String> requires false, { panic!() };
     let bad_prefix = |seen: &u8| -> (out: Result<Vec<String>, String>)
         requires *seen == config,
         ensures out is Err && out->Err_0@ == "invalid prefix"@,
@@ -550,34 +550,72 @@ fn scoped_argv_selects_the_base_source_before_the_original_scope() {
         requires *seen == config,
         ensures out is Ok && out->Ok_0.len() == 1 && out->Ok_0@[0]@ == "runner"@,
     { Ok(vec!["runner".to_owned()]) };
-    let suffix = |seen: &u8, cfg: &u8| -> (out: Vec<String>)
-        requires *seen == scope && *cfg == config,
+    let suffix = |seen: &u8, version: Option<i64>| -> (out: Vec<String>)
+        requires *seen == scope && version == Some(5i64),
         ensures out.len() == 1 && out@[0]@ == "--collect"@,
     { vec!["--collect".to_owned()] };
 
     let non_short = scoped_request_argv(
-        None, false, &config, Some(&scope), unread, unread, no_suffix,
+        None, Some(4), &config, Some(&scope), unread, unread, no_suffix,
     );
     assert(non_short is Err
         && non_short->Err_0@ == "initial scoped invocation requires short configuration"@);
     let declaration_error = scoped_request_argv(
-        None, true, &config, Some(&scope), bad_prefix, unread, no_suffix,
+        None, Some(5), &config, Some(&scope), bad_prefix, unread, no_suffix,
     );
     assert(declaration_error is Err && declaration_error->Err_0@ == "invalid prefix"@);
     let decode_error = scoped_request_argv(
-        Some("base"), true, &config, Some(&scope), unread, bad_prefix, no_suffix,
+        Some("base"), Some(5), &config, Some(&scope), unread, bad_prefix, no_suffix,
     );
     assert(decode_error is Err && decode_error->Err_0@ == "invalid prefix"@);
 
     let argv = scoped_request_argv(
-        Some("base"), true, &config, Some(&scope), unread, prefix, suffix,
+        Some("base"), Some(5), &config, Some(&scope), unread, prefix, suffix,
     );
     assert(argv is Ok && argv->Ok_0.len() == 2
         && argv->Ok_0@[0]@ == "runner"@ && argv->Ok_0@[1]@ == "--collect"@);
     let plain = scoped_request_argv(
-        None, true, &config, None, prefix, unread, no_suffix,
+        None, Some(5), &config, None, prefix, unread, no_suffix,
     );
     assert(plain is Ok && plain->Ok_0.len() == 1 && plain->Ok_0@[0]@ == "runner"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn scoped_query_orders_prefix_entry_and_preparation(version: Option<i64>, admit: bool, prefix_fails: bool) {
+    use policy::invocation_query::{admit_scoped_invocation, resolve_bound_entry};
+
+    let unread = |_: &u8| -> Result<Vec<String>, String> requires false, { panic!() };
+    let prefix = |seen: &u8| -> (out: Result<Vec<String>, String>)
+        requires *seen == 7,
+        ensures if prefix_fails { out is Err && out->Err_0@ == "prefix"@ }
+            else { out is Ok && out->Ok_0.len() == 0 },
+    { if prefix_fails { Err("prefix".to_owned()) } else { Ok(Vec::new()) } };
+    let suffix = |seen: &u8, selected: Option<i64>| -> (out: Vec<String>)
+        requires *seen == 9, selected == version, !prefix_fails,
+        ensures out.len() == 1 && out@[0]@ == "argument"@,
+    { vec!["argument".to_owned()] };
+    let entry = |seen: &u8, argv: &Vec<String>| -> (out: Result<(), String>)
+        requires *seen == 3, argv.len() == 1, argv@[0]@ == "argument"@, admit, !prefix_fails,
+        ensures out == Ok::<(), String>(()),
+    {
+        resolve_bound_entry(seen, &11u8, argv.as_slice(), Some("base"), "candidate",
+            |root: &u8, entry: &u8, args: &[String], endpoints: Option<(&str, &str)>|
+                -> (out: Result<(), String>)
+                requires *root == 3, *entry == 11, args@.len() == 1, args@[0]@ == "argument"@,
+                    endpoints == Some(("base", "candidate")),
+                ensures out == Ok::<(), String>(()),
+            { Ok(()) })
+    };
+    let prepare = |seen: &u8, config: &u8| -> (out: Result<(), String>)
+        requires *seen == 3, *config == 7, !prefix_fails, admit, version == Some(5i64),
+        ensures out is Err && out->Err_0@ == "preparation"@,
+    { Err("preparation".to_owned()) };
+    let out = admit_scoped_invocation(
+        &3u8, &7u8, Some("base"), Some(&9u8), version, admit, unread, prefix, suffix, entry, prepare,
+    );
+    assert(if prefix_fails { out is Err && out->Err_0@ == "prefix"@ }
+        else if admit && version == Some(5i64) { out is Err && out->Err_0@ == "preparation"@ }
+        else { out == Ok::<(), String>(()) });
 }
 
 #[cfg(verus_keep_ghost)]

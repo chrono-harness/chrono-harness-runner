@@ -1,4 +1,4 @@
-//! Admission of a worktree request before reading its registered input files.
+//! Admission and output selection for the check invocation query.
 #[cfg(verus_keep_ghost)]
 use super::identifiers;
 #[cfg(not(verus_keep_ghost))]
@@ -90,34 +90,56 @@ pub(crate) open spec fn scoped_prefix<'c, C, Declaration, Decode>(
     else { decode.ensures((config,), prefix) }
 }
 
+#[verifier::prophetic]
+pub(crate) open spec fn scoped_argv_ready<'c, 's, C, S, Declaration, Decode, Suffix>(
+    base: Option<&str>, version: Option<i64>, config: &'c C, scope: Option<&'s S>,
+    declaration: Declaration, decode: Decode, suffix: Suffix,
+) -> bool
+    where Declaration: FnOnce(&'c C) -> Result<Vec<String>, String>,
+        Decode: FnOnce(&'c C) -> Result<Vec<String>, String>,
+        Suffix: FnOnce(&'s S, Option<i64>) -> Vec<String>,
+{
+    (base is None && version == Some(5i64) ==> declaration.requires((config,)))
+        && (base is Some ==> decode.requires((config,)))
+        && (forall|prefix: Vec<String>| (base is Some || version == Some(5i64))
+            && #[trigger] scoped_prefix(base, config, declaration, decode, Ok(prefix))
+            && scope is Some ==> suffix.requires((scope.unwrap(), version)))
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn scoped_argv_result<'c, 's, C, S, Declaration, Decode, Suffix>(
+    base: Option<&str>, version: Option<i64>, config: &'c C, scope: Option<&'s S>,
+    declaration: Declaration, decode: Decode, suffix: Suffix, out: Result<Vec<String>, String>,
+) -> bool
+    where Declaration: FnOnce(&'c C) -> Result<Vec<String>, String>,
+        Decode: FnOnce(&'c C) -> Result<Vec<String>, String>,
+        Suffix: FnOnce(&'s S, Option<i64>) -> Vec<String>,
+{
+    if base is None && version != Some(5i64) {
+        out is Err && out->Err_0@ == "initial scoped invocation requires short configuration"@
+    } else {
+        exists|source: Result<Vec<String>, String>|
+            #[trigger] scoped_prefix(base, config, declaration, decode, source)
+            && match source {
+                Err(error) => out == Err::<Vec<String>, String>(error),
+                Ok(prefix) => out is Ok && request_argv(prefix@, scope, version, suffix, out->Ok_0@),
+            }
+    }
+}
+
 /// Select the argv source from the actual base before appending the original scope.
 pub(crate) fn scoped_request_argv<'c, 's, C, S, Declaration, Decode, Suffix>(
-    base: Option<&str>, short: bool, config: &'c C, scope: Option<&'s S>,
+    base: Option<&str>, version: Option<i64>, config: &'c C, scope: Option<&'s S>,
     declaration: Declaration, decode: Decode, suffix: Suffix,
 ) -> (out: Result<Vec<String>, String>)
     where Declaration: FnOnce(&'c C) -> Result<Vec<String>, String>,
         Decode: FnOnce(&'c C) -> Result<Vec<String>, String>,
-        Suffix: FnOnce(&'s S, &'c C) -> Vec<String>,
-    requires
-        base is None && short ==> declaration.requires((config,)),
-        base is Some ==> decode.requires((config,)),
-        forall|prefix: Vec<String>| (base is Some || short)
-            && #[trigger] scoped_prefix(base, config, declaration, decode, Ok(prefix))
-            && scope is Some ==> suffix.requires((scope.unwrap(), config)),
-    ensures
-        if base is None && !short {
-            out is Err && out->Err_0@ == "initial scoped invocation requires short configuration"@
-        } else {
-            exists|source: Result<Vec<String>, String>|
-                #[trigger] scoped_prefix(base, config, declaration, decode, source)
-                && match source {
-                    Err(error) => out == Err::<Vec<String>, String>(error),
-                    Ok(prefix) => out is Ok && request_argv(prefix@, scope, config, suffix, out->Ok_0@),
-                }
-        },
+        Suffix: FnOnce(&'s S, Option<i64>) -> Vec<String>,
+    requires scoped_argv_ready(base, version, config, scope, declaration, decode, suffix),
+    ensures scoped_argv_result(base, version, config, scope, declaration, decode, suffix, out),
 {
     let initial = base.is_none();
-    if initial && !short {
+    if initial && version != Some(5i64) {
         return Err("initial scoped invocation requires short configuration".to_owned());
     }
     let source = if initial {
@@ -133,9 +155,56 @@ pub(crate) fn scoped_request_argv<'c, 's, C, S, Declaration, Decode, Suffix>(
     let prefix = source?;
     let ghost original = prefix;
     assert(scoped_prefix(base, config, declaration, decode, Ok(original)));
-    let argv = append_request_scope(prefix, scope, config, suffix);
-    assert(request_argv(original@, scope, config, suffix, argv@));
+    let argv = append_request_scope(prefix, scope, version, suffix);
+    assert(request_argv(original@, scope, version, suffix, argv@));
     Ok(argv)
+}
+
+/// Build scoped arguments even when entry admission is disabled. A failed
+/// prefix or entry must prevent preparation from seeing the request.
+pub(crate) fn admit_scoped_invocation<'r, R, C, S, Declaration, Decode, Suffix, Entry, Preparation>(
+    request: &'r R, config: &'r C, base: Option<&str>, scope: Option<&'r S>,
+    version: Option<i64>, admit_entry: bool, declaration: Declaration, decode: Decode,
+    suffix: Suffix, resolve: Entry, validate: Preparation,
+) -> (out: Result<(), String>)
+    where Declaration: FnOnce(&'r C) -> Result<Vec<String>, String>,
+        Decode: FnOnce(&'r C) -> Result<Vec<String>, String>,
+        Suffix: FnOnce(&'r S, Option<i64>) -> Vec<String>,
+        Entry: FnOnce(&'r R, &Vec<String>) -> Result<(), String>,
+        Preparation: FnOnce(&'r R, &'r C) -> Result<(), String>,
+    requires
+        scoped_argv_ready(base, version, config, scope, declaration, decode, suffix),
+        forall|argv: &Vec<String>| admit_entry
+            && #[trigger] scoped_argv_result(base, version, config, scope, declaration, decode, suffix, Ok(*argv))
+            ==> resolve.requires((request, argv))
+                && (version == Some(5i64) && resolve.ensures((request, argv), Ok::<(), String>(()))
+                    ==> validate.requires((request, config))),
+    ensures
+        (out is Err && scoped_argv_result(base, version, config, scope, declaration, decode, suffix, Err(out->Err_0)))
+        || exists|argv: &Vec<String>|
+            #[trigger] scoped_argv_result(base, version, config, scope, declaration, decode, suffix, Ok(*argv))
+            && if admit_entry {
+                entry_result(version == Some(5i64), request, argv, config, resolve, validate, out)
+            } else { out == Ok::<(), String>(()) },
+{
+    let argv = scoped_request_argv(base, version, config, scope, declaration, decode, suffix)?;
+    let args = &argv;
+    assert(scoped_argv_result(base, version, config, scope, declaration, decode, suffix, Ok(*args)));
+    admit_scoped_request(admit_entry, version == Some(5i64), request, args, config, resolve, validate)
+}
+
+/// Retain the original root and entry and bind the candidate only when the
+/// request actually has a base. The resolver owns the filesystem observation.
+pub(crate) fn resolve_bound_entry<'r, 'a, P, V, Resolve>(
+    root: &'r P, entry: &'r V, argv: &'a [String], base: Option<&'r str>, candidate: &'r str,
+    resolve: Resolve,
+) -> (out: Result<(), String>)
+    where Resolve: FnOnce(&'r P, &'r V, &'a [String], Option<(&'r str, &'r str)>) -> Result<(), String>,
+    requires resolve.requires((root, entry, argv, match base { Some(base) => Some((base, candidate)), None => None })),
+    ensures resolve.ensures((root, entry, argv, match base { Some(base) => Some((base, candidate)), None => None }), out),
+{
+    let endpoints = match base { Some(base) => Some((base, candidate)), None => None };
+    resolve(root, entry, argv, endpoints)
 }
 
 /// Verify the seal before decoding the template, then admit the entry built
@@ -359,6 +428,7 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 20cccc20bba694da3a83c1f8219236481a408c34c7051eb27681993a651a71b4 Decode and project the native request into dispatch_query and the admission contracts. Marshal resolve_bound_entry's selected endpoints, pass the original validation fields, and write the selected result through the original writer.
 pub(super) fn serve(input: impl Read, output: impl Write) -> Result<(), String> {
     let query: Result<
         Query<
@@ -370,41 +440,41 @@ pub(super) fn serve(input: impl Read, output: impl Write) -> Result<(), String> 
         >,
         String,
     > = serde_json::from_reader(input).map_err(|error| error.to_string());
+    let decode_argv = |config: &Value| {
+        serde_json::from_value(config["canonical_check"]["argv"].clone())
+            .map_err(|error| error.to_string())
+    };
+    let resolve_bound =
+        |root: &PathBuf, entry: &Value, argv: &[String], endpoints: Option<(&str, &str)>| {
+            let binding = match endpoints {
+                Some((base, candidate)) => json!({"base":base,"candidate":candidate}),
+                None => json!({}),
+            };
+            crate::resolve_invocation(root, entry, argv, &binding).map(|_| ())
+        };
     dispatch_query(
         query,
         output,
         |request, config, admit_entry| {
-            let short = config["schema_version"] == 5;
-            let argv = scoped_request_argv(
-                request.base.as_deref(),
-                short,
-                &config,
-                request.scope.as_ref(),
-                |config| crate::prepared::declaration(config).map(|declaration| declaration.argv),
-                |config| {
-                    serde_json::from_value(config["canonical_check"]["argv"].clone())
-                        .map_err(|e| e.to_string())
-                },
-                |scope, config| scope.contract_argv(config),
-            )?;
-            admit_scoped_request(
-                admit_entry,
-                short,
+            admit_scoped_invocation(
                 request.as_ref(),
-                &argv,
                 &config,
+                request.base.as_deref(),
+                request.scope.as_ref(),
+                config["schema_version"].as_i64(),
+                admit_entry,
+                |config| crate::prepared::declaration(config).map(|declaration| declaration.argv),
+                decode_argv,
+                crate::units::Scope::profile_argv,
                 |request, argv| {
-                    let endpoints = match &request.base {
-                        Some(base) => json!({"base":base,"candidate":request.candidate}),
-                        None => json!({}),
-                    };
-                    crate::resolve_invocation(
+                    resolve_bound_entry(
                         &request.host_root,
                         &request.observations["entry"],
                         argv,
-                        &endpoints,
+                        request.base.as_deref(),
+                        &request.candidate,
+                        resolve_bound,
                     )
-                    .map(|_| ())
                 },
                 |request, config| {
                     crate::prepared::validate_binding(
@@ -439,19 +509,19 @@ pub(super) fn serve(input: impl Read, output: impl Write) -> Result<(), String> 
                 request.scope.as_ref(),
                 Request::validate,
                 |config| {
-                    let argv = serde_json::from_value(config["canonical_check"]["argv"].clone())
-                        .map_err(|e| e.to_string())?;
+                    let argv = decode_argv(config)?;
                     Ok((argv, config["schema_version"].as_i64()))
                 },
-                |scope, version| scope.profile_argv(version),
+                crate::units::Scope::profile_argv,
                 |request, argv| {
-                    crate::resolve_invocation(
+                    resolve_bound_entry(
                         &request.candidate.root,
                         &request.observations["entry"],
                         argv,
-                        &json!({"base":request.base.commit,"candidate":request.candidate.commit}),
+                        Some(&request.base.commit),
+                        &request.candidate.commit,
+                        resolve_bound,
                     )
-                    .map(|_| ())
                 },
                 |request, config| {
                     crate::prepared::validate_binding(
