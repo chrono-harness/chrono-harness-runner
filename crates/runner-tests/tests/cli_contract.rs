@@ -2028,6 +2028,14 @@ fn wire_invocation_checks_seal_then_template_then_entry_then_preparation() {
     assert_eq!(denied.status.code(), Some(2), "{denied:?}");
     assert!(denied.stdout.is_empty(), "{denied:?}");
     assert_eq!(denied.stderr, b"E_ROUTE_MISSING: canonical argv differs\n");
+    template["unexpected"] = json!(true);
+    let malformed = run_query(&template, Stdio::piped());
+    assert_eq!(malformed.status.code(), Some(2), "{malformed:?}");
+    assert!(malformed.stdout.is_empty(), "{malformed:?}");
+    assert!(
+        malformed.stderr.starts_with(b"unknown field `unexpected`"),
+        "{malformed:?}"
+    );
 
     let mut participation = json!({"mode":"participation", "config":short});
     accepted(&participation, b"null");
