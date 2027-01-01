@@ -62,7 +62,11 @@ fn full_unit_registration_reads_paths_before_decoding_any_section() {
 #[cfg(verus_keep_ghost)]
 fn prepared_identity_and_upload_refusals_keep_later_operations_unselected() {
     use policy::prepared::{admit_prepared_identity, admit_result_originals, observe_prepared_parents, PreparedIdentity};
-    use policy::prepared_artifacts::Original;
+    use policy::prepared_artifacts::{Original, upload_contains};
+    use policy::units::byte_prefix;
+    use vstd::string::StringSliceAdditionalSpecFns;
+    use vstd::utf8::{encode_utf8, is_ascii_chars, is_ascii_chars_encode_utf8};
+    broadcast use vstd::array::group_array_axioms;
 
     let input = PreparedIdentity {
         schema: "wrong", request_digest: "recorded", source: "local", requested_source: "local",
@@ -78,10 +82,28 @@ fn prepared_identity_and_upload_refusals_keep_later_operations_unselected() {
     assert(denied is Err && denied->Err_0@ == "prepared check identity/scope mismatch"@);
 
     let originals = [Original { path: "x".to_owned(), sha256: "hash".to_owned() }];
+    let rows: &[Original] = &originals;
+    let upload = "upload/";
     let read = || -> (out: Result<(), String>) ensures out == Ok::<(), String>(()), { Ok(()) };
     let no_initial = |_: &str| -> Result<(), String> requires false, { panic!() };
-    proof { reveal_strlit("upload/"); reveal_strlit("x"); }
-    let outside = admit_result_originals(Ok(()), &originals, Some("upload/"), true, "candidate", read, no_initial);
+    assert(!upload_contains(rows@, Some(upload))) by {
+        reveal_strlit("x");
+        reveal_strlit("upload/");
+        assert(rows@[0].path@ == "x"@);
+        assert(is_ascii_chars("x"@));
+        assert forall|i: int| 0 <= i < upload@.len() implies (upload@[i] as u32) < 128 by {
+            assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6);
+        }
+        assert(is_ascii_chars(upload@));
+        is_ascii_chars_encode_utf8("x"@);
+        is_ascii_chars_encode_utf8(upload@);
+        assert(encode_utf8(rows@[0].path@).len() == 1 && upload.spec_bytes().len() == 7);
+        assert(!byte_prefix(encode_utf8(rows@[0].path@), upload.spec_bytes()));
+        if upload_contains(rows@, Some(upload)) {
+            assert(byte_prefix(encode_utf8(rows@[0].path@), upload.spec_bytes()));
+        }
+    }
+    let outside = admit_result_originals(Ok(()), rows, Some(upload), true, "candidate", read, no_initial);
     assert(outside is Err && outside->Err_0@ == "original evidence outside selected native upload root"@);
 
     let verify = |reader: &u8, candidate: &str| -> (out: Result<(), String>)
