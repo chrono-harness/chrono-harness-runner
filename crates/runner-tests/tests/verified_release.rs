@@ -29,6 +29,97 @@ mod retention_frontier;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn full_unit_registration_reads_paths_before_decoding_any_section() {
+    use policy::units::{admit_full_execution_units, Unit};
+    use std::collections::BTreeMap;
+
+    let unavailable_block = || -> Option<&u8> requires false, { panic!() };
+    let unavailable_paths = || -> Result<(), String> requires false, { panic!() };
+    let object = |_: &u8| -> Option<&u8> requires false, { panic!() };
+    let units = |_: &u8| -> Result<(BTreeMap<String, Unit>, usize), String> requires false, { panic!() };
+    let shared = |_: &u8| -> Result<u16, String> requires false, { panic!() };
+    let report = |_: &u8| -> Option<&str> requires false, { panic!() };
+    let path = |_: &str| -> Result<(), String> requires false, { panic!() };
+    let limits = |_: &u8| -> Result<u32, String> requires false, { panic!() };
+    let bounds = |_: &u32| -> Result<(), String> requires false, { panic!() };
+    let rows = |_: &BTreeMap<String, Unit>| -> Result<(), String> requires false, { panic!() };
+    let disabled = admit_full_execution_units(
+        Some(2), unavailable_block, unavailable_paths, object, units, shared, report, path, limits, bounds, rows,
+    );
+    assert(disabled is Ok && disabled->Ok_0 is None);
+
+    let overlap = || -> (out: Result<(), String>)
+        ensures out is Err && out->Err_0@ == "conflicting paths"@,
+    { Err("conflicting paths".to_owned()) };
+    let registration = 1u8;
+    let lookup = || -> (out: Option<&u8>) ensures out == Some(&registration), { Some(&registration) };
+    let failed = admit_full_execution_units(
+        Some(5), lookup, overlap, object, units, shared, report, path, limits, bounds, rows,
+    );
+    assert(failed is Err && failed->Err_0@ == "conflicting paths"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn prepared_identity_and_upload_refusals_keep_later_operations_unselected() {
+    use policy::prepared::{admit_prepared_identity, admit_result_originals, observe_prepared_parents, PreparedIdentity};
+    use policy::prepared_artifacts::Original;
+
+    let input = PreparedIdentity {
+        schema: "wrong", request_digest: "recorded", source: "local", requested_source: "local",
+        profile: "profile", candidate: "candidate", base: Some("base"), initial: false,
+        standalone_profile: false, context: false, scope: false,
+    };
+    proof { reveal_strlit("wrong"); reveal_strlit("current"); }
+    let no_digest = || -> Result<String, String> requires false, { panic!() };
+    let no_profile = |_: bool| -> Result<&str, String> requires false, { panic!() };
+    let no_predicate = || -> (out: bool) requires false, ensures !out, { panic!() };
+    let no_oid = |_: &str| -> Result<(), String> requires false, { panic!() };
+    let denied = admit_prepared_identity(&input, "current", no_digest, no_profile, no_predicate, no_predicate, no_oid);
+    assert(denied is Err && denied->Err_0@ == "prepared check identity/scope mismatch"@);
+
+    let originals = [Original { path: "x".to_owned(), sha256: "hash".to_owned() }];
+    let read = || -> (out: Result<(), String>) ensures out == Ok::<(), String>(()), { Ok(()) };
+    let no_initial = |_: &str| -> Result<(), String> requires false, { panic!() };
+    proof { reveal_strlit("upload/"); reveal_strlit("x"); }
+    let outside = admit_result_originals(Ok(()), &originals, Some("upload/"), true, "candidate", read, no_initial);
+    assert(outside is Err && outside->Err_0@ == "original evidence outside selected native upload root"@);
+
+    let verify = |reader: &u8, candidate: &str| -> (out: Result<(), String>)
+        requires *reader == 7, candidate@ == "candidate"@,
+        ensures out is Err && out->Err_0@ == "configuration rejected"@,
+    { Err("configuration rejected".to_owned()) };
+    let no_parents = |_: &u8, _: &str| -> Result<usize, String> requires false, { panic!() };
+    let denied = observe_prepared_parents(7u8, "candidate", verify, no_parents);
+    assert(denied is Err && denied->Err_0@ == "configuration rejected"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn native_provider_config_returns_the_only_complete_flag_value() {
+    use policy::prepared::Action;
+    use policy::prepared_artifacts::{provider_config, provider_config_at};
+
+    let mut action = Action {
+        operation: "provider".to_owned(),
+        tool: "ci".to_owned(),
+        argv: vec!["--config".to_owned(), "wanted.json".to_owned(), "--config".to_owned()],
+    };
+    proof {
+        reveal_strlit("wanted.json");
+        reveal_strlit("--config");
+        assert(provider_config_at(action.argv@, 0));
+        assert forall|i: int| #[trigger] provider_config_at(action.argv@, i) implies i == 0 by {
+            if i == 1 { assert(action.argv@[1]@ != "--config"@); }
+        }
+    }
+    let selected = provider_config(Some(&action));
+    assert(selected is Ok && selected->Ok_0@ == "wanted.json"@);
+    action.argv.push("nearby.json".to_owned());
+    assert(provider_config_at(action.argv@, 0) && provider_config_at(action.argv@, 2));
+    let rejected = provider_config(Some(&action));
+    assert(rejected is Err && rejected->Err_0@ == "native producer requires one explicit provider --config"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn addressed_original_reads_back_the_same_path_and_never_replays_publication() {
     use policy::prepared_artifacts::{keep_addressed_original, write_local_original, LocalOriginal};
     let bytes: &[u8] = &[7, 8];

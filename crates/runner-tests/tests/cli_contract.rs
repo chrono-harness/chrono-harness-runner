@@ -3445,6 +3445,10 @@ fn full_execution_units_admit_registered_versions_and_order_limits() {
 
     let mut profile = json!({"schema_version": 2, "execution_units": null});
     assert_eq!(full_execution_units(&profile), Ok(None));
+    for disabled in [json!("5"), json!(5.0), json!(6), Value::Null] {
+        profile["schema_version"] = disabled;
+        assert_eq!(full_execution_units(&profile), Ok(None));
+    }
     profile["schema_version"] = json!(5);
     assert_eq!(
         full_execution_units(&profile),
@@ -3479,6 +3483,18 @@ fn full_execution_units_admit_registered_versions_and_order_limits() {
     assert_eq!(
         full_execution_units(&profile),
         Ok(Some(profile["execution_units"].clone()))
+    );
+
+    profile["execution_units"]["units"]["one"]["tests"] = json!([]);
+    profile["execution_units"]["collection_limits"]["report_bytes"] = json!(0);
+    assert_eq!(
+        full_execution_units(&profile),
+        Err("invalid execution_units limit report_bytes".into())
+    );
+    profile["execution_units"]["collection_limits"]["report_bytes"] = json!(1);
+    assert_eq!(
+        full_execution_units(&profile),
+        Err("execution unit has no tests: one".into())
     );
 }
 

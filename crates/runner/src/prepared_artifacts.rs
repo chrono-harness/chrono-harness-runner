@@ -1,12 +1,214 @@
 //! Addressed short preparation originals and the selected native upload contract.
 #[cfg(verus_keep_ghost)]
-use super::identifiers;
+use super::prepared::Action;
+#[cfg(verus_keep_ghost)]
+use super::{identifiers, units};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
+pub(crate) fn provider_by_source<T, Local, Native>(
+    source: &str, local: Local, native: Native,
+) -> (out: Result<T, String>)
+    where Local: FnOnce() -> T, Native: FnOnce() -> Result<T, String>,
+    requires source@ == "local"@ ==> local.requires(()),
+        source@ != "local"@ ==> native.requires(()),
+    ensures if source@ == "local"@ { out is Ok && local.ensures((), out->Ok_0) }
+        else { native.ensures((), out) },
+{
+    if identifiers::equal_text(source, "local") { Ok(local()) } else { native() }
+}
+
+pub open spec fn provider_config_at(argv: Seq<String>, index: int) -> bool {
+    0 <= index && index + 1 < argv.len() && argv[index]@ == "--config"@
+}
+
+pub open spec fn ambiguous_provider_config(argv: Seq<String>) -> bool {
+    exists|i: int, j: int| i < j && #[trigger] provider_config_at(argv, i) && #[trigger] provider_config_at(argv, j)
+}
+
+pub(crate) fn provider_config(offered: Option<&Action>) -> (out: Result<&str, String>)
+    ensures if offered is None { out is Err && out->Err_0@ == "native input binding missing"@ }
+        else { match out {
+            Ok(path) => exists|i: int| #[trigger] provider_config_at(offered.unwrap().argv@, i)
+                && path@ == offered.unwrap().argv@[i + 1]@
+                && (forall|j: int| #[trigger] provider_config_at(offered.unwrap().argv@, j) ==> j == i),
+            Err(error) => error@ == "native producer requires one explicit provider --config"@
+                && ((forall|j: int| !#[trigger] provider_config_at(offered.unwrap().argv@, j))
+                    || ambiguous_provider_config(offered.unwrap().argv@)),
+        } },
+{
+    let Some(action) = offered else { return Err("native input binding missing".to_string()); };
+    let argv = &action.argv;
+    assert(offered == Some(action));
+    let mut found: Option<usize> = None;
+    let mut i = 0;
+    while i < argv.len()
+        invariant i <= argv.len(), offered == Some(action), argv == &action.argv,
+            match found { Some(index) => index < i && provider_config_at(argv@, index as int), None => true },
+            forall|j: int| 0 <= j < i && #[trigger] provider_config_at(argv@, j) ==> found == Some(j as usize),
+        decreases argv.len() - i,
+    {
+        if i + 1 < argv.len() && identifiers::equal_text(argv[i].as_str(), "--config") {
+            assert(provider_config_at(argv@, i as int));
+            if let Some(index) = found {
+                assert(ambiguous_provider_config(offered.unwrap().argv@)) by {
+                    assert(provider_config_at(offered.unwrap().argv@, index as int));
+                    assert(provider_config_at(offered.unwrap().argv@, i as int));
+                    assert(index < i);
+                }
+                return Err("native producer requires one explicit provider --config".to_string());
+            }
+            found = Some(i);
+        }
+        i += 1;
+    }
+    match found {
+        Some(i) => Ok(argv[i + 1].as_str()),
+        None => Err("native producer requires one explicit provider --config".to_string()),
+    }
+}
+
+pub(crate) enum ProviderSettings<'a> {
+    Unit(&'a str),
+    Collection { standalone: bool },
+    Whole,
+    ScopedWhole,
+}
+
+pub(crate) fn provider_settings<'a>(schema: Option<&str>, all: bool, unit: Option<&'a str>)
+    -> (out: Result<ProviderSettings<'a>, String>)
+    ensures if schema is Some && (schema.unwrap()@ == "chrono-github-units/v1"@
+        || schema.unwrap()@ == "chrono-github-units/v2"@) {
+        match unit {
+            Some(unit) => out == Ok::<ProviderSettings, String>(ProviderSettings::Unit(unit)),
+            None => out == Ok::<ProviderSettings, String>(ProviderSettings::Collection {
+                standalone: all && schema.unwrap()@ == "chrono-github-units/v2"@,
+            }),
+        }
+    } else if schema is Some && schema.unwrap()@ == "chrono-github-ci/v4"@ && all {
+        out is Ok && out->Ok_0 is Whole
+    } else if schema is Some && schema.unwrap()@ == "chrono-github-full-ci/v2"@ {
+        out is Ok && out->Ok_0 is ScopedWhole
+    } else { out is Err && out->Err_0@ == "unsupported native short provider/scope"@ },
+{
+    if let Some(schema) = schema {
+        let v2 = identifiers::equal_text(schema, "chrono-github-units/v2");
+        if v2 || identifiers::equal_text(schema, "chrono-github-units/v1") {
+            return match unit {
+                Some(unit) => Ok(ProviderSettings::Unit(unit)),
+                None => Ok(ProviderSettings::Collection { standalone: all && v2 }),
+            };
+        }
+        if all && identifiers::equal_text(schema, "chrono-github-ci/v4") { return Ok(ProviderSettings::Whole); }
+        if identifiers::equal_text(schema, "chrono-github-full-ci/v2") { return Ok(ProviderSettings::ScopedWhole); }
+    }
+    Err("unsupported native short provider/scope".to_string())
+}
+
+fn native_directory<'a, Check, Owner>(offered: Option<&'a str>, check: Check, owned: Owner)
+    -> (out: Result<&'a str, String>)
+    where Check: FnOnce(&'a str) -> Result<(), String>, Owner: FnOnce(&'a str) -> Result<bool, String>,
+    requires offered is Some ==> check.requires((offered.unwrap(),)),
+        offered is Some && check.ensures((offered.unwrap(),), Ok::<(), String>(()))
+            ==> owned.requires((offered.unwrap(),)),
+    ensures match offered {
+        None => out is Err && out->Err_0@ == "selected native artifact_directory missing"@,
+        Some(dir) => (out is Err && check.ensures((dir,), Err::<(), String>(out->Err_0)))
+            || (check.ensures((dir,), Ok::<(), String>(())) && exists|ready: Result<bool, String>|
+                #[trigger] owned.ensures((dir,), ready) && match ready {
+                    Err(e) => out == Err::<&str, String>(e),
+                    Ok(false) => out is Err && out->Err_0@ == "native upload directory lacks declared artifact ownership"@,
+                    Ok(true) => out == Ok::<&str, String>(dir),
+                }),
+    },
+{
+    let Some(dir) = offered else { return Err("selected native artifact_directory missing".to_string()); };
+    check(dir)?;
+    let ready = owned(dir);
+    assert(owned.ensures((dir,), ready));
+    if !ready? { return Err("native upload directory lacks declared artifact ownership".to_string()); }
+    Ok(dir)
+}
+
+fn offered_profile<'a, Check>(
+    regular: &'a str, standalone: Option<Option<&'a str>>, check: Check,
+) -> (out: Result<&'a str, String>)
+    where Check: FnOnce(&'a str) -> Result<(), String>,
+    requires standalone is Some && standalone.unwrap() is Some ==> check.requires((standalone.unwrap().unwrap(),)),
+    ensures match standalone {
+        None => out == Ok::<&str, String>(regular),
+        Some(None) => out is Err && out->Err_0@ == "invalid standalone_profile"@,
+        Some(Some(path)) => (out is Err && check.ensures((path,), Err::<(), String>(out->Err_0)))
+            || (check.ensures((path,), Ok::<(), String>(())) && if
+                units::byte_prefix(path.spec_bytes(), ".chrono-harness/".spec_bytes()) && !units::state_prefix(path) {
+                out == Ok::<&str, String>(path)
+            } else { out is Err && out->Err_0@ == "standalone profile must be a host policy"@ }),
+    },
+{
+    let Some(option) = standalone else { return Ok(regular); };
+    let Some(path) = option else { return Err("invalid standalone_profile".to_string()); };
+    check(path)?;
+    if !units::literal_prefix(path.as_bytes(), ".chrono-harness/".as_bytes())
+        || units::literal_prefix(path.as_bytes(), ".chrono-harness/state/".as_bytes()) {
+        return Err("standalone profile must be a host policy".to_string());
+    }
+    Ok(path)
+}
+
+pub(crate) open spec fn upload_contains(rows: Seq<Original>, directory: Option<&str>) -> bool {
+    directory is None || forall|i: int| 0 <= i < rows.len() ==>
+        units::byte_prefix(vstd::utf8::encode_utf8((#[trigger] rows[i]).path@), directory.unwrap().spec_bytes())
+}
+
+/// The selected upload directory constrains each original's complete path.
+pub(crate) fn originals_in_upload(rows: &[Original], directory: Option<&str>) -> (out: Result<(), String>)
+    ensures if upload_contains(rows@, directory) { out == Ok::<(), String>(()) }
+        else { out is Err && out->Err_0@ == "original evidence outside selected native upload root"@ },
+{
+    let Some(dir) = directory else { return Ok(()); };
+    assert(directory == Some(dir));
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), directory == Some(dir),
+            forall|j: int| 0 <= j < i ==>
+                units::byte_prefix(vstd::utf8::encode_utf8((#[trigger] rows@[j]).path@), dir.spec_bytes()),
+        decreases rows.len() - i,
+    {
+        if !units::literal_prefix(rows[i].path.as_str().as_bytes(), dir.as_bytes()) {
+            assert(!units::byte_prefix(vstd::utf8::encode_utf8(rows@[i as int].path@), dir.spec_bytes()));
+            assert(!upload_contains(rows@, directory)) by {
+                if upload_contains(rows@, directory) {
+                    assert(units::byte_prefix(vstd::utf8::encode_utf8(rows@[i as int].path@), dir.spec_bytes()));
+                }
+            }
+            return Err("original evidence outside selected native upload root".to_string());
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn preparation_directory(upload: Option<&str>) -> (out: String)
+    ensures out@ == match upload {
+        Some(path) => path@ + "preparation/"@,
+        None => ".chrono-harness/state/preparation/"@,
+    },
+{
+    match upload {
+        Some(path) => {
+            let mut directory = path.to_owned();
+            directory.push_str("preparation/");
+            directory
+        },
+        None => ".chrono-harness/state/preparation/".to_owned(),
+    }
+}
+
 pub enum LocalOriginal<F> { Created(F), Present }
 
 pub fn write_local_original<'a, F, Write, Read>(
@@ -331,19 +533,25 @@ fn directory(path: &str) -> Result<(), String> {
 }
 /// Public upload lookup for consumers that do not need the selected profile.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5738f425ae45232882a430c6dbb0fb17f107da0d1885d0700c86d9a1dda0b277 Pass the original source and the native declaration lookup to provider_by_source and project the selected artifact contract.
 pub fn native_artifacts(
     root: &Path,
     cfg: &Value,
     source: &str,
     selection: &Selection,
 ) -> Result<Option<NativeArtifacts>, String> {
-    if source == "local" {
-        return Ok(None);
-    }
-    native_policy(root, cfg, &declaration(cfg)?, source, selection).map(|(_, artifacts)| artifacts)
+    provider_by_source(
+        source,
+        || None,
+        || {
+            native_policy(root, cfg, &declaration(cfg)?, source, selection)
+                .map(|(_, artifacts)| artifacts)
+        },
+    )
 }
 /// Resolve the declared CI action's existing provider selection, never a host-wide upload fallback.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 69733dcb02c475d87896d7b688bcecbe4de89e2fa23ce6da00b169a3f6d7fe00 Read the selected provider file and project its actual schema, scope, path, ownership rows and optional standalone profile into the verified provider and directory decisions.
 pub(super) fn native_policy(
     root: &Path,
     cfg: &Value,
@@ -351,78 +559,70 @@ pub(super) fn native_policy(
     source: &str,
     selection: &Selection,
 ) -> Result<(String, Option<NativeArtifacts>), String> {
-    if source == "local" {
-        return Ok((c.profile.clone(), None));
-    }
-    let action = c.inputs.ci.as_ref().ok_or("native input binding missing")?;
-    let paths: Vec<_> = action
-        .argv
-        .windows(2)
-        .filter(|a| a[0] == "--config")
-        .map(|a| a[1].as_str())
-        .collect();
-    if paths.len() != 1 {
-        return Err("native producer requires one explicit provider --config".into());
-    }
-    let path = paths[0];
-    relative_path(path)?;
-    let raw = fs::read(no_symlink_parents(root, path)?).map_err(|e| e.to_string())?;
-    let provider = crate::json(&raw)?;
-    let settings = match provider["schema"].as_str() {
-        Some("chrono-github-units/v1" | "chrono-github-units/v2") => match selection {
-            Selection::Unit { unit } => &provider["units"][unit],
-            _ => &provider["collection"],
-        },
-        Some("chrono-github-ci/v4") if *selection == Selection::All => &provider,
-        Some("chrono-github-full-ci/v2") => {
-            let scope: Option<crate::units::Scope> =
-                serde_json::from_value(provider.get("scope").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| e.to_string())?;
-            if !selection.matches(&scope) {
-                return Err("full provider scope differs from short selection".into());
-            }
-            &provider
-        }
-        _ => return Err("unsupported native short provider/scope".into()),
-    };
-    let dir = settings["artifact_directory"]
-        .as_str()
-        .ok_or("selected native artifact_directory missing")?;
-    directory(dir)?;
-    if !cfg["artifacts"]
-        .as_array()
-        .ok_or("artifacts missing")?
-        .iter()
-        .any(|a| a["tracked"] == false && a["path"].as_str().is_some_and(|p| dir.starts_with(p)))
-    {
-        return Err("native upload directory lacks declared artifact ownership".into());
-    }
-    let mut profile = c.profile.clone();
-    if provider["schema"] == "chrono-github-units/v2" && *selection == Selection::All {
-        if let Some(standalone) = provider.get("standalone_profile") {
-            let path = standalone.as_str().ok_or("invalid standalone_profile")?;
+    provider_by_source(
+        source,
+        || (c.profile.clone(), None),
+        || {
+            let path = provider_config(c.inputs.ci.as_ref())?;
             relative_path(path)?;
-            if !path.starts_with(".chrono-harness/") || path.starts_with(".chrono-harness/state/") {
-                return Err("standalone profile must be a host policy".into());
-            }
-            profile = path.to_owned();
-        }
-    }
-    Ok((
-        profile,
-        Some(NativeArtifacts {
-            config_path: path.into(),
-            config_sha256: sha256(&raw),
-            directory: dir.into(),
-        }),
-    ))
+            let raw = fs::read(no_symlink_parents(root, path)?).map_err(|e| e.to_string())?;
+            let provider = crate::json(&raw)?;
+            let route = provider_settings(
+                provider["schema"].as_str(),
+                *selection == Selection::All,
+                match selection {
+                    Selection::Unit { unit } => Some(unit.as_str()),
+                    _ => None,
+                },
+            )?;
+            let (settings, standalone) = match route {
+                ProviderSettings::Unit(unit) => (&provider["units"][unit], false),
+                ProviderSettings::Collection { standalone } => {
+                    (&provider["collection"], standalone)
+                }
+                ProviderSettings::Whole => (&provider, false),
+                ProviderSettings::ScopedWhole => {
+                    let scope: Option<crate::units::Scope> = serde_json::from_value(
+                        provider.get("scope").cloned().unwrap_or(Value::Null),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if !selection.matches(&scope) {
+                        return Err("full provider scope differs from short selection".into());
+                    }
+                    (&provider, false)
+                }
+            };
+            let dir =
+                native_directory(settings["artifact_directory"].as_str(), directory, |dir| {
+                    Ok(cfg["artifacts"]
+                        .as_array()
+                        .ok_or("artifacts missing")?
+                        .iter()
+                        .any(|row| {
+                            request_artifact(dir, row["path"].as_str(), row["tracked"] == false)
+                        }))
+                })?;
+            let offered = if standalone {
+                provider.get("standalone_profile").map(Value::as_str)
+            } else {
+                None
+            };
+            let profile = offered_profile(&c.profile, offered, relative_path)?;
+            Ok((
+                profile.to_owned(),
+                Some(NativeArtifacts {
+                    config_path: path.into(),
+                    config_sha256: sha256(&raw),
+                    directory: dir.into(),
+                }),
+            ))
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 40f7031364bc0bb2dc2a36669f58a1e26bd8ed835b8dd8726cdcbba03e577364 Borrow the upload directory from the original request, preserving absence for preparation_directory.
 pub fn retention_directory(req: &InputRequest) -> String {
-    req.native_artifacts
-        .as_ref()
-        .map(|a| format!("{}preparation/", a.directory))
-        .unwrap_or_else(|| ".chrono-harness/state/preparation/".into())
+    preparation_directory(req.native_artifacts.as_ref().map(|a| a.directory.as_str()))
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn original(root: &Path, path: &str) -> Result<Original, String> {
@@ -796,14 +996,10 @@ pub fn validate_portable_binding_with_reader(
             return Err("portable initial profile identity mismatch".into());
         }
     }
-    if let Some(a) = &req.native_artifacts {
-        if p.originals
-            .iter()
-            .any(|o| !o.path.starts_with(&a.directory))
-        {
-            return Err("original evidence outside selected native upload root".into());
-        }
-    }
+    originals_in_upload(
+        &p.originals,
+        req.native_artifacts.as_ref().map(|a| a.directory.as_str()),
+    )?;
     validate_originals_with_reader(&p, &mut read)?;
     let refs: Vec<Original> =
         serde_json::from_value(binding["receipts"].clone()).map_err(|e| e.to_string())?;

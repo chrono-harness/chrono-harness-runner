@@ -9,6 +9,8 @@ use vstd::string::StringSliceAdditionalSpecFns;
 #[cfg(verus_keep_ghost)]
 use super::identifiers;
 #[cfg(verus_keep_ghost)]
+use super::prepared_artifacts::{Original, originals_in_upload, upload_contains};
+#[cfg(verus_keep_ghost)]
 use super::units;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
@@ -592,12 +594,170 @@ pub fn participation_output<'a, Owner>(
     Ok((exit as u8, stdout, stderr, owner_stderr))
 }
 
+pub open spec fn prepared_shape(initial: bool, has_base: bool, standalone_profile: bool,
+    context: bool, scope: bool) -> bool
+{
+    initial != has_base && !(initial && standalone_profile && (context || scope))
+}
+
 /// A prepared result identifies exactly one initial or DELTA shape.
 pub fn prepared_scope(initial: bool, has_base: bool, standalone_profile: bool,
     context: bool, scope: bool) -> (valid: bool)
-    ensures valid == (initial != has_base && !(initial && standalone_profile && (context || scope))),
+    ensures valid == prepared_shape(initial, has_base, standalone_profile, context, scope),
 {
     initial != has_base && !(initial && standalone_profile && (context || scope))
+}
+
+pub(crate) struct PreparedIdentity<'a> {
+    pub schema: &'a str,
+    pub request_digest: &'a str,
+    pub source: &'a str,
+    pub requested_source: &'a str,
+    pub profile: &'a str,
+    pub candidate: &'a str,
+    pub base: Option<&'a str>,
+    pub initial: bool,
+    pub standalone_profile: bool,
+    pub context: bool,
+    pub scope: bool,
+}
+
+pub open spec fn prepared_mismatch(out: Result<(), String>) -> bool {
+    out matches Err(error) && error@ == "prepared check identity/scope mismatch"@
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn prepared_oids<'a, Oid: Fn(&'a str) -> Result<(), String>>(
+    identity: &PreparedIdentity<'a>, check: Oid, out: Result<(), String>,
+) -> bool {
+    (out is Err && check.ensures((identity.candidate,), out))
+        || (check.ensures((identity.candidate,), Ok(())) && match identity.base {
+            None => out == Ok::<(), String>(()),
+            Some(base) => check.ensures((base,), out),
+        })
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn prepared_profile_and_scope<'a, Profile, Selection, Evidence, Oid>(
+    identity: &PreparedIdentity<'a>, profile: Profile, selection: Selection, evidence: Evidence,
+    oid: Oid, out: Result<(), String>,
+) -> bool
+    where Profile: FnOnce(bool) -> Result<&'a str, String>,
+        Selection: FnOnce() -> bool, Evidence: FnOnce() -> bool, Oid: Fn(&'a str) -> Result<(), String>,
+{
+    exists|expected: Result<&'a str, String>| #[trigger] profile.ensures((identity.initial,), expected)
+        && match expected {
+            Err(error) => out == Err::<(), String>(error),
+            Ok(path) => if path@ != identity.profile@
+                || !prepared_shape(identity.initial, identity.base is Some, identity.standalone_profile, identity.context, identity.scope) {
+                prepared_mismatch(out)
+            } else {
+                exists|selected: bool| #[trigger] selection.ensures((), selected)
+                    && if !selected { prepared_mismatch(out) } else {
+                        exists|has_evidence: bool| #[trigger] evidence.ensures((), has_evidence)
+                            && if !has_evidence { prepared_mismatch(out) }
+                                else { prepared_oids(identity, oid, out) }
+                    }
+            },
+        }
+}
+
+/// Validate the producer's result against its original request before reading
+/// any of its originals. The first failed identity test owns the diagnosis.
+pub(crate) fn admit_prepared_identity<'a, Digest, Profile, Selection, Evidence, Oid>(
+    identity: &PreparedIdentity<'a>, expected_schema: &str, digest: Digest, profile: Profile,
+    selection: Selection, evidence: Evidence, oid: Oid,
+) -> (out: Result<(), String>)
+    where Digest: FnOnce() -> Result<String, String>, Profile: FnOnce(bool) -> Result<&'a str, String>,
+        Selection: FnOnce() -> bool, Evidence: FnOnce() -> bool, Oid: Fn(&'a str) -> Result<(), String>,
+    requires identity.schema@ == expected_schema@ ==> digest.requires(()),
+        forall|computed: String| identity.schema@ == expected_schema@
+            && #[trigger] digest.ensures((), Ok::<String, String>(computed))
+            && computed@ == identity.request_digest@ && identity.source@ == identity.requested_source@
+            ==> profile.requires((identity.initial,)),
+        forall|computed: String, observed: &'a str| identity.schema@ == expected_schema@
+            && #[trigger] digest.ensures((), Ok::<String, String>(computed))
+            && computed@ == identity.request_digest@ && identity.source@ == identity.requested_source@
+            && #[trigger] profile.ensures((identity.initial,), Ok::<&str, String>(observed))
+            && observed@ == identity.profile@
+            && prepared_shape(identity.initial, identity.base is Some, identity.standalone_profile, identity.context, identity.scope)
+            ==> selection.requires(()),
+        selection.ensures((), true) ==> evidence.requires(()),
+        evidence.ensures((), true) ==> (forall|oid_text: &'a str| oid.requires((oid_text,))),
+    ensures if identity.schema@ != expected_schema@ { prepared_mismatch(out) }
+        else { exists|computed: Result<String, String>| #[trigger] digest.ensures((), computed)
+            && match computed {
+                Err(error) => out == Err::<(), String>(error),
+                Ok(computed) => if computed@ != identity.request_digest@ || identity.source@ != identity.requested_source@ {
+                    prepared_mismatch(out)
+                } else { prepared_profile_and_scope(identity, profile, selection, evidence, oid, out) },
+            } },
+{
+    let mismatch = || -> (out: Result<(), String>) ensures prepared_mismatch(out),
+        { Err("prepared check identity/scope mismatch".to_owned()) };
+    if !identifiers::equal_text(identity.schema, expected_schema) { return mismatch(); }
+    let computed = digest();
+    assert(digest.ensures((), computed));
+    if !identifiers::equal_text(computed?.as_str(), identity.request_digest)
+        || !identifiers::equal_text(identity.source, identity.requested_source) { return mismatch(); }
+    let expected = profile(identity.initial);
+    assert(profile.ensures((identity.initial,), expected));
+    if !identifiers::equal_text(expected?, identity.profile)
+        || !prepared_scope(identity.initial, identity.base.is_some(), identity.standalone_profile, identity.context, identity.scope) {
+        return mismatch();
+    }
+    let selected = selection();
+    assert(selection.ensures((), selected));
+    if !selected { return mismatch(); }
+    let has_evidence = evidence();
+    assert(evidence.ensures((), has_evidence));
+    if !has_evidence { return mismatch(); }
+    oid(identity.candidate)?;
+    if let Some(base) = identity.base { oid(base) } else { Ok(()) }
+}
+
+/// Validate the original evidence before checking upload ownership or reading
+/// initial Git facts. DELTA results never enter the initial branch.
+pub(crate) fn admit_result_originals<'a, Read, Initial>(
+    identity: Result<(), String>, rows: &[Original], upload: Option<&str>, initial: bool,
+    candidate: &'a str, read: Read, inspect_initial: Initial,
+) -> (out: Result<(), String>)
+    where Read: FnOnce() -> Result<(), String>, Initial: FnOnce(&'a str) -> Result<(), String>,
+    requires identity is Ok ==> read.requires(()),
+        identity is Ok && read.ensures((), Ok::<(), String>(())) && upload_contains(rows@, upload) && initial
+            ==> inspect_initial.requires((candidate,)),
+    ensures match identity {
+        Err(error) => out == Err::<(), String>(error),
+        Ok(()) => (out is Err && read.ensures((), out))
+            || (read.ensures((), Ok::<(), String>(())) && if !upload_contains(rows@, upload) {
+                out is Err && out->Err_0@ == "original evidence outside selected native upload root"@
+            } else if initial { inspect_initial.ensures((candidate,), out) }
+            else { out == Ok::<(), String>(()) }),
+    },
+{
+    identity?;
+    read()?;
+    originals_in_upload(rows, upload)?;
+    if initial { inspect_initial(candidate) } else { Ok(()) }
+}
+
+pub(crate) fn observe_prepared_parents<'a, R, Verify, Parents>(
+    reader: R, candidate: &'a str, verify: Verify, parents: Parents,
+) -> (out: Result<(R, usize), String>)
+    where Verify: FnOnce(&R, &'a str) -> Result<(), String>,
+        Parents: FnOnce(&R, &'a str) -> Result<usize, String>,
+    requires verify.requires((&reader, candidate)),
+        verify.ensures((&reader, candidate), Ok::<(), String>(())) ==> parents.requires((&reader, candidate)),
+    ensures (out is Err && verify.ensures((&reader, candidate), Err::<(), String>(out->Err_0)))
+        || (verify.ensures((&reader, candidate), Ok::<(), String>(()))
+            && match out {
+                Err(error) => parents.ensures((&reader, candidate), Err::<usize, String>(error)),
+                Ok((actual, count)) => actual == reader && parents.ensures((&reader, candidate), Ok::<usize, String>(count)),
+            }),
+{
+    verify(&reader, candidate)?;
+    let count = parents(&reader, candidate)?;
+    Ok((reader, count))
 }
 
 pub open spec fn profile_read_matches(read: Result<String,String>, expected: &str, out: Result<(),String>) -> bool {
@@ -1372,61 +1532,75 @@ pub fn retain_bytes(root: &Path, prefix: &str, bytes: &[u8]) -> Result<String, S
         .into())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2e75bde5e6b6173857df2549cbc8d9b158f42609faf55a76d7ce8b047ed60f02 Borrow the original request and result fields, and supply Serde, digest, profile, scope and OID observations to admit_prepared_identity.
 pub fn validate_result_identity(req: &InputRequest, p: &PreparedCheck) -> Result<(), String> {
-    if p.schema != RESPONSE
-        || p.request_sha256 != sha256(&serde_json::to_vec(req).map_err(|e| e.to_string())?)
-        || p.source != req.source
-        || p.profile != req.profile_for(p.initial)?
-        || !prepared_scope(
-            p.initial,
-            p.base.is_some(),
-            req.initial_profile.is_some(),
-            p.context.is_some(),
-            p.scope.is_some(),
-        )
-        || !req.selection.matches(&p.scope)
-        || p.evidence.as_object().is_none_or(|o| o.is_empty())
-    {
-        return Err("prepared check identity/scope mismatch".into());
-    }
-    facts::full_oid(&p.candidate)?;
-    if let Some(base) = &p.base {
-        facts::full_oid(base)?;
-    }
-    Ok(())
+    admit_prepared_identity(
+        &PreparedIdentity {
+            schema: &p.schema,
+            request_digest: &p.request_sha256,
+            source: &p.source,
+            requested_source: &req.source,
+            profile: &p.profile,
+            candidate: &p.candidate,
+            base: p.base.as_deref(),
+            initial: p.initial,
+            standalone_profile: req.initial_profile.is_some(),
+            context: p.context.is_some(),
+            scope: p.scope.is_some(),
+        },
+        RESPONSE,
+        || {
+            serde_json::to_vec(req)
+                .map(|bytes| sha256(&bytes))
+                .map_err(|e| e.to_string())
+        },
+        |initial| req.profile_for(initial),
+        || req.selection.matches(&p.scope),
+        || {
+            p.evidence
+                .as_object()
+                .is_some_and(|evidence| !evidence.is_empty())
+        },
+        facts::full_oid,
+    )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7b858a662f906b252e0d016694423c20538401f86a0d43ec116124ba15d4fa22 Bind the original reader, upload directory and candidate to admit_result_originals, observe_prepared_parents and verify_initial_binding.
 pub fn validate_result(req: &InputRequest, p: &PreparedCheck) -> Result<(), String> {
-    validate_result_identity(req, p)?;
-    validate_originals(&req.host_root, p, None)?;
-    if let Some(a) = &req.native_artifacts {
-        if p.originals
-            .iter()
-            .any(|o| !o.path.starts_with(&a.directory))
-        {
-            return Err("original evidence outside selected native upload root".into());
-        }
-    }
-    if p.initial {
-        let reader = facts::Reader::for_config(&req.host_root, &req.host_config)?;
-        reader.verify_config(&req.host_root, &p.candidate)?;
-        let parents = reader.parents(&req.host_root, &p.candidate)?;
-        let profile = req
-            .initial_profile
-            .as_ref()
-            .map(|p| (p.path.as_str(), p.sha256.as_str()));
-        verify_initial_binding(
-            parents.len(),
-            profile,
-            || validate_initial_contract(&req.host_root, req),
-            |path| {
-                reader
-                    .blob(&req.host_root, &p.candidate, path)
-                    .map(|bytes| sha256(&bytes))
-            },
-        )?;
-    }
-    Ok(())
+    admit_result_originals(
+        validate_result_identity(req, p),
+        &p.originals,
+        req.native_artifacts.as_ref().map(|a| a.directory.as_str()),
+        p.initial,
+        &p.candidate,
+        || validate_originals(&req.host_root, p, None),
+        |candidate| {
+            let (reader, parents) = observe_prepared_parents(
+                facts::Reader::for_config(&req.host_root, &req.host_config)?,
+                candidate,
+                |reader, commit| reader.verify_config(&req.host_root, commit),
+                |reader, commit| {
+                    reader
+                        .parents(&req.host_root, commit)
+                        .map(|parents| parents.len())
+                },
+            )?;
+            let profile = req
+                .initial_profile
+                .as_ref()
+                .map(|p| (p.path.as_str(), p.sha256.as_str()));
+            verify_initial_binding(
+                parents,
+                profile,
+                || validate_initial_contract(&req.host_root, req),
+                |path| {
+                    reader
+                        .blob(&req.host_root, candidate, path)
+                        .map(|bytes| sha256(&bytes))
+                },
+            )
+        },
+    )
 }
 /// An explicit inventory profile binds either its initial judge or its scoped
 /// file and project inventory to this host's registered fact source.

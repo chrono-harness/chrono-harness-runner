@@ -275,8 +275,12 @@ pub fn collection_limit(value: Option<u64>) -> (valid: bool)
     match value { Some(bytes) => bytes > 0 && bytes <= 64 * 1024 * 1024, None => false }
 }
 
+pub(crate) open spec fn supports_execution_units(version: Option<u64>) -> bool {
+    version == Some(3u64) || version == Some(4u64) || version == Some(5u64)
+}
+
 fn full_unit_schema(version: Option<u64>) -> (enabled: bool)
-    ensures enabled == (version == Some(3u64) || version == Some(4u64) || version == Some(5u64)),
+    ensures enabled == supports_execution_units(version),
 {
     matches!(version, Some(3 | 4 | 5))
 }
@@ -308,6 +312,126 @@ fn full_unit_limits<F: Fn(&str) -> Option<u64>>(read: F) -> (out: Result<(), &'s
     } else {
         Ok(())
     }
+}
+
+pub(crate) struct FullUnitRegistration<'a, Shared, Limits> {
+    pub units: BTreeMap<String, Unit>,
+    pub shared: Shared,
+    pub report: &'a str,
+    pub limits: Limits,
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn unit_registration_contents<'a, O, S, L, Units, Shared, Report, Path, Limits, Bounds, Rows>(
+    object: &'a O, units: Units, shared: Shared, report: Report, path: Path,
+    limits: Limits, bounds: Bounds, rows: Rows, out: Result<Option<FullUnitRegistration<'a, S, L>>, String>,
+) -> bool
+    where Units: FnOnce(&'a O) -> Result<(BTreeMap<String, Unit>, usize), String>,
+        Shared: FnOnce(&'a O) -> Result<S, String>,
+        Report: FnOnce(&'a O) -> Option<&'a str>,
+        Path: FnOnce(&'a str) -> Result<(), String>,
+        Limits: FnOnce(&'a O) -> Result<L, String>,
+        Bounds: FnOnce(&L) -> Result<(), String>,
+        Rows: FnOnce(&BTreeMap<String, Unit>) -> Result<(), String>,
+{
+    exists|decoded: Result<(BTreeMap<String, Unit>, usize), String>| #[trigger] units.ensures((object,), decoded)
+        && match decoded {
+            Err(error) => out matches Err(actual) && actual == error,
+            Ok((units, count)) => if count == 0 {
+                out matches Err(error) && error@ == "execution_units.units must be nonempty"@
+            } else {
+                exists|shared_value: Result<S, String>| #[trigger] shared.ensures((object,), shared_value)
+                    && match shared_value {
+                        Err(error) => out matches Err(actual) && actual == error,
+                        Ok(shared) => exists|offered: Option<&'a str>| #[trigger] report.ensures((object,), offered)
+                            && match offered {
+                                None => out matches Err(error) && error@ == "execution_units.report_path missing"@,
+                                Some(report) => (out matches Err(error) && path.ensures((report,), Err(error)))
+                                    || (path.ensures((report,), Ok(()))
+                                        && exists|decoded: Result<L, String>| #[trigger] limits.ensures((object,), decoded)
+                                            && match decoded {
+                                                Err(error) => out matches Err(actual) && actual == error,
+                                                Ok(limits) => (out matches Err(error) && bounds.ensures((&limits,), Err(error)))
+                                                    || (bounds.ensures((&limits,), Ok(()))
+                                                        && match out {
+                                                            Err(error) => rows.ensures((&units,), Err(error)),
+                                                            Ok(Some(actual)) => actual.units == units && actual.shared == shared
+                                                                && actual.report == report && actual.limits == limits
+                                                                && rows.ensures((&units,), Ok(())),
+                                                            Ok(None) => false,
+                                                        }),
+                                            }),
+                            },
+                    }
+            },
+        }
+}
+
+/// Decode each section only after the preceding policy has admitted the original
+/// declaration. Keep the decoded maps for the caller without another lookup.
+pub(crate) fn admit_full_execution_units<'a, B: 'a, O: 'a, S, L, Lookup, Paths, Object, Units, Shared, Report, Path, Limits, Bounds, Rows>(
+    version: Option<u64>, lookup: Lookup, paths: Paths, object: Object,
+    units: Units, shared: Shared, report: Report, path: Path, limits: Limits, bounds: Bounds, rows: Rows,
+) -> (out: Result<Option<FullUnitRegistration<'a, S, L>>, String>)
+    where Lookup: FnOnce() -> Option<&'a B>, Paths: FnOnce() -> Result<(), String>,
+        Object: FnOnce(&'a B) -> Option<&'a O>,
+        Units: FnOnce(&'a O) -> Result<(BTreeMap<String, Unit>, usize), String>,
+        Shared: FnOnce(&'a O) -> Result<S, String>, Report: FnOnce(&'a O) -> Option<&'a str>,
+        Path: FnOnce(&'a str) -> Result<(), String>, Limits: FnOnce(&'a O) -> Result<L, String>,
+        Bounds: FnOnce(&L) -> Result<(), String>, Rows: FnOnce(&BTreeMap<String, Unit>) -> Result<(), String>,
+    requires supports_execution_units(version) ==> lookup.requires(()),
+        (supports_execution_units(version) && (exists|b: &'a B| #[trigger] lookup.ensures((), Some(b))))
+            ==> paths.requires(()),
+        forall|b: &'a B| supports_execution_units(version) && #[trigger] lookup.ensures((), Some(b))
+            && paths.ensures((), Ok::<(), String>(())) ==> object.requires((b,)),
+        forall|b: &'a B, o: &'a O| supports_execution_units(version) && #[trigger] lookup.ensures((), Some(b))
+            && paths.ensures((), Ok::<(), String>(())) && #[trigger] object.ensures((b,), Some(o))
+            ==> units.requires((o,)) && shared.requires((o,)) && report.requires((o,)) && limits.requires((o,)),
+        supports_execution_units(version) && (exists|b: &'a B| #[trigger] lookup.ensures((), Some(b)))
+            && paths.ensures((), Ok::<(), String>(())) ==> (
+            (forall|p: &'a str| path.requires((p,))) && (forall|l: &L| bounds.requires((l,)))
+            && (forall|u: &BTreeMap<String, Unit>| rows.requires((u,)))),
+    ensures if !supports_execution_units(version) {
+        out == Ok::<Option<FullUnitRegistration<'a, S, L>>, String>(None)
+    } else {
+        exists|offered: Option<&'a B>| #[trigger] lookup.ensures((), offered) && match offered {
+            None => out == Ok::<Option<FullUnitRegistration<'a, S, L>>, String>(None),
+            Some(block) => (out matches Err(error) && paths.ensures((), Err(error)))
+                || (paths.ensures((), Ok(())) && exists|decoded: Option<&'a O>|
+                    #[trigger] object.ensures((block,), decoded) && match decoded {
+                        None => out matches Err(error) && error@ == "execution_units must be an object"@,
+                        Some(object) => unit_registration_contents(object, units, shared, report, path, limits, bounds, rows, out),
+                    }),
+        }
+    },
+{
+    if !full_unit_schema(version) { return Ok(None); }
+    let offered = lookup();
+    assert(lookup.ensures((), offered));
+    let Some(block) = offered else { return Ok(None); };
+    let checked = paths();
+    assert(paths.ensures((), checked));
+    checked?;
+    let decoded = object(block);
+    assert(object.ensures((block,), decoded));
+    let Some(object) = decoded else { return Err("execution_units must be an object".to_string()); };
+    let decoded = units(object);
+    assert(units.ensures((object,), decoded));
+    let (units_map, count) = decoded?;
+    if !nonempty_registration(count) { return Err("execution_units.units must be nonempty".to_string()); }
+    let decoded = shared(object);
+    assert(shared.ensures((object,), decoded));
+    let shared_value = decoded?;
+    let offered = report(object);
+    assert(report.ensures((object,), offered));
+    let Some(report_path) = offered else { return Err("execution_units.report_path missing".to_string()); };
+    path(report_path)?;
+    let decoded = limits(object);
+    assert(limits.ensures((object,), decoded));
+    let limits_value = decoded?;
+    bounds(&limits_value)?;
+    rows(&units_map)?;
+    Ok(Some(FullUnitRegistration { units: units_map, shared: shared_value, report: report_path, limits: limits_value }))
 }
 
 /// Both the configured collection and each registered unit must have at least one member.
@@ -803,59 +927,66 @@ pub fn report_paths(profile: &serde_json::Value, evidence: Option<&str>) -> Resu
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 146324d5b1c647874723bfbf8e7c828de6bf261b5ae6be7fa1ca656bcf21edc9 Supply the actual version, JSON sections and decoded map length to admit_full_execution_units, with the existing path, limit and row validators. Serialize the admitted maps and original limit object.
 pub fn full_execution_units(
     profile: &serde_json::Value,
 ) -> Result<Option<serde_json::Value>, String> {
-    if !full_unit_schema(
+    let selected = admit_full_execution_units(
         profile
             .get("schema_version")
             .and_then(serde_json::Value::as_u64),
-    ) {
-        return Ok(None);
-    }
-    let Some(block) = profile.get("execution_units") else {
-        return Ok(None);
-    };
-    report_paths(profile, None)?;
-    let object = block
-        .as_object()
-        .ok_or("execution_units must be an object")?;
-    let units_value = object.get("units").ok_or("execution_units.units missing")?;
-    let units: BTreeMap<String, Unit> = serde_json::from_value(units_value.clone())
-        .map_err(|e| format!("invalid execution_units.units: {e}"))?;
-    if !nonempty_registration(units.len()) {
-        return Err("execution_units.units must be nonempty".into());
-    }
-    let shared: BTreeMap<String, Vec<String>> = serde_json::from_value(
-        object
-            .get("shared_operations")
-            .cloned()
-            .ok_or("execution_units.shared_operations missing")?,
-    )
-    .map_err(|e| format!("invalid execution_units.shared_operations: {e}"))?;
-    let report_path = object
-        .get("report_path")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("execution_units.report_path missing")?;
-    artifact_path(report_path)?;
-    let collection_limits = object
-        .get("collection_limits")
-        .cloned()
-        .ok_or("execution_units.collection_limits missing")?;
-    let limits: BTreeMap<String, u64> = serde_json::from_value(collection_limits.clone())
-        .map_err(|e| format!("invalid execution_units.collection_limits: {e}"))?;
-    full_unit_limits(|key| limits.get(key).copied())?;
-    admit_full_unit_rows(&units, relative_path).map_err(|(unit_id, failure)| match failure {
-        FullUnitError::InvalidId => invalid_id(unit_id),
-        FullUnitError::NoTests => format!("execution unit has no tests: {unit_id}"),
-        FullUnitError::ReportPath(error) => error,
-    })?;
-    Ok(Some(serde_json::json!({
-        "units": units,
-        "shared_operations": shared,
-        "collection_limits": collection_limits,
-        "report_path": report_path,
-    })))
+        || profile.get("execution_units"),
+        || report_paths(profile, None),
+        serde_json::Value::as_object,
+        |object| {
+            let units = object
+                .get("units")
+                .cloned()
+                .ok_or("execution_units.units missing")?;
+            let units: BTreeMap<String, Unit> = serde_json::from_value(units)
+                .map_err(|e| format!("invalid execution_units.units: {e}"))?;
+            let count = units.len();
+            Ok((units, count))
+        },
+        |object| {
+            let shared = object
+                .get("shared_operations")
+                .cloned()
+                .ok_or("execution_units.shared_operations missing")?;
+            serde_json::from_value::<BTreeMap<String, Vec<String>>>(shared)
+                .map_err(|e| format!("invalid execution_units.shared_operations: {e}"))
+        },
+        |object| {
+            object
+                .get("report_path")
+                .and_then(serde_json::Value::as_str)
+        },
+        artifact_path,
+        |object| {
+            let raw = object
+                .get("collection_limits")
+                .ok_or("execution_units.collection_limits missing")?;
+            let limits: BTreeMap<String, u64> = serde_json::from_value(raw.clone())
+                .map_err(|e| format!("invalid execution_units.collection_limits: {e}"))?;
+            Ok((raw, limits))
+        },
+        |(_, limits)| full_unit_limits(|key| limits.get(key).copied()).map_err(String::from),
+        |units| {
+            admit_full_unit_rows(units, relative_path).map_err(|(unit_id, failure)| match failure {
+                FullUnitError::InvalidId => invalid_id(unit_id),
+                FullUnitError::NoTests => format!("execution unit has no tests: {unit_id}"),
+                FullUnitError::ReportPath(error) => error,
+            })
+        },
+    )?;
+    Ok(selected.map(|units| {
+        serde_json::json!({
+            "units": units.units,
+            "shared_operations": units.shared,
+            "collection_limits": units.limits.0,
+            "report_path": units.report,
+        })
+    }))
 }
 
 #[cfg(not(verus_keep_ghost))]
