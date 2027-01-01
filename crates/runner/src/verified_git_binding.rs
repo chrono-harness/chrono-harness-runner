@@ -44,7 +44,7 @@ pub use finding_registry::{BoundGitCommand, RecordedGitCommand};
 
 #[cfg(verus_keep_ghost)]
 #[path = "invocation_query.rs"]
-mod invocation_query;
+pub(crate) mod invocation_query;
 #[cfg(verus_keep_ghost)]
 #[path = "tool_version.rs"]
 pub mod tool_version;

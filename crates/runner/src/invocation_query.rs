@@ -9,6 +9,31 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+/// Resolve the observed entry before admitting the same request's preparation.
+pub(crate) fn admit_scoped_request<'a, R, A, C, E, Entry, Preparation>(
+    admit_entry: bool, short: bool, request: &'a R, argv: &'a A, config: &'a C,
+    resolve: Entry, validate: Preparation,
+) -> (out: Result<(), E>)
+    where Entry: FnOnce(&'a R, &'a A) -> Result<(), E>,
+        Preparation: FnOnce(&'a R, &'a C) -> Result<(), E>,
+    requires
+        admit_entry ==> resolve.requires((request, argv)),
+        admit_entry && short && resolve.ensures((request, argv), Ok::<(), E>(()))
+            ==> validate.requires((request, config)),
+    ensures if admit_entry {
+        (out is Err && resolve.ensures((request, argv), out))
+            || (resolve.ensures((request, argv), Ok::<(), E>(()))
+                && if short { validate.ensures((request, config), out) }
+                    else { out == Ok::<(), E>(()) })
+    } else { out == Ok::<(), E>(()) },
+{
+    if !admit_entry {
+        return Ok(());
+    }
+    resolve(request, argv)?;
+    if short { validate(request, config) } else { Ok(()) }
+}
+
 pub fn validate_local_preparation<F>(source: &str, has_artifacts: bool, prepared: bool, validate: F)
     -> (result: Result<(), String>)
     where F: FnOnce() -> Result<(), String>,
@@ -89,21 +114,29 @@ pub(super) fn serve(input: impl Read, mut output: impl Write) -> Result<(), Stri
             if let Some(scope) = &request.scope {
                 argv.extend(scope.contract_argv(&config));
             }
-            if admit_entry {
-                let endpoints = match &request.base {
-                    Some(base) => json!({"base":base,"candidate":request.candidate}),
-                    None => json!({}),
-                };
-                crate::resolve_invocation(
-                    &request.host_root,
-                    &request.observations["entry"],
-                    &argv,
-                    &endpoints,
-                )?;
-                if short {
+            admit_scoped_request(
+                admit_entry,
+                short,
+                request.as_ref(),
+                &argv,
+                &config,
+                |request, argv| {
+                    let endpoints = match &request.base {
+                        Some(base) => json!({"base":base,"candidate":request.candidate}),
+                        None => json!({}),
+                    };
+                    crate::resolve_invocation(
+                        &request.host_root,
+                        &request.observations["entry"],
+                        argv,
+                        &endpoints,
+                    )
+                    .map(|_| ())
+                },
+                |request, config| {
                     crate::prepared::validate_binding(
                         &request.host_root,
-                        &config,
+                        config,
                         &request.config_path,
                         request.base.as_deref(),
                         &request.candidate,
@@ -111,9 +144,9 @@ pub(super) fn serve(input: impl Read, mut output: impl Write) -> Result<(), Stri
                         &request.scope,
                         None,
                         &request.observations["preparation"],
-                    )?;
-                }
-            }
+                    )
+                },
+            )?;
         }
         Query::LocalPreparation { request } => {
             validate_local_preparation(
