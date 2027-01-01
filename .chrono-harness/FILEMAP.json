@@ -3,6 +3,38 @@
   "schema_version": 2,
   "files": [
     {
+      "path": ".chrono-harness/maintain-linked.sh",
+      "owner": "linked-scratch",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        { "kind": "test-execution", "to": "test:linked-scratch-tests" },
+        { "kind": "test-execution", "to": "test:runner" }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          { "path": "crates/runner-tests/tests/check_workflow.rs", "operation": "verify.check-workflow" }
+        ]
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/tests/maintain-linked.sh",
+      "owner": "linked-scratch-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        { "kind": "test-execution", "to": "test:linked-scratch-tests" },
+        { "kind": "test-execution", "to": "test:runner" }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          { "path": "crates/runner-tests/tests/check_workflow.rs", "operation": "verify.check-workflow" }
+        ]
+      }
+    },
+    {
       "path": "crates/bulk/Cargo.toml",
       "owner": "resource-limits",
       "surface": "product",
@@ -819,6 +851,7 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
+        { "kind": "test-execution", "to": "test:linked-scratch-tests" },
         {
           "kind": "test-execution",
           "to": "test:runner"
@@ -1036,6 +1069,7 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
+        { "kind": "test-execution", "to": "test:linked-scratch-tests" },
         {
           "kind": "test-execution",
           "to": "test:runner"
@@ -1120,6 +1154,7 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
+        { "kind": "test-execution", "to": "test:linked-scratch-tests" },
         {
           "kind": "test-execution",
           "to": "test:runner"
@@ -1372,6 +1407,7 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
+        { "kind": "test-execution", "to": "test:linked-scratch-tests" },
         {
           "kind": "test-execution",
           "to": "test:runner"
@@ -1624,6 +1660,7 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
+        { "kind": "test-execution", "to": "test:linked-scratch-tests" },
         {
           "kind": "test-execution",
           "to": "test:runner"
@@ -6753,7 +6790,9 @@
       }
     }
   ],
-  "project_edges": [],
+  "project_edges": [
+    { "kind": "test-execution", "from": "script:linked-scratch", "to": "test:linked-scratch-tests" }
+  ],
   "cost_models": {
     "unmeasured": {
       "cpu_ms": null,
@@ -6764,6 +6803,7 @@
     }
   },
   "test_costs": [
+    { "test": "linked-scratch-tests", "cost": "unmeasured" },
     {
       "test": "runner",
       "cost": "unmeasured"
@@ -6838,6 +6878,11 @@
     }
   ],
   "execution_plans": {
+    "test:linked-scratch-tests": {
+      "operations": ["validate.linked-scratch", "test.linked-scratch"],
+      "timeout_seconds": 30,
+      "output_limit_bytes": 65536
+    },
     "test:runner": {
       "operations": [
         "runner.verify",

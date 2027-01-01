@@ -38,3 +38,11 @@ Run `mise exec -- chrono-pr pr-reminders` for local reminders. Query GitHub with
 Running `mise run harness-setup` from the main checkout installs the [pinned worker](maintenance-worker.toml). Every two hours it checks this repository's [cleanup policy](cleanup.json). After six continuous idle hours in a linked worktree, the worker checks for active users and preserves the source before cleanup. The original branch stays unchanged. Protected directories stay in place. For recovery, use the [worktree instructions](https://github.com/chrono-harness/chrono-harness-worktree/blob/v0.1.36/README.md#到期工作树在哪一轮进入清理) to find the original commit, index and working tree references in the receipt.
 
 CI and linked checkouts skip installation. `CHRONO_WORKTREE_TIMER=off mise run harness-setup` skips installation for this invocation only. To disable an installed service, run `mise exec -- chrono-worktree host-maintenance-uninstall --host-root . --label-prefix chrono.worktree` from the main checkout.
+
+### Clean native scratch in linked checkouts
+
+After setup in the primary checkout, run `mise run harness-bind-scratch`. Repeat after changing the selected Host Bootstrap version or installation path. This records only the verified absolute executable path in `.chrono-harness/state/linked-scratch-producer`. The scheduled worker needs no mise lookup. Missing bindings and digest mismatches preserve the scratch directory. Rerun setup and binding in the primary checkout to recover.
+
+Worktree 0.5.0 or later reads the [linked maintenance selection](worktree.json) and runs the [adapter](maintain-linked.sh) while holding the machine and checkout leases. Only handed-off checkouts with nonempty `target/native-checks` reach the producer. Host Bootstrap checks legacy scratch first, then current scratch after success. Each requires 86400 seconds after the last write or failure and the producer's ownership, reader and diagnostic checks. Caller-selected build directories and reports keep their own retention rules.
+
+Inspect `linked_scratch_maintenance` and the process streams in the scheduled receipt. An executed operation may report zero removals. Remove the selection from the coordinator commit before downgrading the worker.

@@ -4,6 +4,11 @@
   "diagnostics_program": "chrono-diagnostics",
   "remote": "origin",
   "automatic_cleanup": ".chrono-harness/cleanup.json",
+  "linked_scratch_maintenance": {
+    "directory": "target/native-checks",
+    "program": ".chrono-harness/maintain-linked.sh",
+    "args": []
+  },
   "git": {
     "program": "git",
     "expected_version": null,
