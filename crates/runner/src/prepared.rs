@@ -1738,6 +1738,7 @@ fn prelaunch_error(
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c60829fddb203bd2e21cee42b14f35ce9d046966090443b26113ea274657e6b5 Supply the registered probe arguments, process observation and original diagnostic to producer_version, probe_outcome and probe_diagnostic.
 fn observe_producer(
     root: &Path,
     t: &Value,
@@ -1901,6 +1902,7 @@ fn invoke(
     Ok((p, original))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c60c489b5353945f04a87323574fd01013de2d1fecda6334fbdd2d70661309f7 Supply the serialized value and real byte-retention operation to retain_serialized.
 pub fn retain(root: &Path, prefix: &str, v: &Value) -> Result<String, String> {
     retain_serialized(
         serde_json::to_vec(v).map_err(|e| e.to_string()),
@@ -1909,6 +1911,7 @@ pub fn retain(root: &Path, prefix: &str, v: &Value) -> Result<String, String> {
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 75e711816a80a3a44e7eaf56c79a4c7ea54170de3581c5ece032760d9c234fa9 Resolve the original directory and bind its native creation and the requested temporary member to retain_in_directory.
 pub fn retain_directory(root: &Path, directory: &str, prefix: &str) -> Result<PathBuf, String> {
     retain_in_directory(
         no_symlink_parents(root, directory),
@@ -1924,6 +1927,7 @@ pub fn retain_directory(root: &Path, directory: &str, prefix: &str) -> Result<Pa
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 58750365f9443f7caa674e0db1ef9d3719c3f736dc6d992a13f56c6937270919 Supply the original directory, path allocator, publication owner, length check, native write and sync, and completion observation.
 pub fn retain_bytes(root: &Path, prefix: &str, bytes: &[u8]) -> Result<String, String> {
     use std::io::Write;
     let path = retain_in_directory(
@@ -2094,6 +2098,7 @@ pub fn validate_initial_contract(root: &Path, req: &InputRequest) -> Result<(), 
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9a74fd3f8d4f545cf45d2f42d4ae31db36da8f4eba75c9b1b4bda891db82f2f9 Bind the selected host policy, original profile files and native producer calls to preparation admission and acquisition, placing the first result in the second request and serializing the final values.
 pub fn prepare(
     root: &Path,
     selection: Selection,
