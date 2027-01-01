@@ -9,22 +9,32 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) open spec fn entry_result<'r, 'a, R, A, C, E, Entry, Preparation>(
+    short: bool, request: &'r R, argv: &'a A, config: &'r C,
+    resolve: Entry, validate: Preparation, out: Result<(), E>,
+) -> bool
+    where Entry: FnOnce(&'r R, &'a A) -> Result<(), E>,
+        Preparation: FnOnce(&'r R, &'r C) -> Result<(), E>,
+{
+    (out is Err && resolve.ensures((request, argv), out))
+        || (resolve.ensures((request, argv), Ok::<(), E>(()))
+            && if short { validate.ensures((request, config), out) }
+                else { out == Ok::<(), E>(()) })
+}
+
 /// Resolve the observed entry before admitting the same request's preparation.
-pub(crate) fn admit_scoped_request<'a, R, A, C, E, Entry, Preparation>(
-    admit_entry: bool, short: bool, request: &'a R, argv: &'a A, config: &'a C,
+pub(crate) fn admit_scoped_request<'r, 'a, R, A, C, E, Entry, Preparation>(
+    admit_entry: bool, short: bool, request: &'r R, argv: &'a A, config: &'r C,
     resolve: Entry, validate: Preparation,
 ) -> (out: Result<(), E>)
-    where Entry: FnOnce(&'a R, &'a A) -> Result<(), E>,
-        Preparation: FnOnce(&'a R, &'a C) -> Result<(), E>,
+    where Entry: FnOnce(&'r R, &'a A) -> Result<(), E>,
+        Preparation: FnOnce(&'r R, &'r C) -> Result<(), E>,
     requires
         admit_entry ==> resolve.requires((request, argv)),
         admit_entry && short && resolve.ensures((request, argv), Ok::<(), E>(()))
             ==> validate.requires((request, config)),
     ensures if admit_entry {
-        (out is Err && resolve.ensures((request, argv), out))
-            || (resolve.ensures((request, argv), Ok::<(), E>(()))
-                && if short { validate.ensures((request, config), out) }
-                    else { out == Ok::<(), E>(()) })
+        entry_result(short, request, argv, config, resolve, validate, out)
     } else { out == Ok::<(), E>(()) },
 {
     if !admit_entry {
@@ -32,6 +42,79 @@ pub(crate) fn admit_scoped_request<'a, R, A, C, E, Entry, Preparation>(
     }
     resolve(request, argv)?;
     if short { validate(request, config) } else { Ok(()) }
+}
+
+pub(crate) open spec fn request_argv<'r, S, Suffix>(
+    prefix: Seq<String>, scope: Option<&'r S>, version: Option<i64>, suffix: Suffix, argv: Seq<String>,
+) -> bool
+    where Suffix: FnOnce(&'r S, Option<i64>) -> Vec<String>,
+{
+    match scope {
+        None => argv == prefix,
+        Some(scope) => exists|tail: Vec<String>|
+            #[trigger] suffix.ensures((scope, version), tail) && argv == prefix + tail@,
+    }
+}
+
+/// Verify the seal before decoding the template, then admit the entry built
+/// from that template and the original scope.
+pub(crate) fn admit_wire_request<'r, R, C, S, E, Seal, Decode, Suffix, Entry, Preparation>(
+    request: &'r R, config: &'r C, scope: Option<&'r S>,
+    seal: Seal, decode: Decode, suffix: Suffix, resolve: Entry, validate: Preparation,
+) -> (out: Result<(), E>)
+    where Seal: FnOnce(&'r R) -> Result<(), E>,
+        Decode: FnOnce(&'r C) -> Result<(Vec<String>, Option<i64>), E>,
+        Suffix: FnOnce(&'r S, Option<i64>) -> Vec<String>,
+        Entry: FnOnce(&'r R, &Vec<String>) -> Result<(), E>,
+        Preparation: FnOnce(&'r R, &'r C) -> Result<(), E>,
+    requires
+        seal.requires((request,)),
+        seal.ensures((request,), Ok::<(), E>(())) ==> decode.requires((config,)),
+        forall|prefix: Vec<String>, version: Option<i64>|
+            seal.ensures((request,), Ok::<(), E>(()))
+            && #[trigger] decode.ensures((config,), Ok::<_, E>((prefix, version)))
+            && scope is Some ==> suffix.requires((scope.unwrap(), version)),
+        forall|prefix: Vec<String>, version: Option<i64>, argv: &Vec<String>|
+            seal.ensures((request,), Ok::<(), E>(()))
+            && #[trigger] decode.ensures((config,), Ok::<_, E>((prefix, version)))
+            && #[trigger] request_argv(prefix@, scope, version, suffix, argv@)
+            ==> resolve.requires((request, argv))
+                && (version == Some(5i64) && resolve.ensures((request, argv), Ok::<(), E>(()))
+                    ==> validate.requires((request, config))),
+    ensures
+        exists|admitted: Result<(), E>| #[trigger] seal.ensures((request,), admitted)
+            && match admitted {
+                Err(error) => out == Err::<(), E>(error),
+                Ok(()) => exists|decoded: Result<(Vec<String>, Option<i64>), E>|
+                    #[trigger] decode.ensures((config,), decoded) && match decoded {
+                        Err(error) => out == Err::<(), E>(error),
+                        Ok((prefix, version)) => exists|argv: &Vec<String>|
+                            #[trigger] request_argv(prefix@, scope, version, suffix, argv@)
+                            && entry_result(version == Some(5i64), request, argv, config, resolve, validate, out),
+                    },
+            },
+{
+    let admitted = seal(request);
+    assert(seal.ensures((request,), admitted));
+    admitted?;
+    let decoded = decode(config);
+    assert(decode.ensures((config,), decoded));
+    let (mut argv, version) = decoded?;
+    let ghost prefix = argv;
+    if let Some(selected) = scope {
+        let mut tail = suffix(selected, version);
+        assert(suffix.ensures((selected, version), tail));
+        let ghost original_tail = tail;
+        argv.append(&mut tail);
+        assert(argv@ == prefix@ + original_tail@);
+        assert(request_argv(prefix@, scope, version, suffix, argv@));
+    }
+    assert(request_argv(prefix@, scope, version, suffix, argv@));
+    let args = &argv;
+    let short = version == Some(5i64);
+    let result = admit_scoped_request(true, short, request, args, config, resolve, validate);
+    assert(entry_result(short, request, args, config, resolve, validate, result));
+    result
 }
 
 pub fn validate_local_preparation<F>(source: &str, has_artifacts: bool, prepared: bool, validate: F)
@@ -170,32 +253,40 @@ pub(super) fn serve(input: impl Read, mut output: impl Write) -> Result<(), Stri
             crate::resolve_invocation(&root, &entry, &argv, &binding)?;
         }
         Query::Request { request, config } => {
-            request.validate()?;
-            let mut argv: Vec<String> =
-                serde_json::from_value(config["canonical_check"]["argv"].clone())
-                    .map_err(|e| e.to_string())?;
-            if let Some(scope) = &request.scope {
-                argv.extend(scope.contract_argv(&config));
-            }
-            crate::resolve_invocation(
-                &request.candidate.root,
-                &request.observations["entry"],
-                &argv,
-                &json!({"base":request.base.commit,"candidate":request.candidate.commit}),
+            admit_wire_request(
+                request.as_ref(),
+                &config,
+                request.scope.as_ref(),
+                Request::validate,
+                |config| {
+                    let argv = serde_json::from_value(config["canonical_check"]["argv"].clone())
+                        .map_err(|e| e.to_string())?;
+                    Ok((argv, config["schema_version"].as_i64()))
+                },
+                |scope, version| scope.profile_argv(version),
+                |request, argv| {
+                    crate::resolve_invocation(
+                        &request.candidate.root,
+                        &request.observations["entry"],
+                        argv,
+                        &json!({"base":request.base.commit,"candidate":request.candidate.commit}),
+                    )
+                    .map(|_| ())
+                },
+                |request, config| {
+                    crate::prepared::validate_binding(
+                        &request.candidate.root,
+                        config,
+                        &request.config_path,
+                        Some(&request.base.commit),
+                        &request.candidate.commit,
+                        false,
+                        &request.scope,
+                        Some(&request.context),
+                        &request.observations["preparation"],
+                    )
+                },
             )?;
-            if config["schema_version"] == 5 {
-                crate::prepared::validate_binding(
-                    &request.candidate.root,
-                    &config,
-                    &request.config_path,
-                    Some(&request.base.commit),
-                    &request.candidate.commit,
-                    false,
-                    &request.scope,
-                    Some(&request.context),
-                    &request.observations["preparation"],
-                )?;
-            }
         }
     }
     output

@@ -481,6 +481,114 @@ fn scoped_invocation_keeps_the_first_error_and_the_same_request() {
     assert(accepted == Ok::<(), u8>(()));
 }
 
+#[cfg(verus_keep_ghost)]
+fn wire_invocation_stops_at_the_seal_or_template_error() {
+    use policy::invocation_query::admit_wire_request;
+
+    let request = 7u8;
+    let config = 11u8;
+    let no_decode = |_: &u8| -> Result<(Vec<String>, Option<i64>), u8>
+        requires false, { panic!() };
+    let no_suffix = |_: &u8, _: Option<i64>| -> Vec<String>
+        requires false, { panic!() };
+    let no_entry = |_: &u8, _: &Vec<String>| -> Result<(), u8>
+        requires false, { panic!() };
+    let no_preparation = |_: &u8, _: &u8| -> Result<(), u8>
+        requires false, { panic!() };
+    let bad_seal = |seen: &u8| -> (out: Result<(), u8>)
+        requires *seen == request, ensures out == Err::<(), u8>(17),
+    { Err(17) };
+    let sealed = |seen: &u8| -> (out: Result<(), u8>)
+        requires *seen == request, ensures out == Ok::<(), u8>(()),
+    { Ok(()) };
+    let bad_template = |seen: &u8| -> (out: Result<(Vec<String>, Option<i64>), u8>)
+        requires *seen == config, ensures out is Err && out->Err_0 == 23u8,
+    { Err(23) };
+
+    let no_seal = admit_wire_request(
+        &request, &config, Some(&request), bad_seal, no_decode, no_suffix, no_entry, no_preparation,
+    );
+    assert(no_seal == Err::<(), u8>(17));
+    let no_template = admit_wire_request(
+        &request, &config, Some(&request), sealed, bad_template, no_suffix, no_entry, no_preparation,
+    );
+    assert(no_template == Err::<(), u8>(23));
+}
+
+#[cfg(verus_keep_ghost)]
+fn wire_invocation_preserves_template_scope_and_the_first_observation() {
+    use policy::invocation_query::admit_wire_request;
+
+    let request = 7u8;
+    let scope = 11u8;
+    let config = 13u8;
+    let sealed = |seen: &u8| -> (out: Result<(), u8>)
+        requires *seen == request, ensures out == Ok::<(), u8>(()),
+    { Ok(()) };
+    let short = |seen: &u8| -> (out: Result<(Vec<String>, Option<i64>), u8>)
+        requires *seen == config,
+        ensures out is Ok && out->Ok_0.0.len() == 1
+            && out->Ok_0.0@[0]@ == "runner"@ && out->Ok_0.1 == Some(5i64),
+    {
+        let mut argv = Vec::new();
+        argv.push("runner".to_string());
+        Ok((argv, Some(5)))
+    };
+    let suffix = |seen: &u8, version: Option<i64>| -> (args: Vec<String>)
+        requires *seen == scope && version == Some(5i64),
+        ensures args.len() == 1 && args@[0]@ == "--collect"@,
+    {
+        let mut args = Vec::new();
+        args.push("--collect".to_string());
+        args
+    };
+    let bad_entry = |seen: &u8, args: &Vec<String>| -> (out: Result<(), u8>)
+        requires *seen == request && args.len() == 2
+            && args@[0]@ == "runner"@ && args@[1]@ == "--collect"@,
+        ensures out == Err::<(), u8>(29),
+    { Err(29) };
+    let entry = |seen: &u8, args: &Vec<String>| -> (out: Result<(), u8>)
+        requires *seen == request && args.len() == 2
+            && args@[0]@ == "runner"@ && args@[1]@ == "--collect"@,
+        ensures out == Ok::<(), u8>(()),
+    { Ok(()) };
+    let no_preparation = |_: &u8, _: &u8| -> Result<(), u8>
+        requires false, { panic!() };
+    let bad_preparation = |seen: &u8, cfg: &u8| -> (out: Result<(), u8>)
+        requires *seen == request && *cfg == config,
+        ensures out == Err::<(), u8>(31),
+    { Err(31) };
+
+    let rejected_entry = admit_wire_request(
+        &request, &config, Some(&scope), sealed, short, suffix, bad_entry, no_preparation,
+    );
+    assert(rejected_entry == Err::<(), u8>(29));
+    let rejected_preparation = admit_wire_request(
+        &request, &config, Some(&scope), sealed, short, suffix, entry, bad_preparation,
+    );
+    assert(rejected_preparation == Err::<(), u8>(31));
+
+    let no_version = |seen: &u8| -> (out: Result<(Vec<String>, Option<i64>), u8>)
+        requires *seen == config,
+        ensures out is Ok && out->Ok_0.0.len() == 1
+            && out->Ok_0.0@[0]@ == "runner"@ && out->Ok_0.1 is None,
+    {
+        let mut argv = Vec::new();
+        argv.push("runner".to_string());
+        Ok((argv, None))
+    };
+    let no_suffix = |_: &u8, _: Option<i64>| -> Vec<String>
+        requires false, { panic!() };
+    let plain_entry = |seen: &u8, args: &Vec<String>| -> (out: Result<(), u8>)
+        requires *seen == request && args.len() == 1 && args@[0]@ == "runner"@,
+        ensures out == Ok::<(), u8>(()),
+    { Ok(()) };
+    let accepted = admit_wire_request(
+        &request, &config, None, sealed, no_version, no_suffix, plain_entry, no_preparation,
+    );
+    assert(accepted == Ok::<(), u8>(()));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn request_header_selector_and_profile_precedence() {
     proof { reveal_strlit("local"); reveal_strlit("ci"); reveal_strlit("other");
