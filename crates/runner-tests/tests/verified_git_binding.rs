@@ -1047,7 +1047,7 @@ fn expect_reference_index<R: policy::BindingReferenceRows>(rows: &R, id: &str, e
 
 #[cfg(verus_keep_ghost)]
 fn historical_links_return_original_rows_and_first_error() {
-    use policy::historical_rows;
+    use policy::{BindingReferenceRows, historical_rows};
     let mut tools = ReferenceIds(Vec::new());
     tools.0.push(None);
     tools.0.push(Some("git"));
@@ -1100,6 +1100,36 @@ fn historical_links_return_original_rows_and_first_error() {
         }
     }
     let ambiguous = historical_rows(Some("git"),Some(&tools),Some("exe"),Some(&inputs));
+    proof {
+        let tool = Some("git");
+        let tool_rows = Some(&tools);
+        let input = Some("exe");
+        let input_rows = Some(&inputs);
+        assert(policy::unique_binding_reference_index(tool_rows.unwrap(),tool.unwrap(),1));
+        assert(policy::binding_reference_matches(input_rows.unwrap(),0,input.unwrap()));
+        match ambiguous {
+            Ok((_, index)) => {
+                assert(policy::historical_result(input,input_rows,Ok(index)));
+                assert(!policy::unique_binding_reference_index(input_rows.unwrap(),input.unwrap(),index as int));
+                assert(false);
+            },
+            Err(error) => {
+                // The single matching tool can be neither absent nor ambiguous.
+                assert(!policy::historical_result(tool,tool_rows,Err(error))) by {
+                    assert(policy::binding_reference_matches(tool_rows.unwrap(),1,tool.unwrap()));
+                    assert forall|i:int,j:int| 0 <= i < j < tool_rows.unwrap().count() implies
+                        !(#[trigger] policy::binding_reference_matches(tool_rows.unwrap(),i,tool.unwrap())
+                          && #[trigger] policy::binding_reference_matches(tool_rows.unwrap(),j,tool.unwrap())) by {
+                        let other = if i == 1 { j } else { i };
+                        assert(other != 1);
+                        assert(!policy::binding_reference_matches(tool_rows.unwrap(),other,tool.unwrap()));
+                    }
+                };
+                assert(policy::historical_result(input,input_rows,Err(error)));
+                assert(error == "ambiguous historical reference");
+            },
+        }
+    }
     assert(ambiguous == Err::<(usize,usize),&str>("ambiguous historical reference"));
     tools.0.push(None);
     tools.0.push(Some("git"));
@@ -1145,7 +1175,41 @@ fn binding_passes_distinct_tool_and_input_indices() {
     let link = policy::BindingLink {
         fields: 3, tool: Some(Some("git")), input: Some(Some("file")), guard: true,
     };
+    let ghost observed_link = Some(link);
     let selected = policy::binding_rows(Ok(()), 5, Some(link), Some(&tools), Some(&files));
+    proof {
+        let tool_rows = Some(&tools);
+        let input_rows = Some(&files);
+        let tool = observed_link.unwrap().tool.unwrap();
+        let input = observed_link.unwrap().input.unwrap();
+        assert(policy::binding_link_valid(5, observed_link.unwrap()));
+        assert(policy::binding_text_present(tool) && policy::binding_text_present(input));
+        assert(policy::unique_binding_reference_index(tool_rows.unwrap(),tool.unwrap(),1));
+        assert(policy::unique_binding_reference_index(input_rows.unwrap(),input.unwrap(),0));
+        match selected {
+            Err(error) => {
+                assert(!policy::reference_result(tool_rows,tool,"tool",Err(error))) by {
+                    if policy::reference_result(tool_rows,tool,"tool",Err(error)) {
+                        assert(!policy::unique_binding_reference_index(tool_rows.unwrap(),tool.unwrap(),1));
+                    }
+                };
+                assert(!policy::reference_result(input_rows,input,"input",Err(error))) by {
+                    if policy::reference_result(input_rows,input,"input",Err(error)) {
+                        assert(!policy::unique_binding_reference_index(input_rows.unwrap(),input.unwrap(),0));
+                    }
+                };
+                assert(false);
+            },
+            Ok((tool_index, input_index)) => {
+                assert(input_index is Some);
+                assert(policy::reference_result(tool_rows,tool,"tool",Ok(tool_index)));
+                assert(policy::reference_result(input_rows,input,"input",Ok(input_index.unwrap())));
+                assert(policy::binding_reference_matches(tool_rows.unwrap(),tool_index as int,tool.unwrap()));
+                assert(policy::binding_reference_matches(input_rows.unwrap(),input_index.unwrap() as int,input.unwrap()));
+                assert(tool_index == 1 && input_index == Some(0usize));
+            },
+        }
+    }
     assert(selected == Ok::<(usize, Option<usize>), String>((1usize, Some(0usize))));
 }
 
