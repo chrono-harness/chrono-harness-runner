@@ -363,8 +363,5 @@ pub(super) fn serve(input: impl Read, mut output: impl Write) -> Result<(), Stri
             )?;
         }
     }
-    output
-        .write_all(b"null")
-        .and_then(|_| output.flush())
-        .map_err(|e| e.to_string())
+    crate::publication::write_output(&mut output, b"null").map_err(|(error, _)| error.to_string())
 }
