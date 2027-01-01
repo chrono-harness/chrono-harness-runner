@@ -10,6 +10,13 @@ bad_producer() {
     exit 2
 }
 
+# Only the coordinator opts into caller-managed Cargo scratch. Never take
+# scripts, command arguments or cleanup policy from a handed-off checkout.
+incremental=no
+if [ "$#" = 2 ] && [ "$1" = --cargo-incremental ]; then
+    case $2 in /*) incremental=yes; shift ;; *) bad_target ;; esac
+fi
+
 # Only the main checkout binds a tool. Scheduled runs have no mise on PATH.
 [ "$#" = 1 ] || bad_target
 root=$(pwd -P) || bad_target
@@ -71,3 +78,79 @@ fi
 cd -P "$1" && [ "$(pwd -P)" = "$1" ] || bad_target
 command "$producer" native-scratch maintain-legacy 86400 || exit "$?"
 command "$producer" native-scratch maintain 86400
+
+[ "$incremental" = yes ] || exit 0
+
+physical_id() {
+    case $platform in
+        'Darwin arm64') command stat -f %d:%i "$1" ;;
+        'Linux x86_64') command stat -c %d:%i "$1" ;;
+    esac
+}
+
+# Worktree excludes active checkouts and holds both leases. Additional
+# readers, nested repositories, links and recent writes veto this cache.
+reclaim_incremental() (
+    checkout=$1
+    cache=$2
+    dir=$cache/debug/incremental
+    command test -d "$dir" || exit 0
+    (cd -P "$dir" && [ "$(pwd -P)" = "$checkout/$dir" ]) || bad_target
+    origin=$(physical_id .)
+    identity=$(physical_id "$dir")
+    [ "${origin%:*}" = "${identity%:*}" ] || exit 0
+    for marker in "$cache/CACHEDIR.TAG" "$cache/debug/.cargo-lock"; do
+        command test -f "$marker" || exit 0
+        if command test -L "$marker"; then exit 0; fi
+    done
+    case $platform in
+        'Darwin arm64') tag=$(command shasum -a 256 "$cache/CACHEDIR.TAG") ;;
+        'Linux x86_64') tag=$(command sha256sum "$cache/CACHEDIR.TAG") ;;
+    esac
+    # Exact Cargo cache signature and producer, including its explanatory lines.
+    [ "${tag%% *}" = 6d9d1d216e0f83abc5e5662ca62c92b4f23009466b54fa27321a69acdb778bb2 ] || exit 0
+    owner=$(command git -C "$dir" rev-parse --show-toplevel)
+    [ "$owner" = "$checkout" ] || exit 0
+    tracked=$(command git --literal-pathspecs ls-files --cached --with-tree=HEAD -- "$dir")
+    [ -z "$tracked" ] || exit 0
+    # Include Cargo's build lock files and executables in the reader check.
+    result=0
+    readers=$(command lsof -nP +D "$cache/debug" 2>&1) || result=$?
+    if [ "$result" = 0 ]; then exit 0; fi
+    if [ "$result" != 1 ] || [ -n "$readers" ]; then
+        printf '%s\n' 'cannot verify Cargo readers' >&2
+        exit 2
+    fi
+    cd -P "$dir" && [ "$(pwd -P)" = "$checkout/$dir" ] || bad_target
+    veto=$(command find . -xdev \( -type l -o -name .git -o ! -mmin +1440 -o ! -cmin +1440 \) -print)
+    [ -z "$veto" ] || exit 0
+    [ "$identity" = "$(physical_id .)" ] || bad_target
+    # Never clean the whole target. Failure executables and linked metadata
+    # remain recoverable, as do lock files and any unknown entries.
+    pattern='./[a-zA-Z0-9_]+-[a-z0-9]+/s-[a-z0-9]+-[a-z0-9]+-[a-z0-9]+/([a-z0-9]+[.](o|pre-lto[.]bc)|(dep-graph|query-cache|work-products|thin-lto-past-keys)[.]bin)'
+    case $platform in
+        'Darwin arm64') set -- -E . ;;
+        'Linux x86_64') set -- . -regextype posix-extended ;;
+    esac
+    removed=$(command find "$@" -xdev -type f -links 1 -mmin +1440 -cmin +1440 -regex "$pattern" -delete -print)
+    # The matching alphabet excludes whitespace and glob characters.
+    count=0
+    for file in $removed; do count=$((count + 1)); done
+    printf 'cargo incremental files removed %s in %s\n' "$count" "$cache"
+)
+
+reclaim_incremental "$1" target/native-cargo
+reclaim_incremental "$1" target
+state=.chrono-harness/state
+command test -d "$state" || exit 0
+if command test -L "$state"; then bad_target; fi
+case $platform in
+    'Darwin arm64') set -- "$1" -E "$state" ;;
+    'Linux x86_64') set -- "$1" "$state" -regextype posix-extended ;;
+esac
+linked_root=$1
+shift
+tasks=$(command find "$@" -mindepth 1 -maxdepth 1 -type d -regex '[.]chrono-harness/state/[0-9]+-[a-zA-Z0-9_-]+' -print)
+for task in $tasks; do
+    reclaim_incremental "$linked_root" "$task/target"
+done
