@@ -58,7 +58,7 @@ fn deployed_cargo_sizes() -> [usize; 10] {
 
 // The OS and process adapters execute natively. Keep their exact compiler inputs
 // alongside the shared decision functions and the native command-boundary tests.
-fn checkout_sources() -> [usize; 14] {
+fn checkout_sources() -> [usize; 16] {
     [
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/main.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/github.rs").len() }>(),
@@ -67,6 +67,8 @@ fn checkout_sources() -> [usize; 14] {
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/policy.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/native-check.py").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/native-check.sh").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/maintain-linked.sh").len() }>(),
+        byte_count::<{ include_bytes!("../../../.chrono-harness/ci/tests/maintain-linked.sh").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/test-native-check.py").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/runner-check/src/legacy.rs").len() }>(),
         byte_count::<{ include_bytes!("../../../.chrono-harness/native-commands/src/main.rs").len() }>(),

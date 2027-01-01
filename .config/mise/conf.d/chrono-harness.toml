@@ -178,3 +178,7 @@ run = [
 ]
 
 
+
+[tasks.harness-bind-scratch]
+description = "Bind the installed scratch producer for the maintenance service"
+run = "sh .chrono-harness/maintain-linked.sh --bind"
