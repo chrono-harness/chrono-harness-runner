@@ -481,6 +481,114 @@ fn scoped_invocation_keeps_the_first_error_and_the_same_request() {
     assert(accepted == Ok::<(), u8>(()));
 }
 
+#[cfg(verus_keep_ghost)]
+fn wire_invocation_stops_at_the_seal_or_template_error() {
+    use policy::invocation_query::admit_wire_request;
+
+    let request = 7u8;
+    let config = 11u8;
+    let no_decode = |_: &u8| -> Result<(Vec<String>, Option<i64>), u8>
+        requires false, { panic!() };
+    let no_suffix = |_: &u8, _: Option<i64>| -> Vec<String>
+        requires false, { panic!() };
+    let no_entry = |_: &u8, _: &Vec<String>| -> Result<(), u8>
+        requires false, { panic!() };
+    let no_preparation = |_: &u8, _: &u8| -> Result<(), u8>
+        requires false, { panic!() };
+    let bad_seal = |seen: &u8| -> (out: Result<(), u8>)
+        requires *seen == request, ensures out == Err::<(), u8>(17),
+    { Err(17) };
+    let sealed = |seen: &u8| -> (out: Result<(), u8>)
+        requires *seen == request, ensures out == Ok::<(), u8>(()),
+    { Ok(()) };
+    let bad_template = |seen: &u8| -> (out: Result<(Vec<String>, Option<i64>), u8>)
+        requires *seen == config, ensures out is Err && out->Err_0 == 23u8,
+    { Err(23) };
+
+    let no_seal = admit_wire_request(
+        &request, &config, Some(&request), bad_seal, no_decode, no_suffix, no_entry, no_preparation,
+    );
+    assert(no_seal == Err::<(), u8>(17));
+    let no_template = admit_wire_request(
+        &request, &config, Some(&request), sealed, bad_template, no_suffix, no_entry, no_preparation,
+    );
+    assert(no_template == Err::<(), u8>(23));
+}
+
+#[cfg(verus_keep_ghost)]
+fn wire_invocation_preserves_template_scope_and_the_first_observation() {
+    use policy::invocation_query::admit_wire_request;
+
+    let request = 7u8;
+    let scope = 11u8;
+    let config = 13u8;
+    let sealed = |seen: &u8| -> (out: Result<(), u8>)
+        requires *seen == request, ensures out == Ok::<(), u8>(()),
+    { Ok(()) };
+    let short = |seen: &u8| -> (out: Result<(Vec<String>, Option<i64>), u8>)
+        requires *seen == config,
+        ensures out is Ok && out->Ok_0.0.len() == 1
+            && out->Ok_0.0@[0]@ == "runner"@ && out->Ok_0.1 == Some(5i64),
+    {
+        let mut argv = Vec::new();
+        argv.push("runner".to_string());
+        Ok((argv, Some(5)))
+    };
+    let suffix = |seen: &u8, version: Option<i64>| -> (args: Vec<String>)
+        requires *seen == scope && version == Some(5i64),
+        ensures args.len() == 1 && args@[0]@ == "--collect"@,
+    {
+        let mut args = Vec::new();
+        args.push("--collect".to_string());
+        args
+    };
+    let bad_entry = |seen: &u8, args: &Vec<String>| -> (out: Result<(), u8>)
+        requires *seen == request && args.len() == 2
+            && args@[0]@ == "runner"@ && args@[1]@ == "--collect"@,
+        ensures out == Err::<(), u8>(29),
+    { Err(29) };
+    let entry = |seen: &u8, args: &Vec<String>| -> (out: Result<(), u8>)
+        requires *seen == request && args.len() == 2
+            && args@[0]@ == "runner"@ && args@[1]@ == "--collect"@,
+        ensures out == Ok::<(), u8>(()),
+    { Ok(()) };
+    let no_preparation = |_: &u8, _: &u8| -> Result<(), u8>
+        requires false, { panic!() };
+    let bad_preparation = |seen: &u8, cfg: &u8| -> (out: Result<(), u8>)
+        requires *seen == request && *cfg == config,
+        ensures out == Err::<(), u8>(31),
+    { Err(31) };
+
+    let rejected_entry = admit_wire_request(
+        &request, &config, Some(&scope), sealed, short, suffix, bad_entry, no_preparation,
+    );
+    assert(rejected_entry == Err::<(), u8>(29));
+    let rejected_preparation = admit_wire_request(
+        &request, &config, Some(&scope), sealed, short, suffix, entry, bad_preparation,
+    );
+    assert(rejected_preparation == Err::<(), u8>(31));
+
+    let no_version = |seen: &u8| -> (out: Result<(Vec<String>, Option<i64>), u8>)
+        requires *seen == config,
+        ensures out is Ok && out->Ok_0.0.len() == 1
+            && out->Ok_0.0@[0]@ == "runner"@ && out->Ok_0.1 is None,
+    {
+        let mut argv = Vec::new();
+        argv.push("runner".to_string());
+        Ok((argv, None))
+    };
+    let no_suffix = |_: &u8, _: Option<i64>| -> Vec<String>
+        requires false, { panic!() };
+    let plain_entry = |seen: &u8, args: &Vec<String>| -> (out: Result<(), u8>)
+        requires *seen == request && args.len() == 1 && args@[0]@ == "runner"@,
+        ensures out == Ok::<(), u8>(()),
+    { Ok(()) };
+    let accepted = admit_wire_request(
+        &request, &config, None, sealed, no_version, no_suffix, plain_entry, no_preparation,
+    );
+    assert(accepted == Ok::<(), u8>(()));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn request_header_selector_and_profile_precedence() {
     proof { reveal_strlit("local"); reveal_strlit("ci"); reveal_strlit("other");
@@ -939,7 +1047,7 @@ fn expect_reference_index<R: policy::BindingReferenceRows>(rows: &R, id: &str, e
 
 #[cfg(verus_keep_ghost)]
 fn historical_links_return_original_rows_and_first_error() {
-    use policy::historical_rows;
+    use policy::{BindingReferenceRows, historical_rows};
     let mut tools = ReferenceIds(Vec::new());
     tools.0.push(None);
     tools.0.push(Some("git"));
@@ -992,6 +1100,36 @@ fn historical_links_return_original_rows_and_first_error() {
         }
     }
     let ambiguous = historical_rows(Some("git"),Some(&tools),Some("exe"),Some(&inputs));
+    proof {
+        let tool = Some("git");
+        let tool_rows = Some(&tools);
+        let input = Some("exe");
+        let input_rows = Some(&inputs);
+        assert(policy::unique_binding_reference_index(tool_rows.unwrap(),tool.unwrap(),1));
+        assert(policy::binding_reference_matches(input_rows.unwrap(),0,input.unwrap()));
+        match ambiguous {
+            Ok((_, index)) => {
+                assert(policy::historical_result(input,input_rows,Ok(index)));
+                assert(!policy::unique_binding_reference_index(input_rows.unwrap(),input.unwrap(),index as int));
+                assert(false);
+            },
+            Err(error) => {
+                // The single matching tool can be neither absent nor ambiguous.
+                assert(!policy::historical_result(tool,tool_rows,Err(error))) by {
+                    assert(policy::binding_reference_matches(tool_rows.unwrap(),1,tool.unwrap()));
+                    assert forall|i:int,j:int| 0 <= i < j < tool_rows.unwrap().count() implies
+                        !(#[trigger] policy::binding_reference_matches(tool_rows.unwrap(),i,tool.unwrap())
+                          && #[trigger] policy::binding_reference_matches(tool_rows.unwrap(),j,tool.unwrap())) by {
+                        let other = if i == 1 { j } else { i };
+                        assert(other != 1);
+                        assert(!policy::binding_reference_matches(tool_rows.unwrap(),other,tool.unwrap()));
+                    }
+                };
+                assert(policy::historical_result(input,input_rows,Err(error)));
+                assert(error == "ambiguous historical reference");
+            },
+        }
+    }
     assert(ambiguous == Err::<(usize,usize),&str>("ambiguous historical reference"));
     tools.0.push(None);
     tools.0.push(Some("git"));
@@ -1037,7 +1175,42 @@ fn binding_passes_distinct_tool_and_input_indices() {
     let link = policy::BindingLink {
         fields: 3, tool: Some(Some("git")), input: Some(Some("file")), guard: true,
     };
+    let ghost observed_link = Some(link);
     let selected = policy::binding_rows(Ok(()), 5, Some(link), Some(&tools), Some(&files));
+    let ghost observed_selected = selected;
+    proof {
+        let tool_rows = Some(&tools);
+        let input_rows = Some(&files);
+        let tool = observed_link.unwrap().tool.unwrap();
+        let input = observed_link.unwrap().input.unwrap();
+        assert(policy::binding_link_valid(5, observed_link.unwrap()));
+        assert(policy::binding_text_present(tool) && policy::binding_text_present(input));
+        assert(policy::unique_binding_reference_index(tool_rows.unwrap(),tool.unwrap(),1));
+        assert(policy::unique_binding_reference_index(input_rows.unwrap(),input.unwrap(),0));
+        match observed_selected {
+            Err(error) => {
+                assert(!policy::reference_result(tool_rows,tool,"tool",Err(error))) by {
+                    if policy::reference_result(tool_rows,tool,"tool",Err(error)) {
+                        assert(!policy::unique_binding_reference_index(tool_rows.unwrap(),tool.unwrap(),1));
+                    }
+                };
+                assert(!policy::reference_result(input_rows,input,"input",Err(error))) by {
+                    if policy::reference_result(input_rows,input,"input",Err(error)) {
+                        assert(!policy::unique_binding_reference_index(input_rows.unwrap(),input.unwrap(),0));
+                    }
+                };
+                assert(false);
+            },
+            Ok((tool_index, input_index)) => {
+                assert(input_index is Some);
+                assert(policy::reference_result(tool_rows,tool,"tool",Ok(tool_index)));
+                assert(policy::reference_result(input_rows,input,"input",Ok(input_index.unwrap())));
+                assert(policy::binding_reference_matches(tool_rows.unwrap(),tool_index as int,tool.unwrap()));
+                assert(policy::binding_reference_matches(input_rows.unwrap(),input_index.unwrap() as int,input.unwrap()));
+                assert(tool_index == 1 && input_index == Some(0usize));
+            },
+        }
+    }
     assert(selected == Ok::<(usize, Option<usize>), String>((1usize, Some(0usize))));
 }
 

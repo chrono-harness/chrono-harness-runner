@@ -1077,6 +1077,85 @@ fn short_check_keeps_the_published_report_when_the_console_cannot_decode_it() {
         format!("check projection unavailable (exit 0): {description}\nOriginal report: {path}\n")
     );
 
+    let request_bytes = fs::read(
+        host.root()
+            .join(".chrono-harness/state/observations.request.json"),
+    )
+    .unwrap();
+    let request: chrono_harness::wire::Request = chrono_harness::decode(&request_bytes).unwrap();
+    request.validate().unwrap();
+    assert_eq!(request.judge_id, "observations");
+    let judge = &report["judges"][0];
+    assert_eq!(judge["id"], request.judge_id);
+    assert_eq!(judge["request_id"], request.request_id);
+    assert_eq!(judge["process"]["stdin_sha256"], sha256(&request_bytes));
+    assert_eq!(request.canonical().unwrap(), request_bytes);
+
+    let config_bytes = fs::read(host.root().join(&request.config_path)).unwrap();
+    let config: Value = chrono_harness::json(&config_bytes).unwrap();
+    assert_eq!(config["schema_version"], 5);
+    let binding = &request.observations["preparation"];
+    let prepared = &binding["result"]["context"];
+    assert_eq!(prepared["semantic_digest"], request.context.sha256);
+    let context_path = host.root().join(prepared["path"].as_str().unwrap());
+    let context_original = fs::read(&context_path).unwrap();
+    assert_eq!(context_path.canonicalize().unwrap(), request.context.path);
+    assert_eq!(prepared["sha256"], sha256(&context_original));
+    assert_eq!(prepared["raw"], json!(context_original));
+
+    let query = |request: &[u8]| {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let mut child = Command::new(host.root().join(".chrono-harness/bin/chrono-harness"))
+            .current_dir(host.root())
+            .env("CHRONO_CHECK_SOURCE", "local")
+            .arg("check-invocation-v1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(br#"{"mode":"request","request":"#).unwrap();
+        stdin.write_all(request).unwrap();
+        stdin.write_all(br#","config":"#).unwrap();
+        stdin.write_all(&config_bytes).unwrap();
+        stdin.write_all(b"}").unwrap();
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    };
+    let accepted = |output: &std::process::Output| {
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(output.stdout, b"null");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    };
+    let invocation_original = query(&request_bytes);
+    accepted(&invocation_original);
+    let mut wrong = request.clone();
+    let replacement = if request.context.sha256.starts_with('0') {
+        "1"
+    } else {
+        "0"
+    };
+    wrong.context.sha256.replace_range(0..1, replacement);
+    wrong.seal().unwrap();
+    let wrong_bytes = wrong.canonical().unwrap();
+    let invocation_wrong = query(&wrong_bytes);
+    assert_eq!(
+        invocation_wrong.status.code(),
+        Some(2),
+        "{invocation_wrong:?}"
+    );
+    assert!(invocation_wrong.stdout.is_empty());
+    assert_eq!(
+        invocation_wrong.stderr,
+        b"prepared context differs from actual check context\n"
+    );
+    let invocation_restored = query(&request_bytes);
+    accepted(&invocation_restored);
+    assert_eq!(fs::read(&context_path).unwrap(), context_original);
+
     // The second judge fixture supplies no console operation summary.
     install_report_fixture(&mut host, "conflict", &[("first", vec![])]);
     let recovered = run(&host);
@@ -1092,6 +1171,20 @@ fn short_check_keeps_the_published_report_when_the_console_cannot_decode_it() {
     fs::write(evidence.join("fallback.stdout"), stdout).unwrap();
     fs::write(evidence.join("restored.stdout"), recovered).unwrap();
     fs::write(evidence.join("original.json"), original).unwrap();
+    for (name, request, result) in [
+        ("invocation-original", &request_bytes, invocation_original),
+        ("invocation-wrong-context", &wrong_bytes, invocation_wrong),
+        ("invocation-restored", &request_bytes, invocation_restored),
+    ] {
+        fs::write(evidence.join(format!("{name}.request.json")), request).unwrap();
+        fs::write(evidence.join(format!("{name}.stdout")), &result.stdout).unwrap();
+        fs::write(evidence.join(format!("{name}.stderr")), &result.stderr).unwrap();
+        fs::write(
+            evidence.join(format!("{name}.exit")),
+            format!("{}\n", result.status.code().unwrap()),
+        )
+        .unwrap();
+    }
 }
 
 #[test]

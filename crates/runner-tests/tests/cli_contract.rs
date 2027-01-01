@@ -1858,6 +1858,144 @@ fn retained_cli_config() -> Value {
 }
 
 #[test]
+fn wire_invocation_checks_seal_then_template_then_entry_then_preparation() {
+    use chrono_harness::{units::Scope, wire};
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let base_root = root.join("base");
+    fs::create_dir(&base_root).unwrap();
+    fs::write(root.join("chrono-harness"), b"registered entry").unwrap();
+
+    let query = |request: &wire::Request, config: &Value| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
+            .arg("check-invocation-v1")
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(
+            child.stdin.take().unwrap(),
+            &json!({"mode":"request", "request":request, "config":config}),
+        )
+        .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let rejects = |request: &wire::Request, config: &Value, error: &[u8]| {
+        let output = query(request, config);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(output.stderr, error);
+    };
+    let accepts = |request: &wire::Request, config: &Value| {
+        let output = query(request, config);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(output.stdout, b"null");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    };
+
+    let base = "a".repeat(40);
+    let candidate = "b".repeat(40);
+    let mut request: wire::Request = serde_json::from_value(json!({
+        "protocol":"chrono-judge/v1", "request_id":"", "judge_id":"fixture", "mode":"evaluate",
+        "base":{"commit":base,"tree":"c".repeat(40),"root":base_root},
+        "candidate":{"commit":candidate,"tree":"d".repeat(40),"root":root},
+        "delta":[], "registries":{"base":base_root,"candidate":root,"digest":"e".repeat(64)},
+        "context":{"path":root.join("context.json"),"sha256":"f".repeat(64)},
+        "impact":{"seeds":[],"edges":[],"tests":[],"retired_tests":[]}, "prior_results":[],
+        "config_path":".chrono-harness/ci/check.json",
+        "checkout":{"head":candidate,"tracked":[],"untracked":[],"index_flags":[]},
+        "runner":{"path":"chrono-harness","sha256":"e".repeat(64),"version":"0.1.0"},
+        "observations":{"entry":{"cwd":root,"argv":[]}, "preparation":{}}
+    }))
+    .unwrap();
+    let short = retained_cli_config();
+    let mut bad_template = short.clone();
+    bad_template["canonical_check"]["argv"] = json!([false]);
+    rejects(
+        &request,
+        &bad_template,
+        b"E_PROTOCOL: request identity/mode\n",
+    );
+    request.seal().unwrap();
+    rejects(
+        &request,
+        &bad_template,
+        b"invalid type: boolean `false`, expected a string\n",
+    );
+    rejects(
+        &request,
+        &short,
+        b"E_ROUTE_MISSING: canonical argv differs\n",
+    );
+    request.observations["entry"]["argv"] = json!(["chrono-harness", "check"]);
+    request.seal().unwrap();
+    rejects(&request, &short, b"missing short preparation request\n");
+
+    let mut regular = short.clone();
+    regular["schema_version"] = json!(4);
+    accepts(&request, &regular);
+
+    regular["canonical_check"]["argv"] =
+        json!(["chrono-harness", "check", "{base}", "{candidate}"]);
+    request.scope = Some(Scope::Unit {
+        unit: "unit-one".into(),
+    });
+    request.observations["entry"]["argv"] = json!([
+        "chrono-harness",
+        "check",
+        &base,
+        &candidate,
+        "--unit",
+        "unit-one"
+    ]);
+    request.seal().unwrap();
+    accepts(&request, &regular);
+    request.observations["entry"]["argv"][5] = json!("unit-two");
+    request.seal().unwrap();
+    rejects(
+        &request,
+        &regular,
+        b"E_ROUTE_MISSING: canonical argv differs\n",
+    );
+    request.observations["entry"]["argv"][5] = json!("unit-one");
+    request.seal().unwrap();
+    accepts(&request, &regular);
+
+    let manifest = ".chrono-harness/state/manifest.json";
+    request.scope = Some(Scope::Collect {
+        manifest: manifest.into(),
+    });
+    request.observations["entry"]["argv"] = json!(["chrono-harness", "check", "--collect"]);
+    request.seal().unwrap();
+    rejects(&request, &short, b"missing short preparation request\n");
+    let mut non_short = short.clone();
+    non_short["schema_version"] = json!("5");
+    rejects(
+        &request,
+        &non_short,
+        b"E_ROUTE_MISSING: canonical argv differs\n",
+    );
+    request.observations["entry"]["argv"] =
+        json!(["chrono-harness", "check", "--collect", manifest]);
+    request.seal().unwrap();
+    accepts(&request, &non_short);
+    for version in [json!(4), json!(5.0), Value::Null] {
+        non_short["schema_version"] = version;
+        accepts(&request, &non_short);
+    }
+    non_short
+        .as_object_mut()
+        .unwrap()
+        .remove("schema_version")
+        .unwrap();
+    accepts(&request, &non_short);
+}
+
+#[test]
 fn tool_version_requires_one_complete_bounded_request() {
     use std::io::{self, Read, Seek, Write};
 
