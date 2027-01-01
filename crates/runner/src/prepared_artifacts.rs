@@ -1,6 +1,6 @@
 //! Addressed short preparation originals and the selected native upload contract.
 #[cfg(verus_keep_ghost)]
-use super::prepared::Action;
+use super::prepared::{Action, receipt_count};
 #[cfg(verus_keep_ghost)]
 use super::{identifiers, units};
 #[cfg(not(verus_keep_ghost))]
@@ -676,7 +676,7 @@ pub(crate) fn check_binding_policy<A>(
     ensures if requested@ != declared@ || !profile_pair_matches(initial, declared_initial) {
         out matches Err(e) && e@ == "portable preparation profile binding mismatch"@
     } else {
-        (artifacts_match.ensures((), false) && out matches Err(e) && e@ == "producer/upload contract mismatch"@)
+        (artifacts_match.ensures((), false) && (out matches Err(e) && e@ == "producer/upload contract mismatch"@))
             || (artifacts_match.ensures((), true) && if transport is Some && !profile_pair_matches(upload, transport) {
                 out matches Err(e) && e@ == "original upload/transport root mismatch"@
             } else { out == Ok::<(), String>(()) })
@@ -768,9 +768,13 @@ pub(crate) open spec fn receipt_prefix<'a, S, F>(
 {
     if count == 0 { state == origin } else {
         let i = (count - 1) as usize;
-        exists|before: S| #[trigger] check.ensures((before, i, count == rows.len(), &rows[i as int]), Ok(state))
+        exists|before: S| #[trigger] check.ensures((before, i, terminal_receipt(i, rows.len()), &rows[i as int]), Ok(state))
             && receipt_prefix(rows, (count - 1) as nat, origin, before, check)
     }
+}
+
+pub(crate) open spec fn terminal_receipt(index: usize, count: usize) -> bool {
+    index as int + 1 == count as int
 }
 
 pub(crate) open spec fn receipt_in_upload(o: &Original, upload: Option<&str>) -> bool {
@@ -783,8 +787,8 @@ pub(crate) fn check_receipts<'a, S, F>(
 ) -> (out: Result<(), String>)
     where F: Fn(S, usize, bool, &'a Original) -> Result<S, String>,
     requires forall|s: S, i: usize| i < rows.len() && receipt_in_upload(&rows[i as int], upload)
-        ==> #[trigger] check.requires((s, i, i + 1 == rows.len(), &rows[i as int])),
-    ensures if rows.len() != (if local && collect { 2 } else { 1 }) {
+        ==> #[trigger] check.requires((s, i, terminal_receipt(i, rows.len()), &rows[i as int])),
+    ensures if rows.len() != (if local && collect { 2usize } else { 1usize }) {
         out matches Err(e) && e@ == "short producer receipt count mismatch"@
     } else {
         match out {
@@ -792,7 +796,7 @@ pub(crate) fn check_receipts<'a, S, F>(
             Err(e) => exists|i: usize, s: S| i < rows.len()
                 && #[trigger] receipt_prefix(rows, i as nat, reader, s, check) && (
                     if receipt_in_upload(&rows[i as int], upload) {
-                        check.ensures((s, i, i + 1 == rows.len(), &rows[i as int]), Err(e))
+                        check.ensures((s, i, terminal_receipt(i, rows.len()), &rows[i as int]), Err(e))
                     } else { e@ == "acquisition outside selected native upload root"@ }),
         }
     },
@@ -805,19 +809,41 @@ pub(crate) fn check_receipts<'a, S, F>(
     assert(receipt_prefix(rows, 0, reader, state, check));
     while i < rows.len()
         invariant i <= rows.len(), receipt_prefix(rows, i as nat, reader, state, check),
+            rows.len() == (if local && collect { 2usize } else { 1usize }),
             forall|s: S, k: usize| k < rows.len() && receipt_in_upload(&rows[k as int], upload)
-                ==> #[trigger] check.requires((s, k, k + 1 == rows.len(), &rows[k as int])),
+                ==> #[trigger] check.requires((s, k, terminal_receipt(k, rows.len()), &rows[k as int])),
         decreases rows.len() - i,
     {
         let row = &rows[i];
-        if let Some(upload) = upload {
-            if !units::literal_prefix(row.path.as_str().as_bytes(), upload.as_bytes()) {
+        if let Some(dir) = upload {
+            assert(upload == Some(dir));
+            if !units::literal_prefix(row.path.as_str().as_bytes(), dir.as_bytes()) {
+                assert(!receipt_in_upload(row, upload));
+                assert(exists|k: usize, s: S| k < rows.len()
+                    && #[trigger] receipt_prefix(rows, k as nat, reader, s, check)
+                    && !receipt_in_upload(&rows[k as int], upload)) by {
+                    assert(!receipt_in_upload(&rows[i as int], upload));
+                }
                 return Err("acquisition outside selected native upload root".to_owned());
             }
         }
-        let next = check(state, i, i + 1 == rows.len(), row)?;
-        assert(check.ensures((state, i, i + 1 == rows.len(), row), Ok(next)));
+        assert(receipt_in_upload(&rows[i as int], upload));
+        assert(check.requires((state, i, terminal_receipt(i, rows.len()), row)));
+        let last = i + 1 == rows.len();
+        assert(last == terminal_receipt(i, rows.len()));
+        let next = check(state, i, last, row)?;
+        assert(check.ensures((state, i, last, row), Ok(next)));
         assert(receipt_prefix(rows, (i + 1) as nat, reader, next, check)) by {
+            let count = (i + 1) as nat;
+            assert((count - 1) as usize == i);
+            assert((count - 1) as nat == i as nat);
+            assert(exists|before: S| #[trigger] check.ensures(
+                (before, i, terminal_receipt(i, rows.len()), &rows[i as int]), Ok(next),
+            ) && receipt_prefix(rows, i as nat, reader, before, check)) by {
+                assert(check.ensures(
+                    (state, i, terminal_receipt(i, rows.len()), &rows[i as int]), Ok(next),
+                ));
+            }
             reveal_with_fuel(receipt_prefix, 2);
         }
         state = next;
@@ -871,7 +897,7 @@ pub(crate) fn acquisition_checks<Content, Transport>(
         Err(e) => out == Err::<(), String>(e),
         Ok(matches) => (matches && content.ensures((), true) && transport.ensures((), out))
             || ((!matches || content.ensures((), false))
-                && out matches Err(e) && e@ == "original acquisition binding mismatch"@),
+                && (out matches Err(e) && e@ == "original acquisition binding mismatch"@)),
     },
 {
     if !action? || !content() { return Err("original acquisition binding mismatch".to_owned()); }
