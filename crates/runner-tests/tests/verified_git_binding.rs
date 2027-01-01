@@ -445,6 +445,59 @@ fn local_preparation_checks_the_origin_before_reading_registered_files() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn invocation_dispatch_keeps_the_selected_arguments_and_writer(
+    mode: u8, reject: bool, write_fails: bool,
+) {
+    use policy::invocation_query::{Query, dispatch_query};
+
+    let decoded = match mode {
+        0 => Err(11u8),
+        1 => Ok(Query::ScopedRequest { request: 21u8, config: 22u8, admit_entry: false }),
+        2 => Ok(Query::LocalPreparation { request: 31u8 }),
+        3 => Ok(Query::Template {
+            root: 41u8, entry: 42u8, argv: Vec::new(), binding: 43u8,
+        }),
+        4 => Ok(Query::Request { request: 51u8, config: 52u8 }),
+        _ => Ok(Query::Participation { config: 61u8 }),
+    };
+    let scoped = |request: u8, config: u8, admit: bool| -> (out: Result<(), u8>)
+        requires mode == 1, request == 21, config == 22, !admit,
+        ensures out == if reject { Err(17) } else { Ok(()) },
+    { if reject { Err(17) } else { Ok(()) } };
+    let local = |request: u8| -> (out: Result<(), u8>)
+        requires mode == 2, request == 31,
+        ensures out == if reject { Err(17) } else { Ok(()) },
+    { if reject { Err(17) } else { Ok(()) } };
+    let template = |root: u8, entry: u8, argv: Vec<String>, binding: u8| -> (out: Result<(), u8>)
+        requires mode == 3, root == 41, entry == 42, argv@.len() == 0, binding == 43,
+        ensures out == if reject { Err(17) } else { Ok(()) },
+    { if reject { Err(17) } else { Ok(()) } };
+    let wire = |request: u8, config: u8| -> (out: Result<(), u8>)
+        requires mode == 4, request == 51, config == 52,
+        ensures out == if reject { Err(17) } else { Ok(()) },
+    { if reject { Err(17) } else { Ok(()) } };
+    let declare = |config: u8| -> (out: Result<Option<u8>, u8>)
+        requires mode >= 5, config == 61,
+        ensures out == if reject { Err(19) } else { Ok(if mode == 5 { Some(62) } else { None }) },
+    { if reject { Err(19) } else { Ok(if mode == 5 { Some(62) } else { None }) } };
+    let serialize = |writer: u8, action: Option<u8>| -> (out: Result<(), u8>)
+        requires mode >= 5, !reject, writer == 7,
+            action == if mode == 5 { Some(62) } else { None },
+        ensures out == if write_fails { Err(23) } else { Ok(()) },
+    { if write_fails { Err(23) } else { Ok(()) } };
+    let publish = |writer: u8, text: &'static str| -> (out: Result<(), u8>)
+        requires 1 <= mode <= 4, !reject, writer == 7, text@ == "null"@,
+        ensures out == if write_fails { Err(29) } else { Ok(()) },
+    { if write_fails { Err(29) } else { Ok(()) } };
+
+    let out = dispatch_query(decoded, 7u8, scoped, local, template, wire, declare, serialize, publish);
+    assert(out == if mode == 0 { Err(11) }
+        else if reject { Err(if mode >= 5 { 19 } else { 17 }) }
+        else if write_fails { Err(if mode >= 5 { 23 } else { 29 }) }
+        else { Ok(()) });
+}
+
+#[cfg(verus_keep_ghost)]
 fn scoped_invocation_keeps_the_first_error_and_the_same_request() {
     use policy::invocation_query::admit_scoped_request;
 

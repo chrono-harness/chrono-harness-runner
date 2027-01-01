@@ -1869,7 +1869,7 @@ fn wire_invocation_checks_seal_then_template_then_entry_then_preparation() {
     fs::create_dir(&base_root).unwrap();
     fs::write(root.join("chrono-harness"), b"registered entry").unwrap();
 
-    let query_to = |request: &wire::Request, config: &Value, stdout: Stdio| {
+    let run_query = |frame: &Value, stdout: Stdio| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
             .arg("check-invocation-v1")
             .current_dir(&root)
@@ -1878,12 +1878,14 @@ fn wire_invocation_checks_seal_then_template_then_entry_then_preparation() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        serde_json::to_writer(
-            child.stdin.take().unwrap(),
-            &json!({"mode":"request", "request":request, "config":config}),
-        )
-        .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), frame).unwrap();
         child.wait_with_output().unwrap()
+    };
+    let query_to = |request: &wire::Request, config: &Value, stdout: Stdio| {
+        run_query(
+            &json!({"mode":"request", "request":request, "config":config}),
+            stdout,
+        )
     };
     let query = |request: &wire::Request, config: &Value| query_to(request, config, Stdio::piped());
     let rejects = |request: &wire::Request, config: &Value, error: &[u8]| {
@@ -2007,6 +2009,44 @@ fn wire_invocation_checks_seal_then_template_then_entry_then_preparation() {
         .remove("schema_version")
         .unwrap();
     accepts(&request, &non_short);
+
+    let mut template = json!({
+        "mode":"template", "root":root,
+        "entry":{"cwd":root,"argv":["chrono-harness","check",&base,&candidate]},
+        "argv":["chrono-harness","check","{base}","{candidate}"],
+        "binding":{"base":base,"candidate":candidate},
+    });
+    let accepted = |frame: &Value, expected: &[u8]| {
+        let output = run_query(frame, Stdio::piped());
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(output.stdout, expected);
+        assert!(output.stderr.is_empty(), "{output:?}");
+    };
+    accepted(&template, b"null");
+    template["binding"]["base"] = json!(candidate);
+    let denied = run_query(&template, Stdio::piped());
+    assert_eq!(denied.status.code(), Some(2), "{denied:?}");
+    assert!(denied.stdout.is_empty(), "{denied:?}");
+    assert_eq!(denied.stderr, b"E_ROUTE_MISSING: canonical argv differs\n");
+
+    let mut participation = json!({"mode":"participation", "config":short});
+    accepted(&participation, b"null");
+    participation["config"]["canonical_check"]["participation"] = json!({
+        "operation":"worktree.check", "tool":"producer", "argv":["check"],
+    });
+    accepted(
+        &participation,
+        br#"{"operation":"worktree.check","tool":"producer","argv":["check"]}"#,
+    );
+    #[cfg(unix)]
+    {
+        // The declaration error must win before the streaming serializer sees stdout.
+        participation["config"]["canonical_check"]["participation"]["operation"] =
+            json!("prepare.local");
+        let rejected = run_query(&participation, closed_peer_stdio());
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+        assert_eq!(rejected.stderr, b"invalid check input action\n");
+    }
 }
 
 #[test]
@@ -2752,7 +2792,7 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         dir.path().join("chrono-harness"),
     )
     .unwrap();
-    let query = |request: &Value, config: &Value, admit_entry: bool| {
+    let run_query = |frame: &Value| {
         let mut consumer = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
             .arg("check-invocation-v1")
             .current_dir(dir.path())
@@ -2762,17 +2802,16 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        serde_json::to_writer(
-            consumer.stdin.take().unwrap(),
-            &json!({
-                "mode": "scoped-request",
-                "request": request,
-                "config": config,
-                "admit_entry": admit_entry,
-            }),
-        )
-        .unwrap();
+        serde_json::to_writer(consumer.stdin.take().unwrap(), frame).unwrap();
         consumer.wait_with_output().unwrap()
+    };
+    let query = |request: &Value, config: &Value, admit_entry: bool| {
+        run_query(&json!({
+            "mode": "scoped-request",
+            "request": request,
+            "config": config,
+            "admit_entry": admit_entry,
+        }))
     };
     let checked = query(&report["request"], &config, true);
     assert!(
@@ -2783,6 +2822,30 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
     assert_eq!(
         serde_json::from_slice::<Value>(&checked.stdout).unwrap(),
         Value::Null
+    );
+
+    let original = &report["request"]["observations"]["preparation"]["request"];
+    let mut local = json!({"mode":"local-preparation", "request":original});
+    let prepared = run_query(&local);
+    assert_eq!(prepared.status.code(), Some(0), "{prepared:?}");
+    assert_eq!(prepared.stdout, b"null");
+    assert!(prepared.stderr.is_empty(), "{prepared:?}");
+    local["request"]["source"] = json!("ci");
+    local["request"]["host_config"] = json!("../wrong-policy");
+    let rejected = run_query(&local);
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert!(rejected.stdout.is_empty(), "{rejected:?}");
+    assert_eq!(
+        rejected.stderr,
+        b"expected an unprepared local input request\n"
+    );
+    local["request"]["source"] = original["source"].clone();
+    let rejected = run_query(&local);
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert!(rejected.stdout.is_empty(), "{rejected:?}");
+    assert_eq!(
+        rejected.stderr,
+        b"invalid relative path: \"../wrong-policy\"\n"
     );
 
     let rejects = |request: &Value, config: &Value, admit_entry, stderr: &[u8]| {

@@ -209,12 +209,147 @@ pub fn validate_local_preparation<F>(source: &str, has_artifacts: bool, prepared
         Err("expected an unprepared local input request".to_owned())
     }
 }
+
+#[cfg_attr(not(verus_keep_ghost), derive(serde::Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields))]
+pub(crate) enum Query<S, L, P, C, R> {
+    ScopedRequest {
+        request: S,
+        config: C,
+        admit_entry: bool,
+    },
+    LocalPreparation {
+        request: L,
+    },
+    Participation {
+        config: C,
+    },
+    Template {
+        root: P,
+        entry: C,
+        argv: Vec<String>,
+        binding: C,
+    },
+    Request {
+        request: R,
+        config: C,
+    },
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn query_checked<S, L, P, C, R, E, Scoped, Local, Template, Wire>(
+    query: Query<S, L, P, C, R>, scoped: Scoped, local: Local, template: Template, wire: Wire,
+    result: Result<(), E>,
+) -> bool
+    where Scoped: FnOnce(S, C, bool) -> Result<(), E>,
+        Local: FnOnce(L) -> Result<(), E>,
+        Template: FnOnce(P, C, Vec<String>, C) -> Result<(), E>,
+        Wire: FnOnce(R, C) -> Result<(), E>,
+{
+    match query {
+        Query::ScopedRequest { request, config, admit_entry } =>
+            scoped.ensures((request, config, admit_entry), result),
+        Query::LocalPreparation { request } => local.ensures((request,), result),
+        Query::Participation { .. } => false,
+        Query::Template { root, entry, argv, binding } =>
+            template.ensures((root, entry, argv, binding), result),
+        Query::Request { request, config } => wire.ensures((request, config), result),
+    }
+}
+
+// Keep the original output handle out of admission. It belongs to exactly one
+// output operation, selected by the decoded query and the first result.
+pub(crate) fn dispatch_query<S, L, P, C, R, W, A, E, Scoped, Local, Template, Wire,
+    Declare, Serialize, Publish>(
+    decoded: Result<Query<S, L, P, C, R>, E>, output: W,
+    scoped: Scoped, local: Local, template: Template, wire: Wire,
+    declare: Declare, serialize: Serialize, publish: Publish,
+) -> (out: Result<(), E>)
+    where Scoped: FnOnce(S, C, bool) -> Result<(), E>,
+        Local: FnOnce(L) -> Result<(), E>,
+        Template: FnOnce(P, C, Vec<String>, C) -> Result<(), E>,
+        Wire: FnOnce(R, C) -> Result<(), E>,
+        Declare: FnOnce(C) -> Result<Option<A>, E>,
+        Serialize: FnOnce(W, Option<A>) -> Result<(), E>,
+        Publish: FnOnce(W, &'static str) -> Result<(), E>,
+    requires
+        match decoded {
+            Err(_) => true,
+            Ok(query) => match query {
+                Query::ScopedRequest { request, config, admit_entry } =>
+                    scoped.requires((request, config, admit_entry)),
+                Query::LocalPreparation { request } => local.requires((request,)),
+                Query::Participation { config } => declare.requires((config,))
+                    && forall|action: Option<A>|
+                        #[trigger] declare.ensures((config,), Ok(action))
+                        ==> serialize.requires((output, action)),
+                Query::Template { root, entry, argv, binding } =>
+                    template.requires((root, entry, argv, binding)),
+                Query::Request { request, config } => wire.requires((request, config)),
+            },
+        },
+        decoded is Ok
+            && query_checked(decoded->Ok_0, scoped, local, template, wire, Ok::<(), E>(()))
+            ==> publish.requires((output, "null")),
+    ensures match decoded {
+        Err(error) => out == Err::<(), E>(error),
+        Ok(query) => match query {
+            Query::Participation { config } => exists|action: Result<Option<A>, E>|
+                #[trigger] declare.ensures((config,), action) && match action {
+                    Ok(action) => serialize.ensures((output, action), out),
+                    Err(error) => out == Err::<(), E>(error),
+                },
+            _ => exists|checked: Result<(), E>|
+                #[trigger] query_checked(query, scoped, local, template, wire, checked)
+                && match checked {
+                    Ok(()) => publish.ensures((output, "null"), out),
+                    Err(error) => out == Err::<(), E>(error),
+                },
+        },
+    },
+{
+    let query = decoded?;
+    let ghost selected = query;
+    let checked = match query {
+        Query::ScopedRequest { request, config, admit_entry } => {
+            let ghost args = (request, config, admit_entry);
+            let result = scoped(request, config, admit_entry);
+            assert(scoped.ensures(args, result));
+            result
+        },
+        Query::LocalPreparation { request } => {
+            let ghost args = (request,);
+            let result = local(request);
+            assert(local.ensures(args, result));
+            result
+        },
+        Query::Participation { config } => {
+            let ghost args = (config,);
+            let action = declare(config);
+            assert(declare.ensures(args, action));
+            return serialize(output, action?);
+        },
+        Query::Template { root, entry, argv, binding } => {
+            let ghost args = (root, entry, argv, binding);
+            let result = template(root, entry, argv, binding);
+            assert(template.ensures(args, result));
+            result
+        },
+        Query::Request { request, config } => {
+            let ghost args = (request, config);
+            let result = wire(request, config);
+            assert(wire.ensures(args, result));
+            result
+        },
+    };
+    assert(query_checked(selected, scoped, local, template, wire, checked));
+    checked?;
+    publish(output, "null")
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
 use crate::wire::Request;
-#[cfg(not(verus_keep_ghost))]
-use serde::Deserialize;
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
@@ -224,40 +359,21 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize)]
-#[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
-enum Query {
-    ScopedRequest {
-        request: Box<crate::Request>,
-        config: Value,
-        admit_entry: bool,
-    },
-    LocalPreparation {
-        request: Box<crate::prepared::InputRequest>,
-    },
-    Participation {
-        config: Value,
-    },
-    Template {
-        root: PathBuf,
-        entry: Value,
-        argv: Vec<String>,
-        binding: Value,
-    },
-    Request {
-        request: Box<Request>,
-        config: Value,
-    },
-}
-#[cfg(not(verus_keep_ghost))]
-pub(super) fn serve(input: impl Read, mut output: impl Write) -> Result<(), String> {
-    let query: Query = serde_json::from_reader(input).map_err(|e| e.to_string())?;
-    match query {
-        Query::ScopedRequest {
-            request,
-            config,
-            admit_entry,
-        } => {
+pub(super) fn serve(input: impl Read, output: impl Write) -> Result<(), String> {
+    let query: Result<
+        Query<
+            Box<crate::Request>,
+            Box<crate::prepared::InputRequest>,
+            PathBuf,
+            Value,
+            Box<Request>,
+        >,
+        String,
+    > = serde_json::from_reader(input).map_err(|error| error.to_string());
+    dispatch_query(
+        query,
+        output,
+        |request, config, admit_entry| {
             let short = config["schema_version"] == 5;
             let argv = scoped_request_argv(
                 request.base.as_deref(),
@@ -303,30 +419,20 @@ pub(super) fn serve(input: impl Read, mut output: impl Write) -> Result<(), Stri
                         &request.observations["preparation"],
                     )
                 },
-            )?;
-        }
-        Query::LocalPreparation { request } => {
+            )
+        },
+        |request| {
             validate_local_preparation(
                 &request.source,
                 request.native_artifacts.is_some(),
                 request.prepared.is_some(),
                 || request.validate(),
-            )?;
-        }
-        Query::Participation { config } => {
-            let declaration = crate::prepared::declaration(&config)?;
-            return serde_json::to_writer(&mut output, &declaration.participation)
-                .map_err(|error| error.to_string());
-        }
-        Query::Template {
-            root,
-            entry,
-            argv,
-            binding,
-        } => {
-            crate::resolve_invocation(&root, &entry, &argv, &binding)?;
-        }
-        Query::Request { request, config } => {
+            )
+        },
+        |root, entry, argv, binding| {
+            crate::resolve_invocation(&root, &entry, &argv, &binding).map(|_| ())
+        },
+        |request, config| {
             admit_wire_request(
                 request.as_ref(),
                 &config,
@@ -360,8 +466,15 @@ pub(super) fn serve(input: impl Read, mut output: impl Write) -> Result<(), Stri
                         &request.observations["preparation"],
                     )
                 },
-            )?;
-        }
-    }
-    crate::publication::write_output(&mut output, b"null").map_err(|(error, _)| error.to_string())
+            )
+        },
+        |config| crate::prepared::declaration(&config).map(|declaration| declaration.participation),
+        |mut output, participation| {
+            serde_json::to_writer(&mut output, &participation).map_err(|error| error.to_string())
+        },
+        |mut output, text| {
+            crate::publication::write_output(&mut output, text.as_bytes())
+                .map_err(|(error, _)| error.to_string())
+        },
+    )
 }
