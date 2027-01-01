@@ -132,7 +132,14 @@ reclaim_incremental() (
         'Darwin arm64') set -- -E . ;;
         'Linux x86_64') set -- . -regextype posix-extended ;;
     esac
-    removed=$(command find "$@" -xdev -type f -links 1 -mmin +1440 -cmin +1440 -regex "$pattern" -delete -print)
+    set -- "$@" -xdev -type f -links 1 -mmin +1440 -cmin +1440 -regex "$pattern"
+    removed=$(command find "$@" -delete -print)
+    # BSD find can print a match even when unlink failed.
+    remaining=$(command find "$@" -print)
+    if [ -n "$remaining" ]; then
+        printf '%s\n' 'incremental files remain after cleanup' >&2
+        exit 2
+    fi
     # The matching alphabet excludes whitespace and glob characters.
     count=0
     for file in $removed; do count=$((count + 1)); done
