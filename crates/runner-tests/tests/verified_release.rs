@@ -996,6 +996,62 @@ fn incorrect_receipt_count_never_reads_the_producer(original: policy::prepared_a
     assert(missing_ci is Err && missing_ci->Err_0@ == "short producer receipt count mismatch"@);
 }
 
+#[cfg(verus_keep_ghost)]
+fn preparation_profile_binding_blocks_unregistered_unit_loading() {
+    use policy::prepared::admit_preparation_profile;
+    let out = admit_preparation_profile(true, true, None, Some("policy"), "policy",
+        || -> Result<bool, String> requires false, { panic!() });
+    assert(out is Err && out->Err_0@
+        == "short scoped profile requires matching registration_config and bound facts_config"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn producer_first_failure_prevents_handoff_and_final_validation(inputs: &policy::prepared::Inputs) {
+    use policy::prepared::{Action, acquire_prepared, first_producer};
+    use policy::prepared_artifacts::Original;
+    let out = acquire_prepared(19u8, inputs, true, true, Ok(()),
+        |request: &u8| -> (out: Result<(), String>)
+            requires *request == 19, ensures out == Ok::<(), String>(()), { Ok(()) },
+        |action: &Action, request: &u8| -> (out: Result<(u16, Original), String>)
+            requires action == &inputs.local, *request == 19,
+            ensures out is Err && out->Err_0@ == "first producer refused"@,
+        { Err("first producer refused".to_owned()) },
+        |_: u8, _: u16| -> (out: u8) requires false, ensures false, { panic!() });
+    assert(first_producer(inputs, true) == Some(&inputs.local));
+    assert(out is Err && out->Err_0@ == "first producer refused"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn denied_preparation_length_blocks_open_and_completion(bytes: &[u8])
+    requires bytes.len() == 129,
+{
+    use policy::prepared::write_preparation;
+    let path = 17u8;
+    let out = write_preparation(&path, bytes, Ok(Some(9u8)),
+        |owner: &u8, length: u64| -> (out: Result<(), String>)
+            requires *owner == 9, length == 129,
+            ensures out is Err && out->Err_0@ == "preparation capacity denied"@,
+        { Err("preparation capacity denied".to_owned()) },
+        |_: &u8, _: &[u8]| -> Result<(), String> requires false, { panic!() },
+        |_: u8, _: &[u8]| -> Result<(), String> requires false, { panic!() });
+    assert(out is Err && out->Err_0@ == "preparation capacity denied"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn producer_receipt_failure_precedes_transport_and_decode(stdout: &[u8]) {
+    use policy::prepared::finish_producer;
+    use policy::prepared_artifacts::Original;
+    let out = finish_producer(&7u8, stdout,
+        || -> (out: Result<Original, String>)
+            ensures out is Err && out->Err_0@ == "receipt write refused"@,
+        { Err("receipt write refused".to_owned()) },
+        || -> bool requires false, { panic!() },
+        |_: &Original| -> String requires false, { panic!() },
+        |_: &[u8], _: &Original| -> Result<u8, String> requires false, { panic!() },
+        |_: &u8, _: &u8, _: &Original| -> Result<(), String> requires false, { panic!() });
+    assert(out is Err && out->Err_0@ == "receipt write refused"@);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn operation_directories_accept_each_eligible_execution_once() {
     use policy::DirectoryExecution::*;

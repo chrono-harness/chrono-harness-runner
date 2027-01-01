@@ -27,9 +27,16 @@ fn main() {
         "inert authentication fixture λ"
     );
     assert!(std::env::var_os("CHRONO_TEST_AUTHENTICATION_ABSENT").is_none());
-    if std::env::args().nth(1).as_deref() == Some("version") {
-        println!("prepared-producer 0.1.0");
-        return;
+    match std::env::args().nth(1).as_deref() {
+        Some("version") => {
+            println!("prepared-producer 0.1.0");
+            return;
+        }
+        Some("version-ci") => {
+            println!("prepared-producer-ci 0.1.0");
+            return;
+        }
+        _ => {}
     }
     if std::env::args()
         .nth(1)
@@ -78,11 +85,27 @@ fn main() {
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input).unwrap();
     let request: Value = serde_json::from_slice(&input).unwrap();
-    let report_path = ".chrono-harness/state/preparation/producer-report.json";
-    let report = serde_json::to_vec(&json!({
-        "current_observation": {"producer": true}
-    }))
-    .unwrap();
+    let mut observation = json!({"producer": true});
+    let mut scope = Value::Null;
+    let report_path = match std::env::args().nth(1).as_deref() {
+        Some("collect-local") => {
+            assert_eq!(request["selection"]["kind"], "collect");
+            assert!(request["prepared"].is_null());
+            observation["owner"] = json!("local");
+            scope = json!({"kind":"collect","manifest":".chrono-harness/state/manifest.json"});
+            ".chrono-harness/state/preparation/collection-local.json"
+        }
+        Some("collect-ci") => {
+            assert_eq!(request["selection"]["kind"], "collect");
+            assert_eq!(request["source"], "local");
+            assert_eq!(request["prepared"]["evidence"]["current_observation"]["owner"], "local");
+            observation["owner"] = json!("ci");
+            scope = request["prepared"]["scope"].clone();
+            ".chrono-harness/state/preparation/collection-ci.json"
+        }
+        _ => ".chrono-harness/state/preparation/producer-report.json",
+    };
+    let report = serde_json::to_vec(&json!({"current_observation": observation})).unwrap();
     let root = request["host_root"].as_str().unwrap();
     let report_file = std::path::Path::new(root).join(report_path);
     std::fs::create_dir_all(report_file.parent().unwrap()).unwrap();
@@ -97,9 +120,9 @@ fn main() {
         "candidate": "b".repeat(40),
         "initial": false,
         "context": Value::Null,
-        "scope": Value::Null,
+        "scope": scope,
         "evidence": {
-            "current_observation": {"producer": true},
+            "current_observation": observation,
             "report_path": report_path,
             "report_sha256": report_sha256,
         },

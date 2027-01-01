@@ -1777,10 +1777,15 @@ fn retained_reference_cli_subprocess_helper() {
 
 #[cfg(not(verus_keep_ghost))]
 fn run_retained_cli_child(root: &Path, source: &str) -> Value {
+    run_preparation_helper(root, source, "retained_reference_cli_subprocess_helper")
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn run_preparation_helper(root: &Path, source: &str, helper: &str) -> Value {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "retained_reference_cli_subprocess_helper",
+            helper,
             "--ignored",
             "--nocapture",
         ])
@@ -1801,6 +1806,129 @@ fn run_retained_cli_child(root: &Path, source: &str) -> Value {
         .find_map(|line| line.strip_prefix("CHRONO_CLI_HELPER_RESULT:"))
         .expect("CLI helper result");
     serde_json::from_str(line).unwrap()
+}
+
+#[test]
+#[ignore]
+fn collect_preparation_subprocess_helper() {
+    use chrono_harness::prepared::{Selection, prepare};
+    let root = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let observed = match prepare(&root, Selection::Collect) {
+        Ok((request, result, binding)) => json!({"request":request,"result":result,"binding":binding}),
+        Err(error) => json!({"error":error}),
+    };
+    println!("CHRONO_CLI_HELPER_RESULT:{observed}");
+}
+
+#[test]
+fn collection_preparation_retains_the_two_original_requests_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let host = ".chrono-harness/config.json";
+    let selected = ".chrono-harness/ci/check.json";
+    fs::create_dir_all(root.join(".chrono-harness/ci")).unwrap();
+    let mut config = retained_cli_config();
+    config["canonical_check"]["inputs"]["local"]["argv"] = json!(["collect-local"]);
+    let profile = json!({
+        "schema":"chrono-ci-check/v3",
+        "policy":{"registration_config":host,"facts_config":host},
+    });
+    let write = |path: &str, v: &Value| fs::write(root.join(path), serde_json::to_vec(v).unwrap()).unwrap();
+    write(host, &config);
+    write(selected, &profile);
+    let prepare = |source| run_preparation_helper(&root, source, "collect_preparation_subprocess_helper");
+    let absent = prepare("wrong");
+    assert_eq!(absent["error"], "CHRONO_CHECK_SOURCE must be local or ci");
+    assert!(!root.join(".chrono-harness/state/preparation").exists());
+
+    let mut wrong_profile = profile.clone();
+    wrong_profile["policy"]["facts_config"] = json!(".chrono-harness/nearby.json");
+    write(selected, &wrong_profile);
+    assert_eq!(
+        prepare("local")["error"],
+        "short scoped profile requires matching registration_config and bound facts_config",
+    );
+    assert!(!root.join(".chrono-harness/state/preparation").exists());
+    write(selected, &profile);
+    assert_eq!(
+        prepare("local")["error"],
+        "collection requires the registered CI producer binding",
+    );
+    let originals = || {
+        fs::read_dir(root.join(".chrono-harness/state/preparation")).unwrap()
+            .filter_map(|entry| {
+                let path = entry.unwrap().path();
+                path.file_name().unwrap().to_str().unwrap().starts_with("acquisition-").then_some(path)
+            })
+            .collect::<Vec<_>>()
+    };
+    let incomplete = originals();
+    assert_eq!(incomplete.len(), 1);
+    let receipt: Value = serde_json::from_slice(&fs::read(&incomplete[0]).unwrap()).unwrap();
+    assert_eq!(receipt["action"]["operation"], "prepare.local");
+    assert!(receipt["request"]["prepared"].is_null());
+
+    let mut ci_tool = config["tools"][1].clone();
+    ci_tool["id"] = json!("producer-ci");
+    ci_tool["version_argv"] = json!(["version-ci"]);
+    config["tools"].as_array_mut().unwrap().push(ci_tool);
+    config["canonical_check"]["inputs"]["ci"] = json!({
+        "operation":"prepare.ci","tool":"producer-ci","argv":["collect-ci"],
+    });
+    write(host, &config);
+    let completed = prepare("local");
+    assert!(completed.get("error").is_none(), "{completed}");
+    let binding = &completed["binding"];
+    assert_eq!(binding["request"], completed["request"]);
+    assert_eq!(binding["result"], completed["result"]);
+    let addresses = binding["receipts"].as_array().unwrap();
+    assert_eq!(addresses.len(), 2);
+    let read_receipt = |address: &Value| {
+        let bytes = fs::read(root.join(address["path"].as_str().unwrap())).unwrap();
+        assert_eq!(address["sha256"], chrono_harness::sha256(&bytes));
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let first = read_receipt(&addresses[0]);
+    let last = read_receipt(&addresses[1]);
+    assert_eq!(first["action"]["operation"], "prepare.local");
+    assert_eq!(last["action"]["operation"], "prepare.ci");
+    assert_eq!(first["tool"]["version"]["stdout"], "prepared-producer 0.1.0\n");
+    assert_eq!(last["tool"]["version"]["stdout"], "prepared-producer-ci 0.1.0\n");
+    assert!(first["request"]["prepared"].is_null());
+    let result = |receipt: &Value| {
+        let raw: Vec<u8> = serde_json::from_value(receipt["process"]["stdout_bytes"].clone()).unwrap();
+        serde_json::from_slice::<Value>(&raw).unwrap()
+    };
+    assert_eq!(last["request"]["prepared"], result(&first));
+    assert_eq!(last["request"], completed["request"]);
+    assert_eq!(result(&last), completed["result"]);
+    assert_eq!(originals().len(), 3);
+}
+
+#[test]
+fn preparation_retention_preserves_payload_and_rejects_symlink_parent() {
+    use chrono_harness::prepared::{retain, retain_bytes, retain_directory};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let preparation = ".chrono-harness/state/preparation";
+    let other = root.join("unselected");
+    fs::create_dir_all(root.join(".chrono-harness/state")).unwrap();
+    fs::create_dir(&other).unwrap();
+    let link = root.join(preparation);
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let path_error = format!("symlink path is not allowed: {}", link.display());
+    assert_eq!(retain_directory(&root, preparation, "session-").unwrap_err(), path_error);
+    assert_eq!(retain_bytes(&root, "payload-", b"raw\0bytes").unwrap_err(), path_error);
+    assert!(fs::read_dir(other).unwrap().next().is_none());
+    fs::remove_file(&link).unwrap();
+    let directory = retain_directory(&root, preparation, "session-").unwrap();
+    assert_eq!(directory.parent().unwrap(), link.as_path());
+    assert!(directory.file_name().unwrap().to_str().unwrap().starts_with("session-"));
+    let raw = retain_bytes(&root, "payload-", b"raw\0bytes").unwrap();
+    assert_eq!(fs::read(root.join(raw)).unwrap(), b"raw\0bytes");
+    let value = json!({"value":["original",4]});
+    let retained = retain(&root, "document-", &value).unwrap();
+    assert_eq!(fs::read(root.join(retained)).unwrap(), serde_json::to_vec(&value).unwrap());
 }
 
 #[test]

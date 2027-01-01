@@ -11,6 +11,8 @@ use super::identifiers;
 #[cfg(verus_keep_ghost)]
 use super::prepared_artifacts::{Original, originals_in_upload, upload_contains};
 #[cfg(verus_keep_ghost)]
+use super::prepared_binding::receipt_producer;
+#[cfg(verus_keep_ghost)]
 use super::units;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
@@ -819,6 +821,427 @@ pub fn receipt_count(local: bool, collecting: bool) -> (required: usize)
 {
     if local && collecting { 2 } else { 1 }
 }
+
+pub(crate) fn preparation_source(offered: Option<&str>) -> (out: Result<&str, String>)
+    ensures match offered {
+        None => out == Ok::<&str, String>("local"),
+        Some(source) => if source@ == "local"@ || source@ == "ci"@ {
+            out == Ok::<&str, String>(source)
+        } else { out matches Err(e) && e@ == "CHRONO_CHECK_SOURCE must be local or ci"@ },
+    },
+{
+    let source = match offered { Some(source) => source, None => "local" };
+    if identifiers::equal_text(source, "local") || identifiers::equal_text(source, "ci") {
+        Ok(source)
+    } else {
+        Err("CHRONO_CHECK_SOURCE must be local or ci".to_owned())
+    }
+}
+
+/// The host declaration and its Git binding both precede environment resolution.
+pub(crate) fn prepare_registered<'a, C, E, T, D, G, Env, Run>(
+    config: &'a C, declare: D, git: G, environment: Env, run: Run,
+) -> (out: Result<T, String>)
+    where D: FnOnce(&'a C) -> Result<Canonical, String>, G: FnOnce(&'a C) -> Result<(), String>,
+        Env: FnOnce(&'a C, &Inputs) -> Result<E, String>,
+        Run: FnOnce(Canonical, E) -> Result<T, String>,
+    requires declare.requires((config,)),
+        forall|c: Canonical| #[trigger] declare.ensures((config,), Ok(c)) ==> git.requires((config,)),
+        forall|c: Canonical| #[trigger] declare.ensures((config,), Ok(c)) && git.ensures((config,), Ok(()))
+            ==> environment.requires((config, &c.inputs)),
+        forall|c: Canonical, e: E| #[trigger] declare.ensures((config,), Ok(c)) && git.ensures((config,), Ok(()))
+            && #[trigger] environment.ensures((config, &c.inputs), Ok(e)) ==> run.requires((c, e)),
+    ensures (out matches Err(e) && declare.ensures((config,), Err(e)))
+        || exists|c: Canonical| #[trigger] declare.ensures((config,), Ok(c)) && (
+            (out matches Err(e) && git.ensures((config,), Err(e)))
+            || (git.ensures((config,), Ok(())) && (
+                (out matches Err(e) && environment.ensures((config, &c.inputs), Err(e)))
+                || exists|e: E| #[trigger] environment.ensures((config, &c.inputs), Ok(e))
+                    && run.ensures((c, e), out)))),
+{
+    let c = declare(config)?;
+    assert(declare.ensures((config,), Ok(c)));
+    git(config)?;
+    let env = environment(config, &c.inputs)?;
+    assert(environment.ensures((config, &c.inputs), Ok(env)));
+    run(c, env)
+}
+
+pub(crate) open spec fn bound_profile_paths(registration: Option<&str>, facts: Option<&str>, host: &str) -> bool {
+    registration is Some && registration.unwrap()@ == host@
+        && facts is Some && facts.unwrap()@ == host@
+}
+
+pub(crate) fn admit_preparation_profile<U>(
+    ci_profile: bool, registered_scopes_needed: bool, registration: Option<&str>,
+    facts: Option<&str>, host: &str, units: U,
+) -> (out: Result<(), String>)
+    where U: FnOnce() -> Result<bool, String>,
+    requires (!ci_profile || bound_profile_paths(registration, facts, host)) && registered_scopes_needed
+        ==> units.requires(()),
+    ensures if ci_profile && !bound_profile_paths(registration, facts, host) {
+        out matches Err(e) && e@ == "short scoped profile requires matching registration_config and bound facts_config"@
+    } else if !registered_scopes_needed { out == Ok::<(), String>(()) }
+    else { (out matches Err(e) && units.ensures((), Err(e)))
+        || (out is Ok && units.ensures((), Ok(true)))
+        || (out matches Err(e) && e@ == "full independent scopes require registered execution units"@
+            && units.ensures((), Ok(false))) },
+{
+    if ci_profile {
+        match (registration, facts) {
+            (Some(registration), Some(facts)) if identifiers::equal_text(registration, host)
+                && identifiers::equal_text(facts, host) => {},
+            _ => return Err("short scoped profile requires matching registration_config and bound facts_config".to_owned()),
+        }
+    }
+    if registered_scopes_needed && !units()? {
+        return Err("full independent scopes require registered execution units".to_owned());
+    }
+    Ok(())
+}
+
+pub(crate) open spec fn first_producer(inputs: &Inputs, local: bool) -> Option<&Action> {
+    if local { Some(&inputs.local) }
+    else { match &inputs.ci { Some(action) => Some(action), None => None } }
+}
+
+pub(crate) open spec fn collection_producer(inputs: &Inputs) -> Option<&Action> {
+    match &inputs.ci { Some(action) => Some(action), None => None }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn final_acquisition<Q, P, V: Fn(&Q) -> Result<(), String>>(
+    validate: V, request: Q, result: P, receipts: Seq<Original>,
+    out: Result<(Q, P, Vec<Original>), String>,
+) -> bool {
+    (out matches Err(e) && validate.ensures((&request,), Err(e)))
+        || (validate.ensures((&request,), Ok(())) && out is Ok
+            && out->Ok_0.0 == request && out->Ok_0.1 == result && out->Ok_0.2@ == receipts)
+}
+
+/// A second producer is selected only after local collection actually returned its first
+/// result. The returned request is the last request sent and checked.
+pub(crate) fn acquire_prepared<'a, Q, P, V, I, H>(
+    request: Q, inputs: &'a Inputs, local: bool, collecting: bool, admitted: Result<(), String>,
+    validate: V, invoke: I, handoff: H,
+) -> (out: Result<(Q, P, Vec<Original>), String>)
+    where V: Fn(&Q) -> Result<(), String>, I: Fn(&'a Action, &Q) -> Result<(P, Original), String>,
+        H: FnOnce(Q, P) -> Q,
+    requires admitted is Ok ==> validate.requires((&request,)),
+        admitted is Ok && validate.ensures((&request,), Ok(())) && first_producer(inputs, local) is Some
+            ==> invoke.requires((first_producer(inputs, local).unwrap(), &request)),
+        forall|p: P, first: Original| admitted is Ok && validate.ensures((&request,), Ok(()))
+            && first_producer(inputs, local) is Some
+            && #[trigger] invoke.ensures((first_producer(inputs, local).unwrap(), &request), Ok((p, first)))
+            ==> if local && collecting { handoff.requires((request, p)) } else { validate.requires((&request,)) },
+        forall|p: P, second: Q| #[trigger] handoff.ensures((request, p), second)
+            && collection_producer(inputs) is Some
+            ==> invoke.requires((collection_producer(inputs).unwrap(), &second)),
+        forall|p: P, second: Q, result: P, receipt: Original|
+            #[trigger] handoff.ensures((request, p), second) && collection_producer(inputs) is Some
+            && #[trigger] invoke.ensures((collection_producer(inputs).unwrap(), &second), Ok((result, receipt)))
+            ==> validate.requires((&second,)),
+    ensures match admitted {
+        Err(e) => out == Err::<(Q, P, Vec<Original>), String>(e),
+        Ok(()) => (out matches Err(e) && validate.ensures((&request,), Err(e)))
+            || (validate.ensures((&request,), Ok(())) && match first_producer(inputs, local) {
+                None => out matches Err(e) && e@ == "CI input binding missing"@,
+                Some(first) => (out matches Err(e) && invoke.ensures((first, &request), Err(e)))
+                    || exists|p: P, receipt: Original| #[trigger] invoke.ensures((first, &request), Ok((p, receipt)))
+                        && if local && collecting {
+                            exists|second: Q| #[trigger] handoff.ensures((request, p), second)
+                                && match collection_producer(inputs) {
+                                    None => out matches Err(e) && e@ == "collection requires the registered CI producer binding"@,
+                                    Some(ci) => (out matches Err(e) && invoke.ensures((ci, &second), Err(e)))
+                                        || exists|q: P, last: Original| #[trigger] invoke.ensures((ci, &second), Ok((q, last)))
+                                            && final_acquisition(validate, second, q, seq![receipt, last], out),
+                                }
+                        } else { final_acquisition(validate, request, p, seq![receipt], out) },
+            }),
+    },
+{
+    admitted?;
+    validate(&request)?;
+    let ci = match &inputs.ci { Some(action) => Some(action), None => None };
+    let Some(action) = receipt_producer(local, 0, &inputs.local, ci) else {
+        return Err("CI input binding missing".to_owned());
+    };
+    assert(first_producer(inputs, local) == Some(action));
+    let (p, first) = invoke(action, &request)?;
+    assert(invoke.ensures((action, &request), Ok((p, first))));
+    let mut receipts = Vec::new();
+    receipts.push(first);
+    assert(receipts@ =~= seq![first]);
+    if receipt_count(local, collecting) == 2 {
+        let next = handoff(request, p);
+        assert(handoff.ensures((request, p), next));
+        let Some(ci) = ci else {
+            return Err("collection requires the registered CI producer binding".to_owned());
+        };
+        assert(collection_producer(inputs) == Some(ci));
+        let (result, last) = invoke(ci, &next)?;
+        assert(invoke.ensures((ci, &next), Ok((result, last))));
+        receipts.push(last);
+        assert(receipts@ =~= seq![first, last]);
+        validate(&next)?;
+        let out = Ok((next, result, receipts));
+        assert(final_acquisition(validate, next, result, seq![first, last], out));
+        out
+    } else {
+        validate(&request)?;
+        let out = Ok((request, p, receipts));
+        assert(final_acquisition(validate, request, p, seq![first], out));
+        out
+    }
+}
+
+pub(crate) fn preparation_file_identities<'a, Read, Hash>(
+    host: &'a str, effective: &'a [u8], profile: &'a str, initial: Option<&'a str>,
+    read: Read, hash: Hash,
+) -> (out: Result<(String, String, String, Option<String>), String>)
+    where Read: Fn(&'a str) -> Result<String, String>, Hash: FnOnce(&'a [u8]) -> String,
+    requires read.requires((host,)), read.requires((profile,)),
+        initial is Some ==> read.requires((initial.unwrap(),)),
+        forall|h: String| #[trigger] read.ensures((host,), Ok(h)) ==> hash.requires((effective,)),
+    ensures (out matches Err(e) && read.ensures((host,), Err(e)))
+        || exists|h: String| #[trigger] read.ensures((host,), Ok(h)) && (
+            (out matches Err(e) && read.ensures((profile,), Err(e)))
+            || exists|p: String| #[trigger] read.ensures((profile,), Ok(p)) && match initial {
+                None => out is Ok && out->Ok_0.0 == h && hash.ensures((effective,), out->Ok_0.1)
+                    && out->Ok_0.2 == p && out->Ok_0.3 is None,
+                Some(path) => (out matches Err(e) && read.ensures((path,), Err(e)))
+                    || (out is Ok && out->Ok_0.0 == h && hash.ensures((effective,), out->Ok_0.1)
+                        && out->Ok_0.2 == p && out->Ok_0.3 is Some
+                        && read.ensures((path,), Ok(out->Ok_0.3.unwrap()))),
+            }),
+{
+    let h = read(host)?;
+    assert(read.ensures((host,), Ok(h)));
+    let effective = hash(effective);
+    let p = read(profile)?;
+    assert(read.ensures((profile,), Ok(p)));
+    let initial = match initial { Some(path) => Some(read(path)?), None => None };
+    Ok((h, effective, p, initial))
+}
+
+pub(crate) fn retain_serialized<'a, W>(serialized: Result<Vec<u8>, String>, prefix: &'a str, write: W)
+    -> (out: Result<String, String>)
+    where W: FnOnce(&'a str, &Vec<u8>) -> Result<String, String>,
+    requires serialized is Ok ==> write.requires((prefix, &serialized->Ok_0)),
+    ensures match serialized {
+        Err(e) => out == Err::<String, String>(e),
+        Ok(raw) => write.ensures((prefix, &raw), out),
+    },
+{
+    let bytes = serialized?;
+    write(prefix, &bytes)
+}
+
+/// Materialize the admitted parent before allocating a member within it.
+pub(crate) fn retain_in_directory<'a, D, Create, Allocate>(
+    resolved: Result<D, String>, prefix: &'a str, create: Create, allocate: Allocate,
+) -> (out: Result<D, String>)
+    where Create: FnOnce(&D) -> Result<(), String>, Allocate: FnOnce(D, &'a str) -> Result<D, String>,
+    requires resolved is Ok ==> create.requires((&resolved->Ok_0,)),
+        resolved is Ok && create.ensures((&resolved->Ok_0,), Ok(()))
+            ==> allocate.requires((resolved->Ok_0, prefix)),
+    ensures match resolved {
+        Err(e) => out == Err::<D, String>(e),
+        Ok(dir) => (out matches Err(e) && create.ensures((&dir,), Err(e)))
+            || (create.ensures((&dir,), Ok(())) && allocate.ensures((dir, prefix), out)),
+    },
+{
+    let dir = resolved?;
+    create(&dir)?;
+    allocate(dir, prefix)
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn preparation_write_gate<P, Check: FnOnce(&P, u64) -> Result<(), String>>(
+    publication: Option<P>, length: u64, check: Check,
+) -> bool {
+    publication is None || check.ensures((&publication.unwrap(), length), Ok(()))
+}
+
+/// Check the real byte length before opening the file. Complete a managed
+/// publication only after the original bytes have been written and synced.
+pub(crate) fn write_preparation<'a, D, P, Check, Write, Complete>(
+    path: &'a D, bytes: &'a [u8], publication: Result<Option<P>, String>,
+    check: Check, write_and_sync: Write, complete: Complete,
+) -> (out: Result<(), String>)
+    where Check: FnOnce(&P, u64) -> Result<(), String>,
+        Write: FnOnce(&'a D, &'a [u8]) -> Result<(), String>,
+        Complete: FnOnce(P, &'a [u8]) -> Result<(), String>,
+    requires publication is Ok && publication->Ok_0 is Some
+            ==> check.requires((&publication->Ok_0.unwrap(), bytes.len() as u64)),
+        publication is Ok && preparation_write_gate(publication->Ok_0, bytes.len() as u64, check)
+            ==> write_and_sync.requires((path, bytes)),
+        publication is Ok && publication->Ok_0 is Some
+            && preparation_write_gate(publication->Ok_0, bytes.len() as u64, check)
+            && write_and_sync.ensures((path, bytes), Ok(()))
+            ==> complete.requires((publication->Ok_0.unwrap(), bytes)),
+    ensures match publication {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(p) => (p is Some && out is Err && check.ensures((&p.unwrap(), bytes.len() as u64), out))
+            || (preparation_write_gate(p, bytes.len() as u64, check) && (
+                (out is Err && write_and_sync.ensures((path, bytes), out))
+                || (write_and_sync.ensures((path, bytes), Ok(())) && match p {
+                    None => out == Ok::<(), String>(()),
+                    Some(owner) => complete.ensures((owner, bytes), out),
+                }))),
+    },
+{
+    let publication = publication?;
+    if let Some(owner) = &publication {
+        check(owner, bytes.len() as u64)?;
+    }
+    assert(preparation_write_gate(publication, bytes.len() as u64, check));
+    write_and_sync(path, bytes)?;
+    match publication {
+        Some(owner) => complete(owner, bytes),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn producer_version<'a, T, Program, Probe>(
+    version: Result<Vec<String>, String>, program: Program, probe: Probe,
+) -> (out: Result<T, String>)
+    where Program: FnOnce() -> Option<&'a str>, Probe: FnOnce(&'a str, &Vec<String>) -> Result<T, String>,
+    requires version is Ok && version->Ok_0.len() > 0 ==> program.requires(()),
+        forall|path: &'a str| version is Ok && version->Ok_0.len() > 0
+            && #[trigger] program.ensures((), Some(path)) ==> probe.requires((path, &version->Ok_0)),
+    ensures match version {
+        Err(e) => out == Err::<T, String>(e),
+        Ok(argv) => if argv.len() == 0 {
+            out matches Err(e) && e@ == "producer requires version_argv"@
+        } else {
+            (program.ensures((), None) && (out matches Err(e) && e@ == "producer program missing"@))
+                || exists|path: &'a str| #[trigger] program.ensures((), Some(path)) && probe.ensures((path, &argv), out)
+        },
+    },
+{
+    let argv = version?;
+    if argv.is_empty() { return Err("producer requires version_argv".to_owned()); }
+    let Some(path) = program() else { return Err("producer program missing".to_owned()); };
+    probe(path, &argv)
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn named_producer_tool<'a, T, Id: Fn(&'a T) -> Option<&'a str>>(
+    row: &'a T, name: &str, id: Id,
+) -> bool {
+    exists|seen: &'a str| #[trigger] id.ensures((row,), Some(seen)) && seen@ == name@
+}
+
+pub(crate) fn producer_tool<'a, T, Id>(
+    rows: &'a [T], name: &str, id: Id,
+) -> (out: Result<&'a T, String>)
+    where Id: Fn(&'a T) -> Option<&'a str>,
+    requires forall|row: &'a T| id.requires((row,)),
+        forall|row: &'a T, value: Option<&'a str>, other: Option<&'a str>|
+            #[trigger] id.ensures((row,), value) && #[trigger] id.ensures((row,), other) ==> value == other,
+    ensures match out {
+        Ok(row) => exists|i: int| 0 <= i < rows.len() && row == &rows[i]
+            && #[trigger] named_producer_tool(&rows[i], name, id)
+            && forall|j: int| 0 <= j < i ==> !(#[trigger] named_producer_tool(&rows[j], name, id)),
+        Err(e) => e@ == "missing producer tool"@
+            && forall|i: int| 0 <= i < rows.len() ==> !(#[trigger] named_producer_tool(&rows[i], name, id)),
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            forall|row: &'a T| id.requires((row,)),
+            forall|row: &'a T, a: Option<&'a str>, b: Option<&'a str>|
+                #[trigger] id.ensures((row,), a) && #[trigger] id.ensures((row,), b) ==> a == b,
+            forall|j: int| 0 <= j < i ==> !(#[trigger] named_producer_tool(&rows[j], name, id)),
+        decreases rows.len() - i,
+    {
+        let row = &rows[i];
+        let seen = id(row);
+        assert(id.ensures((row,), seen));
+        if let Some(text) = seen {
+            if identifiers::equal_text(text, name) {
+                assert(named_producer_tool(row, name, id));
+                return Ok(row);
+            }
+        }
+        assert(!named_producer_tool(row, name, id)) by {
+            if named_producer_tool(row, name, id) {
+                let text = choose|value: &'a str| #[trigger] id.ensures((row,), Some(value)) && value@ == name@;
+                assert(id.ensures((row,), Some(text)));
+                assert(seen == Some(text));
+            }
+        }
+        i += 1;
+    }
+    Err("missing producer tool".to_owned())
+}
+
+pub(crate) fn probe_outcome<C>(
+    failed: bool, exit: i32, check: C,
+) -> (out: Result<(), String>)
+    where C: FnOnce() -> Result<(), String>,
+    requires !failed && exit == 0 ==> check.requires(()),
+    ensures if failed || exit != 0 {
+        out matches Err(e) && e@ == "version probe failed"@
+    } else { check.ensures((), out) },
+{
+    if failed || exit != 0 { return Err("version probe failed".to_owned()); }
+    check()
+}
+
+pub(crate) fn probe_diagnostic<T, F>(
+    tool: T, outcome: Result<(), String>, failure: F,
+) -> (out: Result<T, String>)
+    where F: FnOnce(T, String) -> Result<String, String>,
+    requires outcome is Err ==> failure.requires((tool, outcome->Err_0)),
+    ensures match outcome {
+        Ok(()) => out == Ok::<T, String>(tool),
+        Err(e) => out is Err
+            && (failure.ensures((tool, e), Ok(out->Err_0)) || failure.ensures((tool, e), Err(out->Err_0))),
+    },
+{
+    match outcome {
+        Ok(()) => Ok(tool),
+        Err(e) => Err(failure(tool, e)?),
+    }
+}
+
+/// Retain the original transport before reading its outcome or decoding its stdout.
+pub(crate) fn finish_producer<'a, Q, P, Keep, Status, Failed, Decode, Validate>(
+    request: &'a Q, stdout: &'a [u8], keep: Keep, transport_failed: Status,
+    failed: Failed, decode: Decode, validate: Validate,
+) -> (out: Result<(P, Original), String>)
+    where Keep: FnOnce() -> Result<Original, String>, Status: FnOnce() -> bool,
+        Failed: FnOnce(&Original) -> String,
+        Decode: FnOnce(&'a [u8], &Original) -> Result<P, String>,
+        Validate: FnOnce(&'a Q, &P, &Original) -> Result<(), String>,
+    requires keep.requires(()),
+        forall|o: Original| #[trigger] keep.ensures((), Ok(o)) ==> transport_failed.requires(()),
+        forall|o: Original| #[trigger] keep.ensures((), Ok(o)) && transport_failed.ensures((), true)
+            ==> failed.requires((&o,)),
+        forall|o: Original| #[trigger] keep.ensures((), Ok(o)) && transport_failed.ensures((), false)
+            ==> decode.requires((stdout, &o)),
+        forall|o: Original, p: P| transport_failed.ensures((), false) && #[trigger] keep.ensures((), Ok(o))
+            && #[trigger] decode.ensures((stdout, &o), Ok(p)) ==> validate.requires((request, &p, &o)),
+    ensures (out matches Err(e) && keep.ensures((), Err(e)))
+        || exists|o: Original| #[trigger] keep.ensures((), Ok(o)) && (
+            (transport_failed.ensures((), true) && out is Err && failed.ensures((&o,), out->Err_0))
+            || (transport_failed.ensures((), false) && ((out matches Err(e) && decode.ensures((stdout, &o), Err(e)))
+                || exists|p: P| #[trigger] decode.ensures((stdout, &o), Ok(p)) && (
+                    (out matches Err(e) && validate.ensures((request, &p, &o), Err(e)))
+                    || (out == Ok::<(P, Original), String>((p, o))
+                        && validate.ensures((request, &p, &o), Ok(()))))))),
+{
+    let original = keep()?;
+    assert(keep.ensures((), Ok(original)));
+    if transport_failed() { return Err(failed(&original)); }
+    let p = decode(stdout, &original)?;
+    assert(decode.ensures((stdout, &original), Ok(p)));
+    validate(request, &p, &original)?;
+    Ok((p, original))
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1324,43 +1747,26 @@ fn observe_producer(
     limit: usize,
     directory: &str,
 ) -> Result<observation::Tool, String> {
-    let version: Vec<String> =
-        serde_json::from_value(t["version_argv"].clone()).map_err(|e| e.to_string())?;
-    if version.is_empty() {
-        return Err("producer requires version_argv".into());
-    }
-    let mut tool = observation::tool(
-        root,
-        t["program"].as_str().ok_or("producer program missing")?,
-        &version,
-        env,
-        timeout,
-        limit,
-    )
-    .map_err(|error| {
-        prelaunch_error(
-            root,
-            directory,
-            "producer-version",
-            "version probe",
-            &a.tool,
-            &error,
-        )
-    })?;
+    let mut tool = producer_version(
+        serde_json::from_value(t["version_argv"].clone()).map_err(|e| e.to_string()),
+        || t["program"].as_str(),
+        |program, version| observation::tool(root, program, version, env, timeout, limit)
+            .map_err(|error| {
+                prelaunch_error(root, directory, "producer-version", "version probe", &a.tool, &error)
+            }),
+    )?;
     tool.version = process_identities(tool.version);
-    let outcome = if tool.version.failure.is_some() || tool.version.exit_code != 0 {
-        Err("version probe failed".to_string())
-    } else {
+    let outcome = probe_outcome(tool.version.failure.is_some(), tool.version.exit_code, || {
         crate::tool_version::check(t, &a.operation, &tool.version.stdout)
-    };
-    if let Err(reason) = outcome {
+    });
+    probe_diagnostic(tool, outcome, |tool, reason| {
         let bytes = serde_json::to_vec(&tool).map_err(|e| e.to_string())?;
         let original = retain_original(root, directory, "producer-version", &bytes)
             .map_err(|e| format!(
                 "input producer {reason}; original version probe retention failed: {e}; original probe: {}",
                 String::from_utf8_lossy(&bytes)
             ))?;
-        return Err(format!(
+        Ok(format!(
             "input producer {reason}: {} | observed {} | exit {} | {} | {}\nOriginal version probe: {}",
             short_console::brief(&a.tool),
             short_console::brief(&tool.version.stdout),
@@ -1373,9 +1779,8 @@ fn observe_producer(
             ),
             short_console::brief(&tool.version.stderr),
             original.path
-        ));
-    }
-    Ok(tool)
+        ))
+    })
 }
 #[cfg(not(verus_keep_ghost))]
 fn invoke(
@@ -1385,12 +1790,11 @@ fn invoke(
     env: &BTreeMap<String, String>,
     req: &InputRequest,
 ) -> Result<(PreparedCheck, Original), String> {
-    let t = cfg["tools"]
-        .as_array()
-        .ok_or("missing tools")?
-        .iter()
-        .find(|t| t["id"] == a.tool)
-        .ok_or("missing producer tool")?;
+    let t = producer_tool(
+        cfg["tools"].as_array().ok_or("missing tools")?,
+        &a.tool,
+        |row| row["id"].as_str(),
+    )?;
     let timeout = cfg["protocol"]["timeout_seconds"]
         .as_u64()
         .ok_or("producer timeout missing")?;
@@ -1419,42 +1823,40 @@ fn invoke(
             ));
         }
     };
-    let receipt = json!({"action":a,"tool":tool,"request":req,"process":process,"environment_representation":"sha256"});
-    // Preserve failed original transport before interpreting output.
-    let bytes = serde_json::to_vec(&receipt).map_err(|e| e.to_string())?;
-    let original = retain_original(root, &retention_directory(req), "acquisition", &bytes)
-        .map_err(|e| {
-            format!(
-                "original acquisition retention failed: {e}; original acquisition: {}",
-                String::from_utf8_lossy(&bytes)
-            )
-        })?;
-    if process.failure.is_some() || process.exit_code != 0 {
-        return Err(format!(
+    let (p, original) = finish_producer(
+        req,
+        &process.stdout_bytes,
+        || {
+            let receipt = json!({"action":a,"tool":tool,"request":req,"process":process,"environment_representation":"sha256"});
+            let bytes = serde_json::to_vec(&receipt).map_err(|e| e.to_string())?;
+            retain_original(root, &retention_directory(req), "acquisition", &bytes)
+                .map_err(|e| format!(
+                    "original acquisition retention failed: {e}; original acquisition: {}",
+                    String::from_utf8_lossy(&bytes)
+                ))
+        },
+        || process.failure.is_some() || process.exit_code != 0,
+        |original| format!(
             "input producer failed: {} (exit {}, {}) | {}\nOriginal acquisition: {}",
             short_console::brief(&a.tool),
             process.exit_code,
             short_console::brief(process.failure.as_deref().unwrap_or("no transport failure")),
             short_console::producer_cause(&process.stderr, &process.stdout),
             original.path
-        ));
-    }
-    let p: PreparedCheck = decode(&process.stdout_bytes).map_err(|e| {
-        format!(
+        ),
+        |stdout, original| decode(stdout).map_err(|e| format!(
             "input producer decode failed: {} | {}\nOriginal acquisition: {}",
             short_console::brief(&a.tool),
             short_console::brief(&e),
             original.path
-        )
-    })?;
-    validate_result(req, &p).map_err(|e| {
-        format!(
+        )),
+        |req, p, original| validate_result(req, p).map_err(|e| format!(
             "input producer validation failed: {} | {}\nOriginal acquisition: {}",
             short_console::brief(&a.tool),
             short_console::brief(&e),
             original.path
-        )
-    })?;
+        )),
+    )?;
     if let Some(inventory) = crate::retained_artifacts::retention::Inventory::adopted(root)? {
         inventory.dependencies_paths(
             &original.path,
@@ -1479,28 +1881,36 @@ fn invoke(
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn retain(root: &Path, prefix: &str, v: &Value) -> Result<String, String> {
-    retain_bytes(
-        root,
+    retain_serialized(
+        serde_json::to_vec(v).map_err(|e| e.to_string()),
         prefix,
-        &serde_json::to_vec(v).map_err(|e| e.to_string())?,
+        |prefix, bytes| retain_bytes(root, prefix, bytes),
     )
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn retain_directory(root: &Path, directory: &str, prefix: &str) -> Result<PathBuf, String> {
-    let dir = no_symlink_parents(root, directory)?;
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(tempfile::Builder::new()
-        .prefix(prefix)
-        .tempdir_in(dir)
-        .map_err(|e| e.to_string())?
-        .keep())
+    retain_in_directory(
+        no_symlink_parents(root, directory),
+        prefix,
+        |dir| fs::create_dir_all(dir).map_err(|e| e.to_string()),
+        |dir, prefix| {
+            Ok(tempfile::Builder::new()
+                .prefix(prefix)
+                .tempdir_in(dir)
+                .map_err(|e| e.to_string())?
+                .keep())
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn retain_bytes(root: &Path, prefix: &str, bytes: &[u8]) -> Result<String, String> {
     use std::io::Write;
-    let dir = no_symlink_parents(root, ".chrono-harness/state/preparation")?;
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = crate::retained_artifacts::retention::unique_path(&dir, prefix, ".json")?;
+    let path = retain_in_directory(
+        no_symlink_parents(root, ".chrono-harness/state/preparation"),
+        prefix,
+        |dir| fs::create_dir_all(dir).map_err(|e| e.to_string()),
+        |dir, prefix| crate::retained_artifacts::retention::unique_path(&dir, prefix, ".json"),
+    )?;
     let publication = crate::retained_artifacts::retention::create_adopted_for_consumer(
         root,
         "check-original",
@@ -1509,21 +1919,23 @@ pub fn retain_bytes(root: &Path, prefix: &str, bytes: &[u8]) -> Result<String, S
         json!({"publication":"started","outcome":"not-established"}),
         None,
         "publication-recheck",
-    )?;
-    if let Some(publication) = &publication {
-        publication.check_length(bytes.len() as u64)?;
-    }
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
-    f.write_all(bytes).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    if let Some(publication) = publication {
-        publication.complete(
+    );
+    write_preparation(
+        &path,
+        bytes,
+        publication,
+        |owner, length| owner.check_length(length),
+        |path, bytes| {
+            let mut file = fs::OpenOptions::new().write(true).open(path).map_err(|e| e.to_string())?;
+            crate::retained_artifacts::retention::sync_after(
+                file.write_all(bytes).map_err(|e| e.to_string()),
+                || file.sync_all().map_err(|e| e.to_string()),
+            )
+        },
+        |owner, bytes| owner.complete(
             json!({"kind":"preparation-original","sha256":sha256(bytes),"length":bytes.len()}),
-        )?;
-    }
+        ),
+    )?;
     Ok(path
         .strip_prefix(fs::canonicalize(root).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?
@@ -1660,80 +2072,66 @@ pub fn prepare(
     root: &Path,
     selection: Selection,
 ) -> Result<(InputRequest, PreparedCheck, Value), String> {
-    let (effective, bytes, cfg, sel) =
-        crate::facts_configs::load(root, ".chrono-harness/config.json")?;
-    let c = declaration(&cfg)?;
-    facts::git_declaration(&cfg)?;
-    let (env, inherited) = environment(&cfg, &c.inputs)?;
-    let source = env.get(SOURCE).map(String::as_str).unwrap_or("local");
-    if !matches!(source, "local" | "ci") {
-        return Err("CHRONO_CHECK_SOURCE must be local or ci".into());
-    }
-    let (profile, native_artifacts) = native_policy(root, &cfg, &c, source, &selection)?;
-    let mut req = InputRequest {
-        schema: REQUEST.into(),
-        host_root: root.into(),
-        source: source.into(),
-        host_config: ".chrono-harness/config.json".into(),
-        host_config_sha256: file_identity(&no_symlink_parents(
-            root,
-            ".chrono-harness/config.json",
-        )?)?
-        .0,
-        effective_config: effective,
-        effective_config_sha256: sha256(&bytes),
-        profile_sha256: file_identity(&no_symlink_parents(root, &profile)?)?.0,
-        profile,
-        initial_profile: c
-            .initial_profile
-            .as_ref()
-            .map(|path| -> Result<ProfileBinding, String> {
-                Ok(ProfileBinding {
-                    path: path.clone(),
-                    sha256: file_identity(&no_symlink_parents(root, path)?)?.0,
-                })
-            })
-            .transpose()?,
-        native_artifacts,
-        selection,
-        prepared: None,
-    };
-    let profile = crate::load_selected_config(root, &req.profile)?;
-    if crate::verified_git_binding::is_ci_profile(profile["schema"].as_str())
-        && (profile["policy"]["registration_config"] != req.host_config
-            || profile["policy"]["facts_config"] != req.host_config)
-    {
-        return Err(
-            "short scoped profile requires matching registration_config and bound facts_config"
-                .into(),
-        );
-    }
-    if req.selection != Selection::All && profile["schema"] != units::PROFILE {
-        units::full_execution_units(&profile)?
-            .ok_or("full independent scopes require registered execution units")?;
-    }
-    req.validate()?;
-    let local = source == "local";
-    let action = receipt_producer(local, 0, &c.inputs.local, c.inputs.ci.as_ref())
-        .ok_or("CI input binding missing")?;
-    let (mut p, first) = invoke(root, &cfg, action, &env, &req)?;
-    let mut receipts = vec![first];
-    if receipt_count(local, req.selection == Selection::Collect) == 2 {
-        req.prepared = Some(p);
-        let (next, receipt) = invoke(
-            root,
-            &cfg,
-            c.inputs
-                .ci
-                .as_ref()
-                .ok_or("collection requires the registered CI producer binding")?,
-            &env,
-            &req,
-        )?;
-        p = next;
-        receipts.push(receipt);
-    }
-    req.validate()?;
-    let binding = json!({"schema":"chrono-prepared-check/v1","request":req,"result":p,"selection":sel.as_ref().map(|s|&s.observation),"environment":{"representation":"sha256","source":source,"inherited":inherited,"effective":environment_hashes(&env),"effective_digest":wire::digest(&env)?},"receipts":receipts});
-    Ok((req, p, binding))
+    let host_config = ".chrono-harness/config.json";
+    let (effective, bytes, cfg, sel) = crate::facts_configs::load(root, host_config)?;
+    prepare_registered(
+        &cfg,
+        declaration,
+        |cfg| facts::git_declaration(cfg).map(|_| ()),
+        environment,
+        |c, (env, inherited)| {
+            let source = preparation_source(env.get(SOURCE).map(String::as_str))?;
+            let (profile, native_artifacts) = native_policy(root, &cfg, &c, source, &selection)?;
+            let (host_hash, effective_hash, profile_hash, initial_hash) = preparation_file_identities(
+                host_config,
+                &bytes,
+                &profile,
+                c.initial_profile.as_deref(),
+                |path| Ok(file_identity(&no_symlink_parents(root, path)?)?.0),
+                sha256,
+            )?;
+            let req = InputRequest {
+                schema: REQUEST.into(),
+                host_root: root.into(),
+                source: source.into(),
+                host_config: host_config.into(),
+                host_config_sha256: host_hash,
+                effective_config: effective,
+                effective_config_sha256: effective_hash,
+                profile_sha256: profile_hash,
+                profile,
+                initial_profile: c.initial_profile.as_ref().zip(initial_hash).map(|(path, sha256)| {
+                    ProfileBinding { path: path.clone(), sha256 }
+                }),
+                native_artifacts,
+                selection,
+                prepared: None,
+            };
+            let profile = crate::load_selected_config(root, &req.profile)?;
+            let admitted = admit_preparation_profile(
+                crate::verified_git_binding::is_ci_profile(profile["schema"].as_str()),
+                req.selection != Selection::All && profile["schema"] != units::PROFILE,
+                profile["policy"]["registration_config"].as_str(),
+                profile["policy"]["facts_config"].as_str(),
+                &req.host_config,
+                || units::full_execution_units(&profile).map(|units| units.is_some()),
+            );
+            let collecting = req.selection == Selection::Collect;
+            let (req, p, receipts) = acquire_prepared(
+                req,
+                &c.inputs,
+                source == "local",
+                collecting,
+                admitted,
+                InputRequest::validate,
+                |action, req| invoke(root, &cfg, action, &env, req),
+                |mut req, previous| {
+                    req.prepared = Some(previous);
+                    req
+                },
+            )?;
+            let binding = json!({"schema":"chrono-prepared-check/v1","request":req,"result":p,"selection":sel.as_ref().map(|s|&s.observation),"environment":{"representation":"sha256","source":source,"inherited":inherited,"effective":environment_hashes(&env),"effective_digest":wire::digest(&env)?},"receipts":receipts});
+            Ok((req, p, binding))
+        },
+    )
 }
