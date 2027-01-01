@@ -36,6 +36,8 @@ CI 和关联检出跳过安装。`CHRONO_WORKTREE_TIMER=off mise run harness-set
 
 主检出完成安装后，运行 `mise run harness-bind-scratch`。Host Bootstrap 选版或安装位置变化时重新运行。该操作只将核实过的程序绝对路径写入 `.chrono-harness/state/linked-scratch-producer`，定时服务无须调用 mise。缺少绑定或摘要不符时保留原目录。在主检出重新安装并绑定即可恢复。
 
-Worktree 0.5.0 及以上版本读取[维护配置](worktree.json)，持有机器与检出租约时运行[适配脚本](maintain-linked.sh)。仅对已交接且 `target/native-checks` 非空的检出派发。Host Bootstrap 先处理旧格式，成功后处理当前格式。两者都要求距最后写入或失败已满 86400 秒，且通过生产者的归属、读者和诊断交接检查。调用者另选的构建目录和报告仍按各自规则保留。
+Worktree 0.5.0 及以上版本读取[维护配置](worktree.json)，持有机器与检出租约时运行[适配脚本](maintain-linked.sh)。仅对已交接且 `.chrono-harness` 非空的检出派发。Host Bootstrap 先处理 `target/native-checks` 的旧格式，成功后处理当前格式。两者都要求距最后写入或失败已满 86400 秒，且通过生产者的归属、读者和诊断交接检查。
+
+本仓另选 `--cargo-incremental`。适配脚本在 `target`、`target/native-cargo` 和 `.chrono-harness/state/<编号>-<任务>/target` 下核对 Cargo 缓存标记和调试构建锁文件，用 Git 与 lsof 核实跟踪及占用情况。仅在 `debug/incremental` 已满一天无改动后回收 rustc 的单链接对象、预链接位码和增量缓存表。遇到符号链接、其他检出、近期写入或占用不明时保留。构建脚本、故障程序、报告、锁文件、共享元数据及其他产物保留原位。Cargo 可按需重建缺失的增量数据。移除该参数即可停止这项选择。
 
 在定时回执的 `linked_scratch_maintenance` 和进程输出中核实结果。执行成功时清理数量可能为零。降级工作器前，先在协调根提交中移除该配置。

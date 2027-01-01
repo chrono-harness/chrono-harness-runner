@@ -5,9 +5,9 @@
   "remote": "origin",
   "automatic_cleanup": ".chrono-harness/cleanup.json",
   "linked_scratch_maintenance": {
-    "directory": "target/native-checks",
+    "directory": ".chrono-harness",
     "program": ".chrono-harness/maintain-linked.sh",
-    "args": []
+    "args": ["--cargo-incremental"]
   },
   "git": {
     "program": "git",

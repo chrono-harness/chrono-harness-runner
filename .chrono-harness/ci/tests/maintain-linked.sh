@@ -11,6 +11,11 @@ exercise() (
     linux=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     mac=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     here=$coordinator
+    expected_cache=target/native-cargo
+    case $scenario in
+        cargo_nested|cargo_empty|cargo_linux) expected_cache=.chrono-harness/state/123-a_test/target ;;
+    esac
+    tag=6d9d1d216e0f83abc5e5662ca62c92b4f23009466b54fa27321a69acdb778bb2
     CHRONO_PROCESS_FDS=202,203
     export CHRONO_PROCESS_FDS
     set -- "$linked"
@@ -21,12 +26,19 @@ exercise() (
         relative) set -- relative ;;
         extra) set -- "$linked" another ;;
         self) set -- "$coordinator" ;;
+        cargo_*) set -- --cargo-incremental "$linked" ;;
     esac
     pwd() {
         [ "$#" = 1 ] && [ "$1" = -P ] || exit 90
         printf '%s\n' "$here"
     }
     cd() {
+        if [ "$2" = "$expected_cache/debug/incremental" ]; then
+            [ "$here" = "$linked" ] && [ "$1" = -P ] || exit 111
+            here="$linked/$2"
+            if [ "$scenario" = cargo_alias ]; then here=/elsewhere; fi
+            return
+        fi
         [ "$#" = 2 ] && [ "$1" = -P ] && [ "$2" = "$linked" ] || exit 91
         if [ "$scenario" = gone ]; then return 1; fi
         here=$linked
@@ -41,6 +53,19 @@ exercise() (
         if IFS= read -r input || [ -n "$input" ]; then exit 94; fi
         case $1 in
             git)
+                if [ "$here" = "$linked" ]; then
+                    case "$*" in
+                        "git -C $expected_cache/debug/incremental rev-parse --show-toplevel")
+                            printf '%s\n' "$linked" ;;
+                        "git --literal-pathspecs ls-files --cached --with-tree=HEAD -- $expected_cache/debug/incremental")
+                            case $scenario in
+                                cargo_git_error) return 22 ;;
+                                cargo_tracked) printf 'tracked.o\n' ;;
+                            esac ;;
+                        *) exit 112 ;;
+                    esac
+                    return 0
+                fi
                 [ "$*" = 'git rev-parse --absolute-git-dir' ] || exit 95
                 if [ "$scenario" = bind_linked ]; then printf '/other/.git/worktrees/task\n'
                 else printf '%s/.git\n' "$coordinator"; fi ;;
@@ -70,13 +95,21 @@ exercise() (
             uname)
                 [ "$*" = 'uname -sm' ] || exit 99
                 case $scenario in
-                    linux) printf 'Linux x86_64\n' ;;
+                    linux|cargo_linux) printf 'Linux x86_64\n' ;;
                     unsupported) printf 'Linux aarch64\n' ;;
                     *) printf 'Darwin arm64\n' ;;
                 esac ;;
             shasum|sha256sum)
+                if [ "$here" = "$linked" ]; then
+                    hash='shasum -a 256'
+                    if [ "$scenario" = cargo_linux ]; then hash=sha256sum; fi
+                    [ "$*" = "$hash $expected_cache/CACHEDIR.TAG" ] || exit 113
+                    if [ "$scenario" = cargo_foreign ]; then tag=$mac; fi
+                    printf '%s  %s\n' "$tag" "$expected_cache/CACHEDIR.TAG"
+                    return
+                fi
                 [ "$here" = "$coordinator" ] || exit 100
-                if [ "$scenario" = linux ]; then
+                if [ "$scenario" = linux ] || [ "$scenario" = cargo_linux ]; then
                     [ "$1" = sha256sum ] || exit 101
                     sum=$linux
                 else
@@ -110,12 +143,70 @@ exercise() (
                         printf 'legacy done\n' ;;
                     maintain)
                         case $scenario in
-                            linux|success) printf 'removed 1\n' ;;
+                            linux|success|cargo_*) printf 'removed 1\n' ;;
                             retained) printf 'removed 0\n' ;;
                             failed) printf 'producer failed\n' >&2; return 18 ;;
                             *) exit 108 ;;
                         esac ;;
                     *) exit 109 ;;
+                esac ;;
+            test)
+                case "$*" in
+                    "test -d .chrono-harness/state") return 0 ;;
+                    "test -L .chrono-harness/state") return 1 ;;
+                    "test -d $expected_cache/debug/incremental"|"test -f $expected_cache/debug/.cargo-lock"|"test -f $expected_cache/CACHEDIR.TAG") return 0 ;;
+                    "test -d "*/debug/incremental|"test -L $expected_cache/CACHEDIR.TAG"|"test -L $expected_cache/debug/.cargo-lock") return 1 ;;
+                    *) exit 114 ;;
+                esac ;;
+            stat)
+                format=-f
+                if [ "$scenario" = cargo_linux ]; then format=-c; fi
+                [ "$2" = "$format" ] && [ "$3" = %d:%i ] || exit 115
+                case $4 in
+                    .)
+                        case $here in
+                            "$linked") printf '1:100\n' ;;
+                            *) if [ "$scenario" = cargo_changed ]; then printf '1:201\n'
+                               else printf '1:200\n'; fi ;;
+                        esac ;;
+                    "$expected_cache/debug/incremental")
+                        if [ "$scenario" = cargo_volume ]; then printf '2:200\n'
+                        else printf '1:200\n'; fi ;;
+                    *) exit 116 ;;
+                esac ;;
+            lsof)
+                [ "$*" = "lsof -nP +D $expected_cache/debug" ] || exit 117
+                case $scenario in
+                    cargo_busy) printf 'reader\n' ;;
+                    cargo_probe_error) printf 'unreadable\n' >&2; return 1 ;;
+                    *) return 1 ;;
+                esac ;;
+            find)
+                prefix='find -E .'
+                tasks_prefix='find -E .chrono-harness/state'
+                if [ "$scenario" = cargo_linux ]; then
+                    prefix='find . -regextype posix-extended'
+                    tasks_prefix='find .chrono-harness/state -regextype posix-extended'
+                fi
+                if [ "$here" = "$linked" ]; then
+                    [ "$*" = "$tasks_prefix -mindepth 1 -maxdepth 1 -type d -regex [.]chrono-harness/state/[0-9]+-[a-zA-Z0-9_-]+ -print" ] || exit 120
+                    printf '.chrono-harness/state/123-a_test\n'
+                    return
+                fi
+                [ "$here" = "$linked/$expected_cache/debug/incremental" ] || exit 118
+                case "$*" in
+                    "find . -xdev "*"-name .git "*" ! -mmin +1440 "*" ! -cmin +1440 "*)
+                        case $scenario in
+                            cargo_recent) printf './recent\n' ;;
+                            cargo_scan_error) return 24 ;;
+                        esac ;;
+                    "$prefix -xdev -type f -links 1 -mmin +1440 -cmin +1440 -regex "*"-delete -print")
+                        [ "$scenario" != cargo_delete_error ] || return 25
+                        [ "$scenario" != cargo_empty ] || return 0
+                        printf './a.o\n./b.o\n' ;;
+                    "$prefix -xdev -type f -links 1 -mmin +1440 -cmin +1440 -regex "*" -print")
+                        if [ "$scenario" = cargo_remaining ]; then printf './a.o\n'; fi ;;
+                    *) exit 119 ;;
                 esac ;;
             *) exit 110 ;;
         esac
@@ -157,3 +248,24 @@ check retained 0 'legacy done
 removed 0' ''
 check legacy_failure 17 '' 'legacy failed'
 check failed 18 'legacy done' 'producer failed'
+
+native='legacy done
+removed 1'
+check cargo_prune 0 "$native
+cargo incremental files removed 2 in target/native-cargo" ''
+check cargo_nested 0 "$native
+cargo incremental files removed 2 in .chrono-harness/state/123-a_test/target" ''
+check cargo_linux 0 "$native
+cargo incremental files removed 2 in .chrono-harness/state/123-a_test/target" ''
+check cargo_empty 0 "$native
+cargo incremental files removed 0 in .chrono-harness/state/123-a_test/target" ''
+for protected in foreign tracked volume busy recent; do
+    check "cargo_$protected" 0 "$native" ''
+done
+check cargo_probe_error 2 "$native" 'cannot verify Cargo readers'
+check cargo_git_error 22 "$native" ''
+check cargo_scan_error 24 "$native" ''
+check cargo_delete_error 25 "$native" ''
+check cargo_remaining 2 "$native" 'incremental files remain after cleanup'
+check cargo_alias 2 "$native" 'linked scratch requires a leased physical checkout'
+check cargo_changed 2 "$native" 'linked scratch requires a leased physical checkout'
