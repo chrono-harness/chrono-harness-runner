@@ -9,6 +9,7 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+#[verifier::prophetic]
 pub(crate) open spec fn entry_result<'r, 'a, R, A, C, E, Entry, Preparation>(
     short: bool, request: &'r R, argv: &'a A, config: &'r C,
     resolve: Entry, validate: Preparation, out: Result<(), E>,
@@ -44,6 +45,7 @@ pub(crate) fn admit_scoped_request<'r, 'a, R, A, C, E, Entry, Preparation>(
     if short { validate(request, config) } else { Ok(()) }
 }
 
+#[verifier::prophetic]
 pub(crate) open spec fn request_argv<'r, S, Suffix>(
     prefix: Seq<String>, scope: Option<&'r S>, version: Option<i64>, suffix: Suffix, argv: Seq<String>,
 ) -> bool
