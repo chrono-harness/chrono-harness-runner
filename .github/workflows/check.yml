@@ -16,7 +16,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: chrono-harness/chrono-harness-runner@9aec8050873e65d84eb35dc3cf9db270e2aed4de
+      - uses: chrono-harness/chrono-harness-runner@1b7e37302812fe76d82ecf63462c1d271d074ee5
         id: released-runner
       - uses: chrono-harness/chrono-harness-host-bootstrap@80e1872b999f728b905936ae71cd47add10e69c3
         with:
