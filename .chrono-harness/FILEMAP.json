@@ -1154,6 +1154,7 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [
+        { "kind": "test-execution", "to": "test:linked-scratch-tests" },
         {
           "kind": "test-execution",
           "to": "test:runner"
@@ -6790,8 +6791,7 @@
     }
   ],
   "project_edges": [
-    { "kind": "test-execution", "from": "script:linked-scratch", "to": "test:linked-scratch-tests" },
-    { "kind": "test-execution", "from": "tool:bash", "to": "test:linked-scratch-tests" }
+    { "kind": "test-execution", "from": "script:linked-scratch", "to": "test:linked-scratch-tests" }
   ],
   "cost_models": {
     "unmeasured": {
