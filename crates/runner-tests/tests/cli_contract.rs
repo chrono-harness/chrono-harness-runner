@@ -820,15 +820,16 @@ fn native_output_preserves_bad_descriptor_primary_related_and_diagnostic_causes(
     }
 }
 
+#[cfg(all(unix, not(verus_keep_ghost)))]
+fn closed_peer_stdio() -> std::process::Stdio {
+    let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+    drop(reader);
+    std::process::Stdio::from(std::os::fd::OwnedFd::from(writer))
+}
+
 #[test]
 #[cfg(unix)]
 fn runner_binary_publication_preserves_bytes_and_reports_broken_stdout() {
-    use std::process::Stdio;
-    fn broken_pipe() -> Stdio {
-        let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
-        drop(reader);
-        Stdio::from(std::os::fd::OwnedFd::from(writer))
-    }
     let binary = Path::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"));
     for args in [vec!["--help"], vec!["--version"], vec!["unknown-command"]] {
         let expected = dispatch(&args);
@@ -846,7 +847,7 @@ fn runner_binary_publication_preserves_bytes_and_reports_broken_stdout() {
     // The peer is already closed, so publication fails without a timing race.
     let actual = Command::new(&binary)
         .args(args)
-        .stdout(broken_pipe())
+        .stdout(closed_peer_stdio())
         .output()
         .unwrap();
     assert_eq!(actual.status.code(), Some(2));
@@ -865,8 +866,8 @@ fn runner_binary_publication_preserves_bytes_and_reports_broken_stdout() {
 
     let unavailable = Command::new(&binary)
         .args(args)
-        .stdout(broken_pipe())
-        .stderr(broken_pipe())
+        .stdout(closed_peer_stdio())
+        .stderr(closed_peer_stdio())
         .output()
         .unwrap();
     assert_eq!(unavailable.status.code(), Some(2));
@@ -1868,12 +1869,12 @@ fn wire_invocation_checks_seal_then_template_then_entry_then_preparation() {
     fs::create_dir(&base_root).unwrap();
     fs::write(root.join("chrono-harness"), b"registered entry").unwrap();
 
-    let query = |request: &wire::Request, config: &Value| {
+    let query_to = |request: &wire::Request, config: &Value, stdout: Stdio| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
             .arg("check-invocation-v1")
             .current_dir(&root)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(stdout)
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -1884,6 +1885,7 @@ fn wire_invocation_checks_seal_then_template_then_entry_then_preparation() {
         .unwrap();
         child.wait_with_output().unwrap()
     };
+    let query = |request: &wire::Request, config: &Value| query_to(request, config, Stdio::piped());
     let rejects = |request: &wire::Request, config: &Value, error: &[u8]| {
         let output = query(request, config);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -1938,6 +1940,18 @@ fn wire_invocation_checks_seal_then_template_then_entry_then_preparation() {
     let mut regular = short.clone();
     regular["schema_version"] = json!(4);
     accepts(&request, &regular);
+
+    #[cfg(unix)]
+    {
+        let output = query_to(&request, &regular, closed_peer_stdio());
+        let error = std::io::Error::from_raw_os_error(libc::EPIPE);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(output.stderr, format!("{error}\n").as_bytes());
+
+        let output = query_to(&request, &short, closed_peer_stdio());
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(output.stderr, b"missing short preparation request\n");
+    }
 
     regular["canonical_check"]["argv"] =
         json!(["chrono-harness", "check", "{base}", "{candidate}"]);
