@@ -2738,7 +2738,7 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         dir.path().join("chrono-harness"),
     )
     .unwrap();
-    let query = |request: &Value, admit_entry: bool| {
+    let query = |request: &Value, config: &Value, admit_entry: bool| {
         let mut consumer = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"))
             .arg("check-invocation-v1")
             .current_dir(dir.path())
@@ -2760,7 +2760,7 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         .unwrap();
         consumer.wait_with_output().unwrap()
     };
-    let checked = query(&report["request"], true);
+    let checked = query(&report["request"], &config, true);
     assert!(
         checked.status.success(),
         "{}",
@@ -2771,14 +2771,14 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         Value::Null
     );
 
-    let rejects = |request: &Value, stderr: &[u8]| {
-        let output = query(request, true);
+    let rejects = |request: &Value, config: &Value, admit_entry, stderr: &[u8]| {
+        let output = query(request, config, admit_entry);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         assert_eq!(output.stderr, stderr);
     };
-    let accepts = |request: &Value, admit_entry| {
-        let output = query(request, admit_entry);
+    let accepts = |request: &Value, config: &Value, admit_entry| {
+        let output = query(request, config, admit_entry);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert_eq!(output.stdout, b"null");
         assert!(output.stderr.is_empty(), "{output:?}");
@@ -2791,13 +2791,70 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         .unwrap()
         .remove("request")
         .unwrap();
-    rejects(&changed, b"E_ROUTE_MISSING: canonical argv differs\n");
-    accepts(&changed, false);
+    rejects(
+        &changed,
+        &config,
+        true,
+        b"E_ROUTE_MISSING: canonical argv differs\n",
+    );
+    accepts(&changed, &config, false);
     changed["observations"]["entry"]["argv"] = argv;
-    rejects(&changed, b"missing short preparation request\n");
+    rejects(
+        &changed,
+        &config,
+        true,
+        b"missing short preparation request\n",
+    );
     changed["observations"]["preparation"]["request"] = preparation;
     assert_eq!(changed, report["request"]);
-    accepts(&changed, true);
+    accepts(&changed, &config, true);
+
+    let mut profile = config.clone();
+    profile["canonical_check"]["profile"] = json!("outside.json");
+    let base = std::mem::replace(&mut changed["base"], Value::Null);
+    assert!(base.is_string());
+    assert_eq!(changed["initial"], false);
+    rejects(
+        &changed,
+        &profile,
+        false,
+        b"short profile must be a host policy\n",
+    );
+    changed["base"] = base.clone();
+    changed["initial"] = json!(true);
+    accepts(&changed, &profile, false);
+
+    profile["schema_version"] = json!(4);
+    profile["canonical_check"]["argv"] = json!([false]);
+    rejects(
+        &changed,
+        &profile,
+        false,
+        b"invalid type: boolean `false`, expected a string\n",
+    );
+    changed["base"] = Value::Null;
+    rejects(
+        &changed,
+        &profile,
+        false,
+        b"initial scoped invocation requires short configuration\n",
+    );
+
+    let manifest = ".chrono-harness/state/manifest.json";
+    changed["scope"] = json!({"kind":"collect", "manifest":manifest});
+    changed["observations"]["entry"]["argv"] = json!(["chrono-harness", "check", "--collect"]);
+    changed["observations"]["preparation"] = Value::Null;
+    rejects(
+        &changed,
+        &config,
+        true,
+        b"missing short preparation request\n",
+    );
+    changed["base"] = base;
+    profile["canonical_check"]["argv"] = config["canonical_check"]["argv"].clone();
+    changed["observations"]["entry"]["argv"] =
+        json!(["chrono-harness", "check", "--collect", manifest]);
+    accepts(&changed, &profile, true);
 
     let judge = &report["judge"];
     for (field, digest) in [

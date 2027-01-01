@@ -482,6 +482,52 @@ fn scoped_invocation_keeps_the_first_error_and_the_same_request() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn scoped_argv_selects_the_base_source_before_the_original_scope() {
+    use policy::invocation_query::scoped_request_argv;
+
+    let config = 7u8;
+    let scope = 11u8;
+    let unread = |_: &u8| -> Result<Vec<String>, String> requires false, { panic!() };
+    let no_suffix = |_: &u8, _: &u8| -> Vec<String> requires false, { panic!() };
+    let bad_prefix = |seen: &u8| -> (out: Result<Vec<String>, String>)
+        requires *seen == config,
+        ensures out is Err && out->Err_0@ == "invalid prefix"@,
+    { Err("invalid prefix".to_owned()) };
+    let prefix = |seen: &u8| -> (out: Result<Vec<String>, String>)
+        requires *seen == config,
+        ensures out is Ok && out->Ok_0.len() == 1 && out->Ok_0@[0]@ == "runner"@,
+    { Ok(vec!["runner".to_owned()]) };
+    let suffix = |seen: &u8, cfg: &u8| -> (out: Vec<String>)
+        requires *seen == scope && *cfg == config,
+        ensures out.len() == 1 && out@[0]@ == "--collect"@,
+    { vec!["--collect".to_owned()] };
+
+    let non_short = scoped_request_argv(
+        None, false, &config, Some(&scope), unread, unread, no_suffix,
+    );
+    assert(non_short is Err
+        && non_short->Err_0@ == "initial scoped invocation requires short configuration"@);
+    let declaration_error = scoped_request_argv(
+        None, true, &config, Some(&scope), bad_prefix, unread, no_suffix,
+    );
+    assert(declaration_error is Err && declaration_error->Err_0@ == "invalid prefix"@);
+    let decode_error = scoped_request_argv(
+        Some("base"), true, &config, Some(&scope), unread, bad_prefix, no_suffix,
+    );
+    assert(decode_error is Err && decode_error->Err_0@ == "invalid prefix"@);
+
+    let argv = scoped_request_argv(
+        Some("base"), true, &config, Some(&scope), unread, prefix, suffix,
+    );
+    assert(argv is Ok && argv->Ok_0.len() == 2
+        && argv->Ok_0@[0]@ == "runner"@ && argv->Ok_0@[1]@ == "--collect"@);
+    let plain = scoped_request_argv(
+        None, true, &config, None, prefix, unread, no_suffix,
+    );
+    assert(plain is Ok && plain->Ok_0.len() == 1 && plain->Ok_0@[0]@ == "runner"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn wire_invocation_stops_at_the_seal_or_template_error() {
     use policy::invocation_query::admit_wire_request;
 
