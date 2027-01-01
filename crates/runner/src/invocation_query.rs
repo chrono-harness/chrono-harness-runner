@@ -46,16 +46,96 @@ pub(crate) fn admit_scoped_request<'r, 'a, R, A, C, E, Entry, Preparation>(
 }
 
 #[verifier::prophetic]
-pub(crate) open spec fn request_argv<'r, S, Suffix>(
-    prefix: Seq<String>, scope: Option<&'r S>, version: Option<i64>, suffix: Suffix, argv: Seq<String>,
+pub(crate) open spec fn request_argv<'r, S, Profile, Suffix>(
+    prefix: Seq<String>, scope: Option<&'r S>, profile: Profile, suffix: Suffix, argv: Seq<String>,
 ) -> bool
-    where Suffix: FnOnce(&'r S, Option<i64>) -> Vec<String>,
+    where Suffix: FnOnce(&'r S, Profile) -> Vec<String>,
 {
     match scope {
         None => argv == prefix,
         Some(scope) => exists|tail: Vec<String>|
-            #[trigger] suffix.ensures((scope, version), tail) && argv == prefix + tail@,
+            #[trigger] suffix.ensures((scope, profile), tail) && argv == prefix + tail@,
     }
+}
+
+fn append_request_scope<'r, S, Profile: Copy, Suffix>(
+    mut argv: Vec<String>, scope: Option<&'r S>, profile: Profile, suffix: Suffix,
+) -> (out: Vec<String>)
+    where Suffix: FnOnce(&'r S, Profile) -> Vec<String>,
+    requires scope is Some ==> suffix.requires((scope.unwrap(), profile)),
+    ensures request_argv(argv@, scope, profile, suffix, out@),
+{
+    let ghost prefix = argv;
+    if let Some(selected) = scope {
+        let mut tail = suffix(selected, profile);
+        assert(suffix.ensures((selected, profile), tail));
+        let ghost original_tail = tail;
+        argv.append(&mut tail);
+        assert(argv@ == prefix@ + original_tail@);
+        assert(request_argv(prefix@, scope, profile, suffix, argv@));
+    }
+    assert(request_argv(prefix@, scope, profile, suffix, argv@));
+    argv
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn scoped_prefix<'c, C, Declaration, Decode>(
+    base: Option<&str>, config: &'c C, declaration: Declaration, decode: Decode,
+    prefix: Result<Vec<String>, String>,
+) -> bool
+    where Declaration: FnOnce(&'c C) -> Result<Vec<String>, String>,
+        Decode: FnOnce(&'c C) -> Result<Vec<String>, String>,
+{
+    if base is None { declaration.ensures((config,), prefix) }
+    else { decode.ensures((config,), prefix) }
+}
+
+/// Select the argv source from the actual base before appending the original scope.
+pub(crate) fn scoped_request_argv<'c, 's, C, S, Declaration, Decode, Suffix>(
+    base: Option<&str>, short: bool, config: &'c C, scope: Option<&'s S>,
+    declaration: Declaration, decode: Decode, suffix: Suffix,
+) -> (out: Result<Vec<String>, String>)
+    where Declaration: FnOnce(&'c C) -> Result<Vec<String>, String>,
+        Decode: FnOnce(&'c C) -> Result<Vec<String>, String>,
+        Suffix: FnOnce(&'s S, &'c C) -> Vec<String>,
+    requires
+        base is None && short ==> declaration.requires((config,)),
+        base is Some ==> decode.requires((config,)),
+        forall|prefix: Vec<String>| (base is Some || short)
+            && #[trigger] scoped_prefix(base, config, declaration, decode, Ok(prefix))
+            && scope is Some ==> suffix.requires((scope.unwrap(), config)),
+    ensures
+        if base is None && !short {
+            out is Err && out->Err_0@ == "initial scoped invocation requires short configuration"@
+        } else {
+            exists|source: Result<Vec<String>, String>|
+                #[trigger] scoped_prefix(base, config, declaration, decode, source)
+                && match source {
+                    Err(error) => out == Err::<Vec<String>, String>(error),
+                    Ok(prefix) => out is Ok && request_argv(prefix@, scope, config, suffix, out->Ok_0@),
+                }
+        },
+{
+    let initial = base.is_none();
+    if initial && !short {
+        return Err("initial scoped invocation requires short configuration".to_owned());
+    }
+    let source = if initial {
+        let result = declaration(config);
+        assert(declaration.ensures((config,), result));
+        result
+    } else {
+        let result = decode(config);
+        assert(decode.ensures((config,), result));
+        result
+    };
+    assert(scoped_prefix(base, config, declaration, decode, source));
+    let prefix = source?;
+    let ghost original = prefix;
+    assert(scoped_prefix(base, config, declaration, decode, Ok(original)));
+    let argv = append_request_scope(prefix, scope, config, suffix);
+    assert(request_argv(original@, scope, config, suffix, argv@));
+    Ok(argv)
 }
 
 /// Verify the seal before decoding the template, then admit the entry built
@@ -101,16 +181,9 @@ pub(crate) fn admit_wire_request<'r, R, C, S, E, Seal, Decode, Suffix, Entry, Pr
     admitted?;
     let decoded = decode(config);
     assert(decode.ensures((config,), decoded));
-    let (mut argv, version) = decoded?;
+    let (argv, version) = decoded?;
     let ghost prefix = argv;
-    if let Some(selected) = scope {
-        let mut tail = suffix(selected, version);
-        assert(suffix.ensures((selected, version), tail));
-        let ghost original_tail = tail;
-        argv.append(&mut tail);
-        assert(argv@ == prefix@ + original_tail@);
-        assert(request_argv(prefix@, scope, version, suffix, argv@));
-    }
+    let argv = append_request_scope(argv, scope, version, suffix);
     assert(request_argv(prefix@, scope, version, suffix, argv@));
     let args = &argv;
     let short = version == Some(5i64);
@@ -186,19 +259,18 @@ pub(super) fn serve(input: impl Read, mut output: impl Write) -> Result<(), Stri
             admit_entry,
         } => {
             let short = config["schema_version"] == 5;
-            let initial = request.base.is_none();
-            if initial && !short {
-                return Err("initial scoped invocation requires short configuration".into());
-            }
-            let mut argv: Vec<String> = if initial {
-                crate::prepared::declaration(&config)?.argv
-            } else {
-                serde_json::from_value(config["canonical_check"]["argv"].clone())
-                    .map_err(|e| e.to_string())?
-            };
-            if let Some(scope) = &request.scope {
-                argv.extend(scope.contract_argv(&config));
-            }
+            let argv = scoped_request_argv(
+                request.base.as_deref(),
+                short,
+                &config,
+                request.scope.as_ref(),
+                |config| crate::prepared::declaration(config).map(|declaration| declaration.argv),
+                |config| {
+                    serde_json::from_value(config["canonical_check"]["argv"].clone())
+                        .map_err(|e| e.to_string())
+                },
+                |scope, config| scope.contract_argv(config),
+            )?;
             admit_scoped_request(
                 admit_entry,
                 short,
