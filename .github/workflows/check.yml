@@ -30,7 +30,7 @@ jobs:
       - uses: chrono-harness/chrono-harness-judge-filemap@28de71cd1040357cf050c94d644c47340b69f099
         with:
           add-to-path: true
-      - uses: chrono-harness/chrono-harness-judge-projects@4c47a543db7a165e0078ec5936fd590a284498d2
+      - uses: chrono-harness/chrono-harness-judge-projects@41a7c34425bfc954763d30432a22147f604d0766
         with:
           add-to-path: true
       - uses: chrono-harness/chrono-harness-judge-registration@8e71d200395c1bc0c2aaf3b424731dff064fb9a1
