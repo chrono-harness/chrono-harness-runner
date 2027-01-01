@@ -85,12 +85,23 @@ fn git_facts_original_requires_the_declared_address_and_original_bytes() {
     let mut both = evidence.clone();
     both["git_facts"] = value!({});
     assert!(check(&both).is_err());
+    let malformed_inline = value!({"git_facts":null,"git_facts_original":false});
+    assert_eq!(
+        git_facts_original(&root, None, &malformed_inline).unwrap_err(),
+        "Git facts original requires a prepared directory",
+    );
+    assert_eq!(
+        check(&malformed_inline).unwrap_err(),
+        "judge returned both inline and addressed Git facts",
+    );
     let mut elsewhere = evidence.clone();
     elsewhere["git_facts_original"]["path"] = value!(format!("git-facts-{digest}.json"));
     fs::write(root.join(format!("git-facts-{digest}.json")), bytes).unwrap();
     assert!(check(&elsewhere).is_err());
-    fs::write(root.join(path), b"changed").unwrap();
+    fs::write(root.join(&path), b"changed").unwrap();
     assert!(check(&evidence).is_err());
+    fs::write(root.join(&path), bytes).unwrap();
+    assert_eq!(check(&evidence).unwrap().as_deref(), Some(path.as_str()));
 }
 
 #[test]

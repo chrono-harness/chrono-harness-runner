@@ -931,6 +931,71 @@ fn bounded_originals_require_the_digest_up_to_and_including_64_mib() {
     expect_true(!policy::bounded_original(67_108_865, same));
 }
 
+#[cfg(verus_keep_ghost)]
+fn original_admission_precedes_observation(path: &str, original: &policy::prepared_artifacts::Original) {
+    use policy::prepared_artifacts::{observe_original, read_binding_bytes};
+    let denied = observe_original(path, Err("unsafe original path".to_owned()),
+        |_: &str| -> Result<String, String> requires false, { panic!() });
+    assert(denied is Err && denied->Err_0@ == "unsafe original path"@);
+    let unmapped = read_binding_bytes(original, Err("transport address mismatch".to_owned()), true, (),
+        |_: (), _: &policy::prepared_artifacts::Original| -> Result<Vec<u8>, String> requires false, { panic!() },
+        |_: &Vec<u8>, _: &String| -> bool requires false, { panic!() });
+    assert(unmapped is Err && unmapped->Err_0@ == "transport address mismatch"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn retained_read_never_falls_back_to_local(original: &policy::prepared_artifacts::Original) {
+    use policy::prepared_artifacts::{Original, binding_original};
+    let out = binding_original(original, Some(17u8),
+        |_: &Original| -> Result<Vec<u8>, String> requires false, { panic!() },
+        |owner: u8, o: &Original| -> (r: Result<Vec<u8>, String>)
+            requires owner == 17, o == original,
+            ensures r is Err && r->Err_0@ == "original absent from selected owner"@,
+        { Err("original absent from selected owner".to_owned()) });
+    assert(out is Err && out->Err_0@ == "original absent from selected owner"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn addressed_git_facts_respects_directory_and_inline_first_errors() {
+    use policy::prepared_artifacts::{Original, addressed_git_facts};
+    let value = 4u8;
+    let decode = |_: &u8| -> Result<Original, String> requires false, { panic!() };
+    let read = |_: &Original| -> Result<(), String> requires false, { panic!() };
+    let no_address = addressed_git_facts(None, None, true, decode, read);
+    assert(no_address == Ok::<Option<String>, String>(None));
+    let no_directory = addressed_git_facts(Some(&value), None, true, decode, read);
+    assert(no_directory is Err && no_directory->Err_0@ == "Git facts original requires a prepared directory"@);
+    let inline = addressed_git_facts(Some(&value), Some("evidence/"), true, decode, read);
+    assert(inline is Err && inline->Err_0@ == "judge returned both inline and addressed Git facts"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn receipt_request_error_blocks_process_decoding_and_terminal_comparison(wire: &u8) {
+    use policy::prepared_artifacts::{binding_documents, check_final_receipt};
+    let refused = binding_documents(wire,
+        |r: &u8| -> (out: Result<u16, String>) requires r == wire,
+            ensures out is Err && out->Err_0@ == "invalid original request"@,
+        { Err("invalid original request".to_owned()) },
+        |_: &u8| -> Result<u32, String> requires false, { panic!() },
+        |_: &u16, _: &u32| -> Result<u8, String> requires false, { panic!() },
+        |_: u16, _: u32, _: u8| -> Result<(), String> requires false, { panic!() });
+    assert(refused is Err && refused->Err_0@ == "invalid original request"@);
+    let wrong_request = check_final_receipt(Ok(()), true,
+        || -> (same: bool) ensures !same, { false },
+        || -> Result<bool, String> requires false, { panic!() });
+    assert(wrong_request is Err && wrong_request->Err_0@ == "short final producer result mismatch"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn incorrect_receipt_count_never_reads_the_producer(original: policy::prepared_artifacts::Original) {
+    use policy::prepared_artifacts::{Original, check_receipts};
+    let rows = [original];
+    let missing_ci = check_receipts(&rows, true, true, None, (),
+        |_: (), _: usize, _: bool, _: &Original| -> (out: Result<(), String>)
+            ensures out is Ok, { Ok(()) });
+    assert(missing_ci is Err && missing_ci->Err_0@ == "short producer receipt count mismatch"@);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn operation_directories_accept_each_eligible_execution_once() {
     use policy::DirectoryExecution::*;

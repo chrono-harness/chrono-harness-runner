@@ -2847,7 +2847,44 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         Value::Null
     );
 
-    let original = &report["request"]["observations"]["preparation"]["request"];
+    use chrono_harness::prepared::{
+        ArtifactTransport, Original, read_original, validate_portable_binding_with_reader,
+    };
+    let binding = &report["request"]["observations"]["preparation"];
+    let receipts: Vec<Original> = serde_json::from_value(binding["receipts"].clone()).unwrap();
+    assert_eq!(receipts.len(), 1);
+    let transport = ArtifactTransport {
+        source_directory: "../wrong-upload/".into(),
+        directory: "transport/".into(),
+    };
+    assert_eq!(
+        validate_portable_binding_with_reader(dir.path(), binding, Some(&transport), |_| {
+            panic!("a rejected upload must not read any original")
+        })
+        .unwrap_err(),
+        "original upload/transport root mismatch",
+    );
+    let mut seen = Vec::new();
+    assert_eq!(
+        validate_portable_binding_with_reader(dir.path(), binding, None, |o| {
+            seen.push(o.clone());
+            if o == &receipts[0] {
+                return Err("fixture receipt unavailable".into());
+            }
+            read_original(dir.path(), o, None)
+        })
+        .unwrap_err(),
+        "fixture receipt unavailable",
+    );
+    assert!(seen.len() > 1);
+    assert_eq!(seen.last(), receipts.first());
+    assert!(!seen[..seen.len() - 1].contains(&receipts[0]));
+    validate_portable_binding_with_reader(dir.path(), binding, None, |o| {
+        read_original(dir.path(), o, None)
+    })
+    .unwrap();
+
+    let original = &binding["request"];
     let mut local = json!({"mode":"local-preparation", "request":original});
     let prepared = run_query(&local);
     assert_eq!(prepared.status.code(), Some(0), "{prepared:?}");
