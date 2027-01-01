@@ -1177,6 +1177,7 @@ fn binding_passes_distinct_tool_and_input_indices() {
     };
     let ghost observed_link = Some(link);
     let selected = policy::binding_rows(Ok(()), 5, Some(link), Some(&tools), Some(&files));
+    let ghost observed_selected = selected;
     proof {
         let tool_rows = Some(&tools);
         let input_rows = Some(&files);
@@ -1186,7 +1187,7 @@ fn binding_passes_distinct_tool_and_input_indices() {
         assert(policy::binding_text_present(tool) && policy::binding_text_present(input));
         assert(policy::unique_binding_reference_index(tool_rows.unwrap(),tool.unwrap(),1));
         assert(policy::unique_binding_reference_index(input_rows.unwrap(),input.unwrap(),0));
-        match selected {
+        match observed_selected {
             Err(error) => {
                 assert(!policy::reference_result(tool_rows,tool,"tool",Err(error))) by {
                     if policy::reference_result(tool_rows,tool,"tool",Err(error)) {
