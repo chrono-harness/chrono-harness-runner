@@ -1987,6 +1987,12 @@ fn wire_invocation_checks_seal_then_template_then_entry_then_preparation() {
         non_short["schema_version"] = version;
         accepts(&request, &non_short);
     }
+    non_short
+        .as_object_mut()
+        .unwrap()
+        .remove("schema_version")
+        .unwrap();
+    accepts(&request, &non_short);
 }
 
 #[test]
