@@ -1750,15 +1750,25 @@ fn observe_producer(
     let mut tool = producer_version(
         serde_json::from_value(t["version_argv"].clone()).map_err(|e| e.to_string()),
         || t["program"].as_str(),
-        |program, version| observation::tool(root, program, version, env, timeout, limit)
-            .map_err(|error| {
-                prelaunch_error(root, directory, "producer-version", "version probe", &a.tool, &error)
-            }),
+        |program, version| {
+            observation::tool(root, program, version, env, timeout, limit).map_err(|error| {
+                prelaunch_error(
+                    root,
+                    directory,
+                    "producer-version",
+                    "version probe",
+                    &a.tool,
+                    &error,
+                )
+            })
+        },
     )?;
     tool.version = process_identities(tool.version);
-    let outcome = probe_outcome(tool.version.failure.is_some(), tool.version.exit_code, || {
-        crate::tool_version::check(t, &a.operation, &tool.version.stdout)
-    });
+    let outcome = probe_outcome(
+        tool.version.failure.is_some(),
+        tool.version.exit_code,
+        || crate::tool_version::check(t, &a.operation, &tool.version.stdout),
+    );
     probe_diagnostic(tool, outcome, |tool, reason| {
         let bytes = serde_json::to_vec(&tool).map_err(|e| e.to_string())?;
         let original = retain_original(root, directory, "producer-version", &bytes)
@@ -1829,33 +1839,44 @@ fn invoke(
         || {
             let receipt = json!({"action":a,"tool":tool,"request":req,"process":process,"environment_representation":"sha256"});
             let bytes = serde_json::to_vec(&receipt).map_err(|e| e.to_string())?;
-            retain_original(root, &retention_directory(req), "acquisition", &bytes)
-                .map_err(|e| format!(
+            retain_original(root, &retention_directory(req), "acquisition", &bytes).map_err(|e| {
+                format!(
                     "original acquisition retention failed: {e}; original acquisition: {}",
                     String::from_utf8_lossy(&bytes)
-                ))
+                )
+            })
         },
         || process.failure.is_some() || process.exit_code != 0,
-        |original| format!(
-            "input producer failed: {} (exit {}, {}) | {}\nOriginal acquisition: {}",
-            short_console::brief(&a.tool),
-            process.exit_code,
-            short_console::brief(process.failure.as_deref().unwrap_or("no transport failure")),
-            short_console::producer_cause(&process.stderr, &process.stdout),
-            original.path
-        ),
-        |stdout, original| decode(stdout).map_err(|e| format!(
-            "input producer decode failed: {} | {}\nOriginal acquisition: {}",
-            short_console::brief(&a.tool),
-            short_console::brief(&e),
-            original.path
-        )),
-        |req, p, original| validate_result(req, p).map_err(|e| format!(
-            "input producer validation failed: {} | {}\nOriginal acquisition: {}",
-            short_console::brief(&a.tool),
-            short_console::brief(&e),
-            original.path
-        )),
+        |original| {
+            format!(
+                "input producer failed: {} (exit {}, {}) | {}\nOriginal acquisition: {}",
+                short_console::brief(&a.tool),
+                process.exit_code,
+                short_console::brief(process.failure.as_deref().unwrap_or("no transport failure")),
+                short_console::producer_cause(&process.stderr, &process.stdout),
+                original.path
+            )
+        },
+        |stdout, original| {
+            decode(stdout).map_err(|e| {
+                format!(
+                    "input producer decode failed: {} | {}\nOriginal acquisition: {}",
+                    short_console::brief(&a.tool),
+                    short_console::brief(&e),
+                    original.path
+                )
+            })
+        },
+        |req, p, original| {
+            validate_result(req, p).map_err(|e| {
+                format!(
+                    "input producer validation failed: {} | {}\nOriginal acquisition: {}",
+                    short_console::brief(&a.tool),
+                    short_console::brief(&e),
+                    original.path
+                )
+            })
+        },
     )?;
     if let Some(inventory) = crate::retained_artifacts::retention::Inventory::adopted(root)? {
         inventory.dependencies_paths(
@@ -1926,15 +1947,20 @@ pub fn retain_bytes(root: &Path, prefix: &str, bytes: &[u8]) -> Result<String, S
         publication,
         |owner, length| owner.check_length(length),
         |path, bytes| {
-            let mut file = fs::OpenOptions::new().write(true).open(path).map_err(|e| e.to_string())?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map_err(|e| e.to_string())?;
             crate::retained_artifacts::retention::sync_after(
                 file.write_all(bytes).map_err(|e| e.to_string()),
                 || file.sync_all().map_err(|e| e.to_string()),
             )
         },
-        |owner, bytes| owner.complete(
-            json!({"kind":"preparation-original","sha256":sha256(bytes),"length":bytes.len()}),
-        ),
+        |owner, bytes| {
+            owner.complete(
+                json!({"kind":"preparation-original","sha256":sha256(bytes),"length":bytes.len()}),
+            )
+        },
     )?;
     Ok(path
         .strip_prefix(fs::canonicalize(root).map_err(|e| e.to_string())?)
@@ -2082,14 +2108,15 @@ pub fn prepare(
         |c, (env, inherited)| {
             let source = preparation_source(env.get(SOURCE).map(String::as_str))?;
             let (profile, native_artifacts) = native_policy(root, &cfg, &c, source, &selection)?;
-            let (host_hash, effective_hash, profile_hash, initial_hash) = preparation_file_identities(
-                host_config,
-                &bytes,
-                &profile,
-                c.initial_profile.as_deref(),
-                |path| Ok(file_identity(&no_symlink_parents(root, path)?)?.0),
-                sha256,
-            )?;
+            let (host_hash, effective_hash, profile_hash, initial_hash) =
+                preparation_file_identities(
+                    host_config,
+                    &bytes,
+                    &profile,
+                    c.initial_profile.as_deref(),
+                    |path| Ok(file_identity(&no_symlink_parents(root, path)?)?.0),
+                    sha256,
+                )?;
             let req = InputRequest {
                 schema: REQUEST.into(),
                 host_root: root.into(),
@@ -2100,9 +2127,12 @@ pub fn prepare(
                 effective_config_sha256: effective_hash,
                 profile_sha256: profile_hash,
                 profile,
-                initial_profile: c.initial_profile.as_ref().zip(initial_hash).map(|(path, sha256)| {
-                    ProfileBinding { path: path.clone(), sha256 }
-                }),
+                initial_profile: c.initial_profile.as_ref().zip(initial_hash).map(
+                    |(path, sha256)| ProfileBinding {
+                        path: path.clone(),
+                        sha256,
+                    },
+                ),
                 native_artifacts,
                 selection,
                 prepared: None,

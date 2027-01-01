@@ -98,7 +98,10 @@ fn main() {
         Some("collect-ci") => {
             assert_eq!(request["selection"]["kind"], "collect");
             assert_eq!(request["source"], "local");
-            assert_eq!(request["prepared"]["evidence"]["current_observation"]["owner"], "local");
+            assert_eq!(
+                request["prepared"]["evidence"]["current_observation"]["owner"],
+                "local"
+            );
             observation["owner"] = json!("ci");
             scope = request["prepared"]["scope"].clone();
             ".chrono-harness/state/preparation/collection-ci.json"
