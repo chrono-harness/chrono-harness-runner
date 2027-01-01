@@ -2046,6 +2046,21 @@ fn wire_invocation_checks_seal_then_template_then_entry_then_preparation() {
         &participation,
         br#"{"operation":"worktree.check","tool":"producer","argv":["check"]}"#,
     );
+    let mut bad_action = participation.clone();
+    bad_action["config"]["canonical_check"]["participation"]["tool"] = json!("absent");
+    bad_action["config"]["canonical_check"]["participation"]["argv"] = json!(["bad\u{0}argv"]);
+    let rejected = run_query(&bad_action, Stdio::piped());
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert!(rejected.stdout.is_empty(), "{rejected:?}");
+    assert_eq!(rejected.stderr, b"invalid check input action\n");
+    bad_action["config"]["canonical_check"]["participation"]["argv"] = json!(["check"]);
+    let rejected = run_query(&bad_action, Stdio::piped());
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert!(rejected.stdout.is_empty(), "{rejected:?}");
+    assert_eq!(
+        rejected.stderr,
+        b"missing/ambiguous input producer tool absent\n"
+    );
     #[cfg(unix)]
     {
         // The declaration error must win before the streaming serializer sees stdout.
@@ -2894,6 +2909,65 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
     assert_eq!(changed, report["request"]);
     accepts(&changed, &config, true);
 
+    let host_path = ".chrono-harness/config.json";
+    let inventory_path = ".chrono-harness/ci/inventory.json";
+    let host_file = dir.path().join(host_path);
+    let original_host = fs::read(&host_file).unwrap();
+    let mut declared_inventory = config.clone();
+    declared_inventory["canonical_check"]["initial_profile"] = json!(inventory_path);
+    let host_bytes = serde_json::to_vec(&declared_inventory).unwrap();
+    fs::write(&host_file, &host_bytes).unwrap();
+    let mut inventory = profile.clone();
+    inventory["policy"]["units"] = json!({
+        "business": {"tests":["test:business"], "report_path":".chrono-harness/state/business.json"}
+    });
+    let bind_inventory = |inventory: &Value| {
+        let bytes = serde_json::to_vec(inventory).unwrap();
+        fs::write(dir.path().join(inventory_path), &bytes).unwrap();
+        let mut request = original.clone();
+        request["host_config_sha256"] = json!(chrono_harness::sha256(&host_bytes));
+        request["effective_config_sha256"] = request["host_config_sha256"].clone();
+        request["initial_profile"] =
+            json!({"path":inventory_path, "sha256":chrono_harness::sha256(&bytes)});
+        request
+    };
+    let expected_inventory = bind_inventory(&inventory);
+    let query_inventory =
+        |request: &Value| run_query(&json!({"mode":"local-preparation", "request":request}));
+    let observed = query_inventory(&expected_inventory);
+    assert_eq!(observed.status.code(), Some(0), "{observed:?}");
+    assert_eq!(observed.stdout, b"null");
+    assert!(observed.stderr.is_empty(), "{observed:?}");
+    let typed: chrono_harness::prepared::InputRequest =
+        serde_json::from_value(expected_inventory.clone()).unwrap();
+    chrono_harness::prepared::validate_initial_contract(dir.path(), &typed).unwrap();
+    let mut wrong_inventory = inventory.clone();
+    wrong_inventory["policy"]["facts_config"] = json!(".chrono-harness/nearby.json");
+    let wrong_binding = bind_inventory(&wrong_inventory);
+    let observed = query_inventory(&expected_inventory);
+    assert_eq!(observed.status.code(), Some(2), "{observed:?}");
+    assert!(observed.stdout.is_empty(), "{observed:?}");
+    assert_eq!(observed.stderr, b"initial profile identity drift\n");
+    let observed = query_inventory(&wrong_binding);
+    assert_eq!(observed.status.code(), Some(2), "{observed:?}");
+    assert!(observed.stdout.is_empty(), "{observed:?}");
+    assert_eq!(
+        observed.stderr,
+        b"scoped inventory requires nonempty units and matching host bindings\n"
+    );
+    let wrong_typed: chrono_harness::prepared::InputRequest =
+        serde_json::from_value(wrong_binding).unwrap();
+    assert_eq!(
+        chrono_harness::prepared::validate_initial_contract(dir.path(), &wrong_typed).unwrap_err(),
+        "scoped inventory requires nonempty units and matching host bindings",
+    );
+    assert_eq!(bind_inventory(&inventory), expected_inventory);
+    let observed = query_inventory(&expected_inventory);
+    assert_eq!(observed.status.code(), Some(0), "{observed:?}");
+    assert_eq!(observed.stdout, b"null");
+    assert!(observed.stderr.is_empty(), "{observed:?}");
+    fs::write(&host_file, original_host).unwrap();
+
     let mut profile = config.clone();
     profile["canonical_check"]["profile"] = json!("outside.json");
     let base = std::mem::replace(&mut changed["base"], Value::Null);
@@ -3223,6 +3297,67 @@ fn retained_reference_cli_registers_process_evidence_before_judge_spawn() {
         receipt["environment_digest"],
         chrono_harness::wire::digest(&environment).unwrap()
     );
+
+    participating["canonical_check"]["participation"]["argv"] = json!(["lifecycle"]);
+    fs::write(
+        dir.path().join(".chrono-harness/config.json"),
+        serde_json::to_vec(&participating).unwrap(),
+    )
+    .unwrap();
+    let lifecycle = |marker: Option<&Path>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_chrono-harness-test-cli"));
+        command
+            .current_dir(dir.path())
+            .args(["check", "--unit", "business"])
+            .env(selector, "local")
+            .env(
+                "CHRONO_TEST_AUTHENTICATION",
+                "inert authentication fixture λ",
+            )
+            .env_remove("CHRONO_TEST_AUTHENTICATION_ABSENT")
+            .env("CHRONO_TEST_PREPARATION_JOB", "job-example");
+        match marker {
+            Some(path) => {
+                command.env("CHRONO_WORKTREE_CHECK", path);
+            }
+            None => {
+                command.env_remove("CHRONO_WORKTREE_CHECK");
+            }
+        }
+        command.output().unwrap()
+    };
+    let wrong_root = dir.path().join("another-root");
+    let refused = lifecycle(Some(&wrong_root));
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert_eq!(
+        refused.stderr,
+        b"E_CHECK: check participation root mismatch\n"
+    );
+    let result = lifecycle(None);
+    assert_eq!(result.status.code(), Some(7), "{result:?}");
+    assert_eq!(result.stdout, b"managed output\n");
+    assert_eq!(result.stderr, b"managed error\nowner error\n");
+
+    let local_root = tempfile::tempdir().unwrap();
+    let keep = || {
+        chrono_harness::prepared::retain_original(
+            local_root.path(),
+            ".chrono-harness/state/preparation/",
+            "worktree-version",
+            b"version\n",
+        )
+    };
+    let first = keep().unwrap();
+    let target = local_root.path().join(&first.path);
+    assert_eq!(fs::read(&target).unwrap(), b"version\n");
+    fs::write(&target, b"changed\n").unwrap();
+    assert_eq!(keep().unwrap_err(), "addressed original bytes mismatch");
+    assert_eq!(fs::read(&target).unwrap(), b"changed\n");
+    fs::write(&target, b"version\n").unwrap();
+    let reused = keep().unwrap();
+    assert_eq!(reused.path, first.path);
+    assert_eq!(reused.sha256, first.sha256);
 }
 
 #[test]

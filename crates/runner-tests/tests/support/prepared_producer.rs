@@ -53,6 +53,28 @@ fn main() {
         print!("{{}}");
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("lifecycle") {
+        assert!(
+            std::env::args()
+                .skip(1)
+                .eq(["lifecycle", "--unit", "business"].map(str::to_owned))
+        );
+        print!(
+            "{}",
+            json!({
+                "status": "failed",
+                "managed_command_failed": true,
+                "managed_process": {
+                    "failure": null,
+                    "exit_code": 7,
+                    "stdout": "managed output\n",
+                    "stderr": "managed error\n"
+                }
+            })
+        );
+        eprint!("owner error\n");
+        return;
+    }
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input).unwrap();
     let request: Value = serde_json::from_slice(&input).unwrap();

@@ -378,7 +378,7 @@ pub open spec fn byte_prefix(path: Seq<u8>, prefix: Seq<u8>) -> bool {
     prefix.len() <= path.len() && path.take(prefix.len() as int) == prefix
 }
 
-fn literal_prefix(path: &[u8], prefix: &[u8]) -> (matches: bool)
+pub(crate) fn literal_prefix(path: &[u8], prefix: &[u8]) -> (matches: bool)
     ensures matches == byte_prefix(path@, prefix@),
 {
     if path.len() < prefix.len() { return false; }

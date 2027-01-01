@@ -7,6 +7,66 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub enum LocalOriginal<F> { Created(F), Present }
+
+pub fn write_local_original<'a, F, Write, Read>(
+    opened: Result<LocalOriginal<F>, String>, bytes: &'a [u8], write: Write, read: Read,
+) -> (out: Result<(), String>)
+    where Write: FnOnce(F, &'a [u8]) -> Result<(), String>, Read: FnOnce() -> Result<Vec<u8>, String>,
+    requires opened is Ok && opened->Ok_0 is Created ==> write.requires((opened->Ok_0->Created_0, bytes)),
+        opened is Ok && opened->Ok_0 is Present ==> read.requires(()),
+    ensures match opened {
+        Err(error) => out == Err::<(), String>(error),
+        Ok(LocalOriginal::Created(file)) => write.ensures((file, bytes), out),
+        Ok(LocalOriginal::Present) => exists|seen: Result<Vec<u8>, String>|
+            #[trigger] read.ensures((), seen) && match seen {
+                Err(error) => out == Err::<(), String>(error),
+                Ok(original) => if original@ == bytes@ { out == Ok::<(), String>(()) }
+                    else { out is Err && out->Err_0@ == "addressed original bytes mismatch"@ },
+            },
+    },
+{
+    match opened? {
+        LocalOriginal::Created(file) => write(file, bytes),
+        LocalOriginal::Present => {
+            let seen = read();
+            assert(read.ensures((), seen));
+            let original = seen?;
+            if !identifiers::equal_bytes(original.as_slice(), bytes) {
+                Err("addressed original bytes mismatch".to_string())
+            } else { Ok(()) }
+        },
+    }
+}
+
+/// Read back the original address after either the retained publication or the
+/// local writer succeeds. A failed managed publication cannot enter the local writer.
+pub fn keep_addressed_original<'a, T, Publish, Local, Observe>(
+    path: &'a str, bytes: &'a [u8], publish: Publish, local: Local, observe: Observe,
+) -> (out: Result<T, String>)
+    where Publish: FnOnce(&'a str, &'a [u8]) -> Result<bool, String>,
+        Local: FnOnce(&'a str, &'a [u8]) -> Result<(), String>,
+        Observe: FnOnce(&'a str) -> Result<T, String>,
+    requires publish.requires((path, bytes)),
+        publish.ensures((path, bytes), Ok::<bool, String>(false)) ==> local.requires((path, bytes)),
+        publish.ensures((path, bytes), Ok::<bool, String>(true))
+            || (publish.ensures((path, bytes), Ok::<bool, String>(false))
+                && local.ensures((path, bytes), Ok::<(), String>(())))
+            ==> observe.requires((path,)),
+    ensures exists|published: Result<bool, String>| #[trigger] publish.ensures((path, bytes), published)
+        && match published {
+            Err(error) => out == Err::<T, String>(error),
+            Ok(true) => observe.ensures((path,), out),
+            Ok(false) => (out is Err && local.ensures((path, bytes), Err::<(), String>(out->Err_0)))
+                || (local.ensures((path, bytes), Ok::<(), String>(())) && observe.ensures((path,), out)),
+        },
+{
+    let published = publish(path, bytes);
+    assert(publish.ensures((path, bytes), published));
+    if !published? { local(path, bytes)?; }
+    observe(path)
+}
+
 /// Oversized original bytes cannot reach the digest comparison.
 pub fn bounded_original<F>(length: usize, digest_matches: F) -> (valid: bool)
     where F: FnOnce() -> bool,
@@ -374,6 +434,7 @@ pub fn original(root: &Path, path: &str) -> Result<Original, String> {
 }
 /// Reuse exact original bytes in the selected evidence owner; no recursive evidence duplication.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 64f2c4f9c71680e39f4cc54df1e0cc519c80d0a10fb7d4e2ce4454eefc491613 Supply the content address, retained publisher, native create-new observation and actual file reads and writes to keep_addressed_original and write_local_original.
 pub fn retain_original(
     root: &Path,
     dir: &str,
@@ -382,32 +443,44 @@ pub fn retain_original(
 ) -> Result<Original, String> {
     directory(dir)?;
     units::id(prefix)?;
-    let path = format!("{dir}{prefix}-{}.json", sha256(bytes));
-    if crate::retained_artifacts::retention::publish_pending_original(
-        root,
-        "check-original",
+    let digest = sha256(bytes);
+    let path = format!("{dir}{prefix}-{digest}.json");
+    keep_addressed_original(
         &path,
         bytes,
-        serde_json::json!({"kind":"addressed-original","sha256":sha256(bytes),"length":bytes.len()}),
-    )? {
-        return original(root, &path);
-    }
-    let target = no_symlink_parents(root, &path)?;
-    fs::create_dir_all(target.parent().ok_or("original parent")?).map_err(|e| e.to_string())?;
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&target)
-    {
-        Ok(mut f) => f.write_all(bytes).map_err(|e| e.to_string())?,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if fs::read(&target).map_err(|e| e.to_string())? != bytes {
-                return Err("addressed original bytes mismatch".into());
-            }
-        }
-        Err(e) => return Err(e.to_string()),
-    }
-    original(root, &path)
+        |path, bytes| {
+            crate::retained_artifacts::retention::publish_pending_original(
+                root,
+                "check-original",
+                path,
+                bytes,
+                serde_json::json!({"kind":"addressed-original","sha256":digest,"length":bytes.len()}),
+            )
+        },
+        |path, bytes| {
+            let target = no_symlink_parents(root, path)?;
+            fs::create_dir_all(target.parent().ok_or("original parent")?)
+                .map_err(|e| e.to_string())?;
+            let opened = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+            {
+                Ok(file) => Ok(LocalOriginal::Created(file)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Ok(LocalOriginal::Present)
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            write_local_original(
+                opened,
+                bytes,
+                |mut file, bytes| file.write_all(bytes).map_err(|e| e.to_string()),
+                || fs::read(&target).map_err(|e| e.to_string()),
+            )
+        },
+        |path| original(root, path),
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 454045255f0414122731f1b2c93da4e6923a257e8d297955d3f20f38879a5673 Project the public Original path to storage_path without interpreting the digest as a path.

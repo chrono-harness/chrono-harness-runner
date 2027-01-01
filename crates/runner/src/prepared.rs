@@ -3,13 +3,595 @@
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 #[cfg(verus_keep_ghost)]
 use super::identifiers;
+#[cfg(verus_keep_ghost)]
+use super::units;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
 
 verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Serialize, Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub struct Action {
+    pub operation: String,
+    pub tool: String,
+    pub argv: Vec<String>,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Serialize, Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub struct Inputs {
+    #[cfg_attr(not(verus_keep_ghost), serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub inherit_environment: Vec<String>,
+    pub local: Action,
+    #[cfg_attr(not(verus_keep_ghost), serde(default, skip_serializing_if = "Option::is_none"))]
+    pub ci: Option<Action>,
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Serialize, Deserialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub struct Canonical {
+    pub operation: String,
+    pub argv: Vec<String>,
+    pub profile: String,
+    #[cfg_attr(not(verus_keep_ghost), serde(default, skip_serializing_if = "Option::is_none"))]
+    pub initial_profile: Option<String>,
+    pub inputs: Inputs,
+    #[cfg_attr(not(verus_keep_ghost), serde(default, skip_serializing_if = "Option::is_none"))]
+    pub participation: Option<Action>,
+}
+
+pub open spec fn command_matches(c: &Canonical, runner: Option<&str>) -> bool {
+    c.operation@ == "validate.delta"@ && runner is Some && c.argv@.len() == 2
+        && c.argv@[0]@ == runner.unwrap()@ && c.argv@[1]@ == "check"@
+}
+
+fn declaration_command(c: &Canonical, runner: Option<&str>) -> (out: Result<(), String>)
+    ensures if c.operation@ == "validate.delta"@ && runner is None {
+        out is Err && out->Err_0@ == "runner path missing"@
+    } else if command_matches(c, runner) { out == Ok::<(), String>(()) }
+    else { out is Err && out->Err_0@ == "short canonical_check must declare runner check"@ },
+{
+    if identifiers::equal_text(c.operation.as_str(), "validate.delta") {
+        let Some(runner) = runner else { return Err("runner path missing".to_string()); };
+        if c.argv.len() == 2 && identifiers::equal_text(c.argv[0].as_str(), runner)
+            && identifiers::equal_text(c.argv[1].as_str(), "check") {
+            return Ok(());
+        }
+    }
+    Err("short canonical_check must declare runner check".to_string())
+}
+
+pub open spec fn host_profile(path: &String) -> bool {
+    let bytes = vstd::utf8::encode_utf8(path@);
+    units::byte_prefix(bytes, ".chrono-harness/".spec_bytes())
+        && !units::byte_prefix(bytes, ".chrono-harness/state/".spec_bytes())
+}
+
+fn host_profile_path(path: &String) -> (valid: bool)
+    ensures valid == host_profile(path),
+{
+    let path = path.as_str();
+    units::literal_prefix(path.as_bytes(), ".chrono-harness/".as_bytes())
+        && !units::literal_prefix(path.as_bytes(), ".chrono-harness/state/".as_bytes())
+}
+
+fn preparation_artifact(path: Option<&str>, untracked: bool) -> (owns: bool)
+    ensures owns == (untracked && match path {
+        None => false,
+        Some(path) => units::byte_prefix(".chrono-harness/state/preparation/".spec_bytes(), path.spec_bytes())
+            || units::state_prefix(path),
+    }),
+{
+    if !untracked { return false; }
+    let Some(path) = path else { return false; };
+    units::literal_prefix(".chrono-harness/state/preparation/".as_bytes(), path.as_bytes())
+        || units::literal_prefix(path.as_bytes(), ".chrono-harness/state/".as_bytes())
+}
+
+pub open spec fn next_action(action: &Action, local: Option<&Action>, ci: Option<&Action>) -> bool {
+    (local is Some ==> local.unwrap().operation@ != action.operation@)
+        && (ci is Some ==> ci.unwrap().operation@ != action.operation@)
+        && action.operation@.len() > 0 && action.tool@.len() > 0 && action.argv@.len() > 0
+        && forall|i: int| 0 <= i < action.argv@.len()
+            ==> no_nul(vstd::utf8::encode_utf8((#[trigger] action.argv@[i])@))
+}
+
+pub open spec fn no_nul(bytes: Seq<u8>) -> bool {
+    forall|i: int| 0 <= i < bytes.len() ==> #[trigger] bytes[i] != 0u8
+}
+
+fn action_contains_no_nul(bytes: &[u8]) -> (ok: bool)
+    ensures ok == no_nul(bytes@),
+{
+    let mut i = 0;
+    while i < bytes.len()
+        invariant i <= bytes.len(), forall|j: int| 0 <= j < i ==> #[trigger] bytes@[j] != 0u8,
+        decreases bytes.len() - i,
+    {
+        if bytes[i] == 0 { return false; }
+        i += 1;
+    }
+    true
+}
+
+fn check_action(action: &Action, local: Option<&Action>, ci: Option<&Action>) -> (ok: bool)
+    ensures ok == next_action(action, local, ci),
+{
+    if let Some(local) = local {
+        if identifiers::equal_text(action.operation.as_str(), local.operation.as_str()) {
+            return false;
+        }
+    }
+    if let Some(ci) = ci {
+        if identifiers::equal_text(action.operation.as_str(), ci.operation.as_str()) {
+            return false;
+        }
+    }
+    if action.operation.is_empty() || action.tool.is_empty() || action.argv.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    while i < action.argv.len()
+        invariant i <= action.argv.len(),
+            forall|k: int| 0 <= k < i
+                ==> no_nul(vstd::utf8::encode_utf8((#[trigger] action.argv@[k])@)),
+        decreases action.argv.len() - i,
+    {
+        let arg = action.argv[i].as_str();
+        if !action_contains_no_nul(arg.as_bytes()) { return false; }
+        i += 1;
+    }
+    true
+}
+
+#[verifier::prophetic]
+pub open spec fn action_result<'a, Tool: Fn(&'a String) -> Result<(), String>>(
+    action: &'a Action, local: Option<&Action>, ci: Option<&Action>, tool: Tool,
+    out: Result<(), String>,
+) -> bool {
+    if next_action(action, local, ci) { tool.ensures((&action.tool,), out) }
+    else { out is Err && out->Err_0@ == "invalid check input action"@ }
+}
+
+fn admit_action<'a, Tool: Fn(&'a String) -> Result<(), String>>(
+    action: &'a Action, local: Option<&Action>, ci: Option<&Action>, tool: &Tool,
+) -> (out: Result<(), String>)
+    requires next_action(action, local, ci) ==> tool.requires((&action.tool,)),
+    ensures action_result(action, local, ci, *tool, out),
+{
+    if !check_action(action, local, ci) { return Err("invalid check input action".to_string()); }
+    tool(&action.tool)
+}
+
+#[verifier::prophetic]
+pub open spec fn declaration_actions<'a, Tool: Fn(&'a String) -> Result<(), String>>(
+    c: &'a Canonical, tool: Tool, out: Result<(), String>,
+) -> bool {
+    let local = &c.inputs.local;
+    let ci = match &c.inputs.ci { Some(action) => Some(action), None => None };
+    let participation = match &c.participation { Some(action) => Some(action), None => None };
+    (out is Err && action_result(local, None, None, tool, out))
+        || (action_result(local, None, None, tool, Ok(()))
+            && ((ci is Some && out is Err && action_result(ci.unwrap(), Some(local), None, tool, out))
+                || ((ci is None || action_result(ci.unwrap(), Some(local), None, tool, Ok(())))
+                    && match participation {
+                        None => out == Ok::<(), String>(()),
+                        Some(action) => action_result(action, Some(local), ci, tool, out),
+                    })))
+}
+
+#[verifier::prophetic]
+pub open spec fn declaration_policy<'a, Relative, Source, Artifacts>(
+    c: &'a Canonical, relative: Relative, source: Source, artifacts: Artifacts, out: Result<(), String>,
+) -> bool
+    where Relative: Fn(&'a String) -> Result<(), String>,
+        Source: FnOnce(&'a Inputs) -> Result<(bool, bool), String>,
+        Artifacts: FnOnce() -> Result<bool, String>,
+{
+    let p = &c.profile;
+    let first = |r: Result<(), String>| relative.ensures((p,), r);
+    (out is Err && first(out))
+        || (first(Ok(())) && (if !host_profile(p) {
+            out is Err && out->Err_0@ == "short profile must be a host policy"@
+        } else {
+            let initial = match &c.initial_profile { Some(p) => Some(p), None => None };
+            let initial_ok = |i: &String| relative.ensures((i,), Ok(()))
+                && host_profile(i) && i@ != c.profile@;
+            (initial is Some && out is Err && (relative.ensures((initial.unwrap(),), out)
+                || (relative.ensures((initial.unwrap(),), Ok(()))
+                    && (!host_profile(initial.unwrap()) || initial.unwrap()@ == c.profile@)
+                    && out->Err_0@ == "initial profile must be a separate host policy"@)))
+            || ((initial is None || initial_ok(initial.unwrap()))
+                && exists|seen: Result<(bool, bool), String>|
+                    #[trigger] source.ensures((&c.inputs,), seen) && match seen {
+                        Err(e) => out == Err::<(), String>(e),
+                        Ok((inherited, fixed)) => if !inherited || fixed {
+                            out is Err && out->Err_0@ == "short check must inherit CHRONO_CHECK_SOURCE without a fixed override"@
+                        } else {
+                            exists|owned: Result<bool, String>| #[trigger] artifacts.ensures((), owned)
+                                && match owned {
+                                    Err(e) => out == Err::<(), String>(e),
+                                    Ok(true) => out == Ok::<(), String>(()),
+                                    Ok(false) => out is Err && out->Err_0@ == "short preparation lacks declared artifact ownership"@,
+                                }
+                        },
+                    })
+        }))
+}
+
+fn admit_declaration_policy<'a, Relative, Source, Artifacts>(
+    c: &'a Canonical, relative: Relative, source: Source, artifacts: Artifacts,
+) -> (out: Result<(), String>)
+    where Relative: Fn(&'a String) -> Result<(), String>,
+        Source: FnOnce(&'a Inputs) -> Result<(bool, bool), String>,
+        Artifacts: FnOnce() -> Result<bool, String>,
+    requires forall|p: &'a String| relative.requires((p,)),
+        source.requires((&c.inputs,)), artifacts.requires(()),
+    ensures declaration_policy(c, relative, source, artifacts, out),
+{
+    let profile = &c.profile;
+    relative(profile)?;
+    if !host_profile_path(profile) { return Err("short profile must be a host policy".to_string()); }
+    if let Some(initial) = &c.initial_profile {
+        relative(initial)?;
+        if !host_profile_path(initial) || identifiers::equal_text(initial.as_str(), profile.as_str()) {
+            return Err("initial profile must be a separate host policy".to_string());
+        }
+    }
+    let observed = source(&c.inputs);
+    assert(source.ensures((&c.inputs,), observed));
+    let (inherited, fixed) = observed?;
+    if !inherited || fixed {
+        return Err("short check must inherit CHRONO_CHECK_SOURCE without a fixed override".to_string());
+    }
+    let owned = artifacts();
+    assert(artifacts.ensures((), owned));
+    if !owned? { return Err("short preparation lacks declared artifact ownership".to_string()); }
+    Ok(())
+}
+
+/// Check one declaration before any consumer can use its producer actions.
+pub fn admit_declaration<'a, Relative, Source, Artifacts, Tool>(
+    c: &'a Canonical, runner: Option<&str>, relative: Relative, source: Source, artifacts: Artifacts, tool: Tool,
+) -> (out: Result<(), String>)
+    where Relative: Fn(&'a String) -> Result<(), String>,
+        Source: FnOnce(&'a Inputs) -> Result<(bool, bool), String>,
+        Artifacts: FnOnce() -> Result<bool, String>,
+        Tool: Fn(&'a String) -> Result<(), String>,
+    requires command_matches(c, runner) ==> (
+        (forall|p: &'a String| relative.requires((p,)))
+        && source.requires((&c.inputs,)) && artifacts.requires(())
+        && (forall|p: &'a String| tool.requires((p,)))),
+    ensures if !command_matches(c, runner) {
+        out is Err && out->Err_0@ == if c.operation@ == "validate.delta"@ && runner is None {
+            "runner path missing"@
+        } else { "short canonical_check must declare runner check"@ }
+    } else {
+        (out is Err && declaration_policy(c, relative, source, artifacts, out))
+            || (declaration_policy(c, relative, source, artifacts, Ok(())) && declaration_actions(c, tool, out))
+    },
+{
+    declaration_command(c, runner)?;
+    admit_declaration_policy(c, relative, source, artifacts)?;
+    let local = &c.inputs.local;
+    admit_action(local, None, None, &tool)?;
+    let ci = c.inputs.ci.as_ref();
+    if let Some(action) = ci { admit_action(action, Some(local), None, &tool)?; }
+    if let Some(action) = &c.participation { return admit_action(action, Some(local), ci, &tool); }
+    Ok(())
+}
+
+fn inventory_profile(schema: Option<&str>) -> (scoped: bool)
+    ensures scoped == (schema is Some && schema.unwrap()@ == units::PROFILE@),
+{
+    match schema { Some(schema) => identifiers::equal_text(schema, units::PROFILE), None => false }
+}
+
+fn scoped_inventory_policy(
+    units: usize, facts: Option<&str>, registration: Option<&str>, host: &str,
+) -> (out: Result<(), String>)
+    ensures if units > 0 && facts is Some && facts.unwrap()@ == host@
+        && registration is Some && registration.unwrap()@ == host@ {
+        out == Ok::<(), String>(())
+    } else { out is Err && out->Err_0@ == "scoped inventory requires nonempty units and matching host bindings"@ },
+{
+    if units != 0
+        && match facts { Some(facts) => identifiers::equal_text(facts, host), None => false }
+        && match registration { Some(registration) => identifiers::equal_text(registration, host), None => false }
+    {
+        Ok(())
+    } else {
+        Err("scoped inventory requires nonempty units and matching host bindings".to_string())
+    }
+}
+
+fn standalone_inventory_policy(declared_host: &str, host: &str) -> (out: Result<(), String>)
+    ensures if declared_host@ == host@ { out == Ok::<(), String>(()) }
+        else { out is Err && out->Err_0@ == "initial profile host binding mismatch"@ },
+{
+    if identifiers::equal_text(declared_host, host) { Ok(()) }
+    else { Err("initial profile host binding mismatch".to_string()) }
+}
+
+fn validate_inventory<'a, V, Scoped, Standalone>(
+    scoped: bool, document: V, host: &'a str, check_scoped: Scoped, check_standalone: Standalone,
+) -> (out: Result<(), String>)
+    where Scoped: FnOnce(V, &'a str) -> Result<(), String>,
+        Standalone: FnOnce(V, &'a str) -> Result<(), String>,
+    requires scoped ==> check_scoped.requires((document, host)),
+        !scoped ==> check_standalone.requires((document, host)),
+    ensures if scoped { check_scoped.ensures((document, host), out) }
+        else { check_standalone.ensures((document, host), out) },
+{
+    if scoped { check_scoped(document, host) } else { check_standalone(document, host) }
+}
+
+/// Choose the explicit binding or the existing unit profile from the request.
+pub fn admit_initial_inventory<'a, R: ?Sized, Select, Bound, Existing>(
+    root: &'a R, host: &'a str, regular: &'a str, explicit: bool,
+    select: Select, bound: Bound, load_existing: Existing,
+) -> (out: Result<(), String>)
+    where Select: FnOnce() -> Result<&'a str, String>,
+        Bound: FnOnce(&'a R, &'a str, &'a str) -> Result<(), String>,
+        Existing: FnOnce(&'a R, &'a str) -> Result<(String, usize), String>,
+    requires explicit ==> select.requires(()),
+        forall|p: &'a str| explicit && #[trigger] select.ensures((), Ok::<&str, String>(p))
+            ==> bound.requires((root, p, host)),
+        !explicit ==> load_existing.requires((root, regular)),
+    ensures if explicit {
+        (out is Err && select.ensures((), Err::<&str, String>(out->Err_0)))
+            || exists|p: &'a str| #[trigger] select.ensures((), Ok::<&str, String>(p))
+                && bound.ensures((root, p, host), out)
+    } else {
+        exists|seen: Result<(String, usize), String>| #[trigger] load_existing.ensures((root, regular), seen)
+            && match seen {
+                Err(e) => out == Err::<(), String>(e),
+                Ok((schema, count)) => if schema@ == units::PROFILE@ && count > 0 {
+                    out == Ok::<(), String>(())
+                } else { out is Err && out->Err_0@ == "initial profile binding missing"@ },
+            }
+    },
+{
+    if explicit {
+        let profile = select();
+        assert(select.ensures((), profile));
+        return bound(root, profile?, host);
+    }
+    let seen = load_existing(root, regular);
+    assert(load_existing.ensures((root, regular), seen));
+    let (schema, count) = seen?;
+    if !inventory_profile(Some(schema.as_str())) || count == 0 {
+        return Err("initial profile binding missing".to_string());
+    }
+    Ok(())
+}
+
+pub fn admit_input_profile<'a, Read, Inventory>(
+    profile: Option<(&'a str, &'a str)>, read: Read, inventory: Inventory,
+) -> (out: Result<(), String>)
+    where Read: FnOnce(&'a str) -> Result<String, String>,
+        Inventory: FnOnce(&'a str) -> Result<(), String>,
+    requires profile is Some ==> read.requires((profile.unwrap().0,)),
+        forall|digest: String| profile is Some
+            && #[trigger] read.ensures((profile.unwrap().0,), Ok::<String, String>(digest))
+            && digest@ == profile.unwrap().1@ ==> inventory.requires((profile.unwrap().0,)),
+    ensures match profile {
+        None => out == Ok::<(), String>(()),
+        Some((path, expected)) => exists|seen: Result<String, String>|
+            #[trigger] read.ensures((path,), seen) && match seen {
+                Err(e) => out == Err::<(), String>(e),
+                Ok(digest) => if digest@ == expected@ { inventory.ensures((path,), out) }
+                    else { out is Err && out->Err_0@ == "initial profile identity drift"@ },
+            },
+    },
+{
+    let Some((path, expected)) = profile else { return Ok(()); };
+    let seen = read(path);
+    assert(read.ensures((path,), seen));
+    let digest = seen?;
+    if !identifiers::equal_text(digest.as_str(), expected) {
+        return Err("initial profile identity drift".to_string());
+    }
+    inventory(path)
+}
+
+fn request_artifact(directory: &str, path: Option<&str>, untracked: bool) -> (owns: bool)
+    ensures owns == (untracked && match path {
+        None => false,
+        Some(path) => units::byte_prefix(directory.spec_bytes(), path.spec_bytes()),
+    }),
+{
+    if !untracked { return false; }
+    let Some(path) = path else { return false; };
+    units::literal_prefix(directory.as_bytes(), path.as_bytes())
+}
+
+/// The optional initial inventory must pass before the selected retention
+/// directory, the producer/upload contract and the requested unit.
+pub fn finish_input_policy<'a, A, Owner, Compare, Unit>(
+    initial: Result<(), String>, owned: Owner, actual: &'a A, requested: &'a A,
+    same_artifacts: Compare, unit: Option<&'a str>, validate_unit: Unit,
+) -> (out: Result<(), String>)
+    where Owner: FnOnce() -> Result<bool, String>, Compare: FnOnce(&'a A, &'a A) -> bool,
+        Unit: FnOnce(&'a str) -> Result<(), String>,
+    requires initial is Ok ==> owned.requires(()),
+        initial is Ok && owned.ensures((), Ok::<bool, String>(true))
+            ==> same_artifacts.requires((actual, requested)),
+        initial is Ok && owned.ensures((), Ok::<bool, String>(true))
+            && same_artifacts.ensures((actual, requested), true) && unit is Some
+            ==> validate_unit.requires((unit.unwrap(),)),
+    ensures match initial {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(()) => exists|owner: Result<bool, String>| #[trigger] owned.ensures((), owner) && match owner {
+            Err(e) => out == Err::<(), String>(e),
+            Ok(false) => out is Err && out->Err_0@ == "short retention directory lacks declared artifact ownership"@,
+            Ok(true) => exists|same: bool| #[trigger] same_artifacts.ensures((actual, requested), same)
+                && if !same { out is Err && out->Err_0@ == "check input producer/upload contract mismatch"@ }
+                    else { match unit {
+                        None => out == Ok::<(), String>(()),
+                        Some(unit) => validate_unit.ensures((unit,), out),
+                    } },
+        },
+    },
+{
+    initial?;
+    let owner = owned();
+    assert(owned.ensures((), owner));
+    if !owner? { return Err("short retention directory lacks declared artifact ownership".to_string()); }
+    let same = same_artifacts(actual, requested);
+    assert(same_artifacts.ensures((actual, requested), same));
+    if !same { return Err("check input producer/upload contract mismatch".to_string()); }
+    if let Some(unit) = unit { validate_unit(unit) } else { Ok(()) }
+}
+
+/// A nested check can continue only under its own host's existing participation.
+pub fn dispatch_participation<A, O, Marker, Launch>(
+    action: Option<A>, marker: Marker, launch: Launch,
+) -> (out: Result<Option<O>, String>)
+    where Marker: FnOnce() -> Option<bool>, Launch: FnOnce(A) -> Result<O, String>,
+    requires action is Some ==> marker.requires(()),
+        action is Some && marker.ensures((), None) ==> launch.requires((action.unwrap(),)),
+    ensures match action {
+        None => out == Ok::<Option<O>, String>(None),
+        Some(action) => exists|observed: Option<bool>| #[trigger] marker.ensures((), observed)
+            && match observed {
+                Some(true) => out == Ok::<Option<O>, String>(None),
+                Some(false) => out is Err && out->Err_0@ == "check participation root mismatch"@,
+                None => match out {
+                    Ok(Some(value)) => launch.ensures((action,), Ok::<O, String>(value)),
+                    Ok(None) => false,
+                    Err(e) => launch.ensures((action,), Err::<O, String>(e)),
+                },
+            },
+    },
+{
+    let Some(action) = action else { return Ok(None); };
+    let observed = marker();
+    assert(marker.ensures((), observed));
+    match observed {
+        Some(true) => Ok(None),
+        Some(false) => Err("check participation root mismatch".to_string()),
+        None => match launch(action) { Ok(value) => Ok(Some(value)), Err(e) => Err(e) },
+    }
+}
+
+pub fn launch_participation<V, Process, Retain, Start>(
+    observed: Result<V, String>, retain: Retain, start: Start,
+) -> (out: Result<Process, String>)
+    where Retain: FnOnce(&V) -> Result<(), String>, Start: FnOnce(V) -> Result<Process, String>,
+    requires observed is Ok ==> retain.requires((&observed->Ok_0,)),
+        observed is Ok && retain.ensures((&observed->Ok_0,), Ok::<(), String>(()))
+            ==> start.requires((observed->Ok_0,)),
+    ensures match observed {
+        Err(e) => out == Err::<Process, String>(e),
+        Ok(version) => (out is Err && retain.ensures((&version,), Err::<(), String>(out->Err_0)))
+            || (retain.ensures((&version,), Ok::<(), String>(())) && start.ensures((version,), out)),
+    },
+{
+    let version = observed?;
+    retain(&version)?;
+    start(version)
+}
+
+fn participation_argv(mut argv: Vec<String>, args: &[&str]) -> (out: Vec<String>)
+    ensures out@.len() == argv@.len() + args@.len(),
+        forall|i: int| 0 <= i < argv@.len() ==> #[trigger] out@[i] == argv@[i],
+        forall|i: int| 0 <= i < args@.len() ==> (#[trigger] out@[argv@.len()+i])@ == args@[i]@,
+{
+    let ghost prefix = argv@;
+    let mut i = 0;
+    while i < args.len()
+        invariant i <= args.len(), argv@.len() == prefix.len() + i,
+            forall|j: int| 0 <= j < prefix.len() ==> #[trigger] argv@[j] == prefix[j],
+            forall|j: int| 0 <= j < i ==> (#[trigger] argv@[prefix.len()+j])@ == args@[j]@,
+        decreases args.len() - i,
+    {
+        argv.push(args[i].to_string());
+        i += 1;
+    }
+    argv
+}
+
+fn participation_document<R, Read>(failure: Option<String>, read: Read) -> (out: Result<R, String>)
+    where Read: FnOnce() -> Result<R, String>,
+    requires failure is None ==> read.requires(()),
+    ensures match failure {
+        Some(e) => out == Err::<R, String>(e),
+        None => read.ensures((), out),
+    },
+{
+    match failure { Some(e) => Err(e), None => read() }
+}
+
+fn managed_participation<T, R, Expand, Refused>(
+    row: Option<T>, expand: Expand, refused: Refused,
+) -> (out: Result<R, String>)
+    where Expand: FnOnce(T) -> Result<R, String>, Refused: FnOnce() -> String,
+    requires row is Some ==> expand.requires((row.unwrap(),)),
+        row is None ==> refused.requires(()),
+    ensures match row {
+        Some(row) => expand.ensures((row,), out),
+        None => out is Err && refused.ensures((), out->Err_0),
+    },
+{
+    match row { Some(row) => expand(row), None => Err(refused()) }
+}
+
+pub enum ParticipationError<'a> {
+    Managed(&'a str),
+    MissingExit,
+    Lifecycle,
+    MissingStdout,
+    MissingStderr,
+    OwnerStderr(String),
+    ExitRange,
+}
+
+#[verifier::prophetic]
+pub open spec fn participation_streams<'a, Owner: FnOnce() -> Result<&'a str, String>>(
+    exit: i64, stdout: &'a str, stderr: &'a str, owner: Owner,
+    out: Result<(u8, &'a str, &'a str, &'a str), ParticipationError<'a>>,
+) -> bool {
+    exists|seen: Result<&'a str, String>| #[trigger] owner.ensures((), seen) && match seen {
+        Err(e) => out is Err && out->Err_0 == ParticipationError::OwnerStderr(e),
+        Ok(owner_stderr) => if 0 <= exit <= 255 {
+            out is Ok && out->Ok_0 == (exit as u8, stdout, stderr, owner_stderr)
+        } else { out is Err && out->Err_0 is ExitRange },
+    }
+}
+
+/// Preserve the lifecycle's first error and the managed exit and both streams.
+pub fn participation_output<'a, Owner>(
+    failure: Option<&'a str>, exit: Option<i64>, used: bool, command_failed: bool,
+    stdout: Option<&'a str>, stderr: Option<&'a str>, owner: Owner,
+) -> (out: Result<(u8, &'a str, &'a str, &'a str), ParticipationError<'a>>)
+    where Owner: FnOnce() -> Result<&'a str, String>,
+    requires failure is None && exit is Some && (used || command_failed) && stdout is Some && stderr is Some
+        ==> owner.requires(()),
+    ensures if failure is Some { out is Err && out->Err_0 == ParticipationError::Managed(failure.unwrap()) }
+        else if exit is None { out is Err && out->Err_0 is MissingExit }
+        else if !used && !command_failed { out is Err && out->Err_0 is Lifecycle }
+        else if stdout is None { out is Err && out->Err_0 is MissingStdout }
+        else if stderr is None { out is Err && out->Err_0 is MissingStderr }
+        else { participation_streams(exit.unwrap(), stdout.unwrap(), stderr.unwrap(), owner, out) },
+{
+    if let Some(failure) = failure { return Err(ParticipationError::Managed(failure)); }
+    let Some(exit) = exit else { return Err(ParticipationError::MissingExit); };
+    if !used && !command_failed { return Err(ParticipationError::Lifecycle); }
+    let Some(stdout) = stdout else { return Err(ParticipationError::MissingStdout); };
+    let Some(stderr) = stderr else { return Err(ParticipationError::MissingStderr); };
+    let seen = owner();
+    assert(owner.ensures((), seen));
+    let owner_stderr = match seen { Ok(text) => text, Err(e) => return Err(ParticipationError::OwnerStderr(e)) };
+    if exit < 0 || exit > 255 { return Err(ParticipationError::ExitRange); }
+    Ok((exit as u8, stdout, stderr, owner_stderr))
+}
+
 /// A prepared result identifies exactly one initial or DELTA shape.
 pub fn prepared_scope(initial: bool, has_base: bool, standalone_profile: bool,
     context: bool, scope: bool) -> (valid: bool)
@@ -115,37 +697,6 @@ pub const REQUEST: &str = "chrono-check-input-request/v1";
 #[cfg(not(verus_keep_ghost))]
 pub const RESPONSE: &str = "chrono-check-inputs/v1";
 #[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Action {
-    pub operation: String,
-    pub tool: String,
-    pub argv: Vec<String>,
-}
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Inputs {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub inherit_environment: Vec<String>,
-    pub local: Action,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ci: Option<Action>,
-}
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Canonical {
-    pub operation: String,
-    pub argv: Vec<String>,
-    pub profile: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub initial_profile: Option<String>,
-    pub inputs: Inputs,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub participation: Option<Action>,
-}
-#[cfg(not(verus_keep_ghost))]
 pub use crate::verified_status::scopes::Selection;
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -211,6 +762,7 @@ impl InputRequest {
         )
         .map_err(String::from)
     }
+    // verus-boundary fc3f7c9627f3c42f6c3329a3884674ed7e64213bc11f1643ef73f4698ec2eee1 Supply filesystem and selected-config observations to request_header, request_files, selected_request_identity and request_profiles. Bind the original optional profile, upload contract and unit to admit_input_profile and finish_input_policy.
     pub fn validate(&self) -> Result<(), String> {
         use crate::verified_git_binding as policy;
         if !policy::request_header(
@@ -265,127 +817,104 @@ impl InputRequest {
             c.initial_profile.as_deref(),
             self.initial_profile.as_ref().map(|p| p.path.as_str()),
         )?;
-        if let Some(p) = &self.initial_profile {
-            if !crate::verified_identifiers::equal_text(
-                &file_identity(&no_symlink_parents(&self.host_root, &p.path)?)?.0,
-                &p.sha256,
-            ) {
-                return Err("initial profile identity drift".into());
-            }
-            validate_bound_inventory(&self.host_root, &p.path, &self.host_config)?;
-        }
-        let dir = retention_directory(self);
-        if !cfg["artifacts"]
-            .as_array()
-            .ok_or("artifacts missing")?
-            .iter()
-            .any(|a| {
-                a["tracked"] == false && a["path"].as_str().is_some_and(|p| dir.starts_with(p))
-            })
-        {
-            return Err("short retention directory lacks declared artifact ownership".into());
-        }
-        if artifacts != self.native_artifacts {
-            return Err("check input producer/upload contract mismatch".into());
-        }
-        if let Selection::Unit { unit } = &self.selection {
-            units::id(unit)?;
-        }
-        Ok(())
+        finish_input_policy(
+            admit_input_profile(
+                self.initial_profile
+                    .as_ref()
+                    .map(|p| (p.path.as_str(), p.sha256.as_str())),
+                |path| {
+                    file_identity(&no_symlink_parents(&self.host_root, path)?)
+                        .map(|(digest, _)| digest)
+                },
+                |path| validate_bound_inventory(&self.host_root, path, &self.host_config),
+            ),
+            || {
+                let dir = retention_directory(self);
+                Ok(cfg["artifacts"]
+                    .as_array()
+                    .ok_or("artifacts missing")?
+                    .iter()
+                    .any(|row| {
+                        request_artifact(&dir, row["path"].as_str(), row["tracked"] == false)
+                    }))
+            },
+            &artifacts,
+            &self.native_artifacts,
+            |actual, requested| actual == requested,
+            match &self.selection {
+                Selection::Unit { unit } => Some(unit.as_str()),
+                _ => None,
+            },
+            units::id,
+        )
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6d2154bbeb7a4be6058a8d906762a11b35fbf7c663d0a2b98bebbddc4be46f1f Decode the registered declaration and supply the original runner, path and JSON observations to admit_declaration, preparation_artifact and unique_binding_reference.
 pub fn declaration(config: &Value) -> Result<Canonical, String> {
     crate::facts_configs::current(config)?;
     let c: Canonical =
         serde_json::from_value(config["canonical_check"].clone()).map_err(|e| e.to_string())?;
-    if c.operation != "validate.delta"
-        || c.argv
-            != vec![
-                config["runner"]["path"]
-                    .as_str()
-                    .ok_or("runner path missing")?
-                    .to_owned(),
-                "check".into(),
-            ]
-    {
-        return Err("short canonical_check must declare runner check".into());
-    }
-    relative_path(&c.profile)?;
-    if !c.profile.starts_with(".chrono-harness/") || c.profile.starts_with(".chrono-harness/state/")
-    {
-        return Err("short profile must be a host policy".into());
-    }
-    if let Some(p) = &c.initial_profile {
-        relative_path(p)?;
-        if !p.starts_with(".chrono-harness/")
-            || p.starts_with(".chrono-harness/state/")
-            || p == &c.profile
-        {
-            return Err("initial profile must be a separate host policy".into());
-        }
-    }
-    credential_environment(config)?;
-    let inherited = preparation_keys(config, &c.inputs)?;
-    if !inherited.contains(SOURCE) || config["environment"]["values"].get(SOURCE).is_some() {
-        return Err("short check must inherit CHRONO_CHECK_SOURCE without a fixed override".into());
-    }
-    if !config["artifacts"]
-        .as_array()
-        .ok_or("artifacts missing")?
-        .iter()
-        .any(|a| {
-            a["tracked"] == false
-                && a["path"].as_str().is_some_and(|p| {
-                    ".chrono-harness/state/preparation/".starts_with(p)
-                        || p.starts_with(".chrono-harness/state/")
-                })
-        })
-    {
-        return Err("short preparation lacks declared artifact ownership".into());
-    }
-    let mut operations = BTreeSet::new();
-    for a in std::iter::once(&c.inputs.local)
-        .chain(c.inputs.ci.iter())
-        .chain(c.participation.iter())
-    {
-        if !operations.insert(&a.operation)
-            || a.operation.is_empty()
-            || a.tool.is_empty()
-            || a.argv.is_empty()
-            || a.argv.iter().any(|s| s.contains('\0'))
-        {
-            return Err("invalid check input action".into());
-        }
-        let mut hits = config["tools"]
-            .as_array()
-            .ok_or("missing tools")?
-            .iter()
-            .filter(|t| t["id"] == a.tool);
-        let Some(tool) = hits.next().filter(|_| hits.next().is_none()) else {
-            return Err(format!("missing/ambiguous input producer tool {}", a.tool));
-        };
-        crate::tool_version::validate(tool)?;
-    }
+    admit_declaration(
+        &c,
+        config["runner"]["path"].as_str(),
+        |path| relative_path(path),
+        |inputs| {
+            credential_environment(config)?;
+            let inherited = preparation_keys(config, inputs)?;
+            Ok((
+                inherited.contains(SOURCE),
+                config["environment"]["values"].get(SOURCE).is_some(),
+            ))
+        },
+        || {
+            Ok(config["artifacts"]
+                .as_array()
+                .ok_or("artifacts missing")?
+                .iter()
+                .any(|row| preparation_artifact(row["path"].as_str(), row["tracked"] == false)))
+        },
+        |id| {
+            use crate::{
+                facts_inputs::JsonBindingReferences, verified_git_binding::unique_binding_reference,
+            };
+            let tools = config["tools"].as_array().ok_or("missing tools")?;
+            let rows = JsonBindingReferences(tools);
+            let index = unique_binding_reference(Some(&rows), id)?
+                .ok_or_else(|| format!("missing/ambiguous input producer tool {id}"))?;
+            crate::tool_version::validate(&tools[index])
+        },
+    )?;
     Ok(c)
 }
 /// The declared lifecycle owner acquires protection before any check acquisition.
 /// A participating child keeps the same public spelling and original console result.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d490e006715d735fdbc644c5a11028571c1804b8a675bab8b0af950d953a129e Load the native declaration and pass its original action and OS marker/root comparison to dispatch_participation.
 pub(crate) fn participate(root: &Path, args: &[&str]) -> Result<Option<crate::CliOutput>, String> {
     const MARKER: &str = "CHRONO_WORKTREE_CHECK";
     let cfg = crate::load_selected_config(root, ".chrono-harness/config.json")?;
     let canonical = declaration(&cfg)?;
-    let Some(action) = canonical.participation else {
-        return Ok(None);
-    };
-    if let Some(marker) = std::env::var_os(MARKER) {
-        if std::path::Path::new(&marker) != root {
-            return Err("check participation root mismatch".into());
-        }
-        return Ok(None);
-    }
-    let (env, _) = environment(&cfg, &canonical.inputs)?;
+    dispatch_participation(
+        canonical.participation.as_ref(),
+        || std::env::var_os(MARKER).map(|marker| Path::new(&marker) == root),
+        |action| {
+            let process = run_participant(root, args, &cfg, &canonical.inputs, action)?;
+            decode_participation(root, &process)
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 431f641e5f65517dd8b7c54837c09b34537720a4c8a65500bcc46196d8d2e687 Supply the declared tool, environment, path and bounds to the native monitor and retainer. launch_participation gates spawn on retention and participation_argv binds the original arguments.
+fn run_participant(
+    root: &Path,
+    args: &[&str],
+    cfg: &Value,
+    inputs: &Inputs,
+    action: &Action,
+) -> Result<ProcessResult, String> {
+    let (env, _) = environment(cfg, inputs)?;
     let tool = cfg["tools"]
         .as_array()
         .ok_or("missing participation tools")?
@@ -401,35 +930,47 @@ pub(crate) fn participate(root: &Path, args: &[&str]) -> Result<Option<crate::Cl
     let observed = observe_producer(
         root,
         tool,
-        &action,
+        action,
         &env,
         timeout,
         limit,
         ".chrono-harness/state/preparation/",
-    )?;
-    retain_original(
-        root,
-        ".chrono-harness/state/preparation/",
-        "worktree-version",
-        &serde_json::to_vec(&observed).map_err(|e| e.to_string())?,
-    )?;
-    let mut argv = action.argv.clone();
-    argv.extend(args.iter().map(|s| s.to_string()));
-    let spec = CommandSpec {
-        program: observed
-            .path
-            .to_str()
-            .ok_or("participation path UTF-8")?
-            .into(),
-        args: argv,
-        env,
-        timeout_seconds: timeout,
-        output_limit_bytes: limit,
-    };
-    let process = process_identities(run_process_observed(root, &spec, &[], &observed.sha256)?);
+    );
+    launch_participation(
+        observed,
+        |version| {
+            retain_original(
+                root,
+                ".chrono-harness/state/preparation/",
+                "worktree-version",
+                &serde_json::to_vec(version).map_err(|e| e.to_string())?,
+            )
+            .map(drop)
+        },
+        |version| {
+            let argv = participation_argv(action.argv.clone(), args);
+            let spec = CommandSpec {
+                program: version
+                    .path
+                    .to_str()
+                    .ok_or("participation path UTF-8")?
+                    .into(),
+                args: argv,
+                env,
+                timeout_seconds: timeout,
+                output_limit_bytes: limit,
+            };
+            run_process_observed(root, &spec, &[], &version.sha256).map(process_identities)
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 036ed2b8613d08de2c2b52dc9a99378d1b07808bba5db301e7faea0cc9c84e12 Project the original process and report into participation_document, managed_participation and participation_output, then render and retain the selected native failure or present the original exit and streams.
+fn decode_participation(root: &Path, process: &ProcessResult) -> Result<crate::CliOutput, String> {
     let original_failure = |message: String| -> String {
         let retained = (|| {
-            let mut receipt = serde_json::to_value(&process).map_err(|e| e.to_string())?;
+            let mut receipt = serde_json::to_value(process).map_err(|e| e.to_string())?;
             receipt["environment_representation"] = json!("sha256");
             retain_original(
                 root,
@@ -450,60 +991,59 @@ pub(crate) fn participate(root: &Path, args: &[&str]) -> Result<Option<crate::Cl
             ),
         }
     };
-    if process.failure.is_some() {
-        return Err(original_failure(format!(
-            "check participation failed: {:?}",
-            process.failure
-        )));
-    }
-    let report: Value = crate::json(&process.stdout_bytes)
-        .map_err(|e| original_failure(format!("check participation result: {e}")))?;
-    let inner = match report.get("managed_process") {
-        Some(inner) => inner,
-        None => {
-            return Err(original_failure(format!(
-                "check participation refused: {}",
-                report["error"]
-            )));
-        }
-    };
-    let inner = crate::full::expand_process(inner)
-        .map_err(|e| original_failure(format!("check process original streams: {e}")))?;
-    if inner["failure"].as_str().is_some() {
-        return Err(original_failure(format!(
-            "check process failed: {}; original lifecycle report {}",
-            inner["failure"], report["report_path"]
-        )));
-    }
-    let exit = match inner["exit_code"].as_i64() {
-        Some(exit) => exit,
-        None => return Err(original_failure("check process exit".into())),
-    };
-    if report["status"] != "used" && report["managed_command_failed"] != true {
-        return Err(original_failure(format!(
-            "check lifecycle failed: {}; original report {}",
-            report["error"], report["report_path"]
-        )));
-    }
-    let stdout = match inner["stdout"].as_str() {
-        Some(stdout) => stdout,
-        None => return Err(original_failure("check process stdout".into())),
-    };
-    let stderr = match inner["stderr"].as_str() {
-        Some(stderr) => stderr,
-        None => return Err(original_failure("check process stderr".into())),
-    };
-    let owner_stderr = std::str::from_utf8(&process.stderr_bytes)
-        .map_err(|e| original_failure(format!("check lifecycle stderr UTF-8: {e}")))?;
-    let exit_code = match u8::try_from(exit) {
-        Ok(exit) => exit,
-        Err(_) => return Err(original_failure("check process exit out of range".into())),
-    };
-    Ok(Some(crate::CliOutput {
+    let report = participation_document(
+        process
+            .failure
+            .as_ref()
+            .map(|_| format!("check participation failed: {:?}", process.failure)),
+        || {
+            crate::json(&process.stdout_bytes)
+                .map_err(|e| format!("check participation result: {e}"))
+        },
+    )
+    .map_err(original_failure)?;
+    let inner = managed_participation(
+        report.get("managed_process"),
+        |inner| {
+            crate::full::expand_process(inner)
+                .map_err(|e| format!("check process original streams: {e}"))
+        },
+        || format!("check participation refused: {}", report["error"]),
+    )
+    .map_err(original_failure)?;
+    let (exit_code, stdout, stderr, owner_stderr) = participation_output(
+        inner["failure"].as_str(),
+        inner["exit_code"].as_i64(),
+        report["status"] == "used",
+        report["managed_command_failed"] == true,
+        inner["stdout"].as_str(),
+        inner["stderr"].as_str(),
+        || std::str::from_utf8(&process.stderr_bytes).map_err(|e| e.to_string()),
+    )
+    .map_err(|failure| {
+        original_failure(match failure {
+            ParticipationError::Managed(_) => format!(
+                "check process failed: {}; original lifecycle report {}",
+                inner["failure"], report["report_path"]
+            ),
+            ParticipationError::MissingExit => "check process exit".into(),
+            ParticipationError::Lifecycle => format!(
+                "check lifecycle failed: {}; original report {}",
+                report["error"], report["report_path"]
+            ),
+            ParticipationError::MissingStdout => "check process stdout".into(),
+            ParticipationError::MissingStderr => "check process stderr".into(),
+            ParticipationError::OwnerStderr(error) => {
+                format!("check lifecycle stderr UTF-8: {error}")
+            }
+            ParticipationError::ExitRange => "check process exit out of range".into(),
+        })
+    })?;
+    Ok(crate::CliOutput {
         exit_code,
         stdout: stdout.into(),
         stderr: format!("{stderr}{owner_stderr}"),
-    }))
+    })
 }
 /// Acquisition credentials are declared in the existing environment policy and never forwarded to judges.
 #[cfg(not(verus_keep_ghost))]
@@ -891,47 +1431,55 @@ pub fn validate_result(req: &InputRequest, p: &PreparedCheck) -> Result<(), Stri
 /// An explicit inventory profile binds either its initial judge or its scoped
 /// file and project inventory to this host's registered fact source.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b1db7e11fabe2c986d5e1134ba4e1c94de5ef1634e1e3ec965d7eb12643e4df4 Read the exact host-bound file and provide the native scoped and standalone decoders to validate_inventory and the binding checks.
 fn validate_bound_inventory(root: &Path, path: &str, host_config: &str) -> Result<(), String> {
     let path = no_symlink_parents(root, path)?;
     let value = crate::json(&fs::read(&path).map_err(|e| e.to_string())?)?;
-    if value["schema"] == units::PROFILE {
-        let profile = crate::scoped_config(value)?;
-        if profile.policy["units"]
-            .as_object()
-            .is_none_or(|units| units.is_empty())
-            || profile.policy["facts_config"] != host_config
-            || profile.policy["registration_config"] != host_config
-        {
-            return Err(
-                "scoped inventory requires nonempty units and matching host bindings".into(),
-            );
-        }
-    } else {
-        let profile: crate::initial::Profile =
-            serde_json::from_value(value).map_err(|e| e.to_string())?;
-        profile.validate()?;
-        if !crate::verified_identifiers::equal_text(&profile.host_config, host_config) {
-            return Err("initial profile host binding mismatch".into());
-        }
-    }
-    Ok(())
+    validate_inventory(
+        inventory_profile(value["schema"].as_str()),
+        value,
+        host_config,
+        |value, host| {
+            let profile = crate::scoped_config(value)?;
+            scoped_inventory_policy(
+                profile.policy["units"]
+                    .as_object()
+                    .map_or(0, |units| units.len()),
+                profile.policy["facts_config"].as_str(),
+                profile.policy["registration_config"].as_str(),
+                host,
+            )
+        },
+        |value, host| {
+            let profile: crate::initial::Profile =
+                serde_json::from_value(value).map_err(|e| e.to_string())?;
+            profile.validate()?;
+            standalone_inventory_policy(&profile.host_config, host)
+        },
+    )
 }
 /// Existing scoped unit inventory remains explicit in its nonempty unit policy.
 /// Standalone inventory requires the separate initial judge/profile binding.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a1947739c4c3eb55fbe36d0edbf6bdd58ecfef428a3e4ec80b2903978c61942e Connect the requested profiles, host and native loader to admit_initial_inventory and the host-binding check.
 pub fn validate_initial_contract(root: &Path, req: &InputRequest) -> Result<(), String> {
-    if req.initial_profile.is_some() {
-        return validate_bound_inventory(root, req.profile_for(true)?, &req.host_config);
-    }
-    let profile = crate::load_config(&no_symlink_parents(root, &req.profile)?)?;
-    if profile.schema != units::PROFILE
-        || profile.policy["units"]
-            .as_object()
-            .is_none_or(|units| units.is_empty())
-    {
-        return Err("initial profile binding missing".into());
-    }
-    Ok(())
+    admit_initial_inventory(
+        root,
+        &req.host_config,
+        &req.profile,
+        req.initial_profile.is_some(),
+        || req.profile_for(true),
+        validate_bound_inventory,
+        |root, path| {
+            let profile = crate::load_config(&no_symlink_parents(root, path)?)?;
+            Ok((
+                profile.schema,
+                profile.policy["units"]
+                    .as_object()
+                    .map_or(0, |units| units.len()),
+            ))
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn prepare(

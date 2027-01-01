@@ -29,6 +29,80 @@ mod retention_frontier;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn addressed_original_reads_back_the_same_path_and_never_replays_publication() {
+    use policy::prepared_artifacts::{keep_addressed_original, write_local_original, LocalOriginal};
+    let bytes: &[u8] = &[7, 8];
+    let publish = |path: &str, actual: &[u8]| -> (out: Result<bool, String>)
+        requires path@ == "original"@, actual@ == seq![7u8, 8u8],
+        ensures out == Ok::<bool, String>(true),
+    { Ok(true) };
+    let local = |_: &str, _: &[u8]| -> Result<(), String> requires false, { panic!() };
+    let observe = |path: &str| -> (out: Result<u8, String>)
+        requires path@ == "original"@,
+        ensures out == Ok::<u8, String>(19),
+    { Ok(19) };
+    let original = keep_addressed_original("original", bytes, publish, local, observe);
+    assert(original == Ok::<u8,String>(19));
+
+    let unread_write = |_: u8, _: &[u8]| -> Result<(), String> requires false, { panic!() };
+    let different = || -> (out: Result<Vec<u8>, String>)
+        ensures out is Ok && out->Ok_0@ == seq![7u8, 9u8],
+    { Ok(vec![7, 9]) };
+    let refused = write_local_original(Ok(LocalOriginal::Present), bytes, unread_write, different);
+    assert(refused is Err && refused->Err_0@ == "addressed original bytes mismatch"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn prepared_input_inventory_uses_the_observed_digest_before_binding() {
+    use policy::prepared::{admit_initial_inventory, admit_input_profile};
+
+    let file = || -> (out: Result<&str, String>)
+        ensures out is Err && out->Err_0@ == "profile selection failed"@,
+    { Err("profile selection failed".to_owned()) };
+    let bound = |_: &u8, _: &str, _: &str| -> Result<(), String> requires false, { panic!() };
+    let existing = |_: &u8, _: &str| -> Result<(String, usize), String> requires false, { panic!() };
+    let rejected = admit_initial_inventory(&1u8, "host", "regular", true, file, bound, existing);
+    assert(rejected is Err && rejected->Err_0@ == "profile selection failed"@);
+
+    let read = |path: &str| -> (out: Result<String, String>)
+        requires path@ == "profile"@,
+        ensures out is Ok && out->Ok_0@ == "different"@,
+    { Ok("different".to_owned()) };
+    let unread = |_: &str| -> Result<(), String> requires false, { panic!() };
+    proof {
+        reveal_strlit("different");
+        reveal_strlit("expected");
+    }
+    let rejected = admit_input_profile(Some(("profile", "expected")), read, unread);
+    assert(rejected is Err && rejected->Err_0@ == "initial profile identity drift"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn participation_keeps_marker_and_owner_stream_precedence() {
+    use policy::prepared::{dispatch_participation, participation_output, ParticipationError};
+
+    let no_marker = || -> Option<bool> requires false, { panic!() };
+    let mismatch = || -> (out: Option<bool>) ensures out == Some(false), { Some(false) };
+    let no_launch = |_: u8| -> Result<u8, String> requires false, { panic!() };
+    let absent = dispatch_participation(None, no_marker, no_launch);
+    assert(absent == Ok::<Option<u8>, String>(None));
+    let refused = dispatch_participation(Some(8), mismatch, no_launch);
+    assert(refused is Err && refused->Err_0@ == "check participation root mismatch"@);
+    let no_owner = || -> Result<&str, String> requires false, { panic!() };
+    let missing = participation_output(None, None, false, false, None, None, no_owner);
+    assert(missing is Err && missing->Err_0 is MissingExit);
+    let bad_owner = || -> (out: Result<&str, String>)
+        ensures out is Err && out->Err_0@ == "owner original"@,
+    { Err("owner original".to_owned()) };
+    let rejected = participation_output(None, Some(256), false, true, Some("out"), Some("err"), bad_owner);
+    assert(rejected is Err && rejected->Err_0 is OwnerStderr
+        && rejected->Err_0->OwnerStderr_0@ == "owner original"@);
+    let owner = || -> (out: Result<&str, String>) ensures out == Ok::<&str, String>("owner"), { Ok("owner") };
+    let presented = participation_output(None, Some(7), false, true, Some("out"), Some("err"), owner);
+    assert(presented == Ok::<_, ParticipationError>((7u8, "out", "err", "owner")));
+}
+
+#[cfg(verus_keep_ghost)]
 fn trace_gaps_precede_receipt_expansion(process: Option<u8>, facts: Option<u8>) {
     use policy::judge_evidence::trace_request;
     let result = trace_request(process, facts, Some("expired".to_string()),
