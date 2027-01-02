@@ -33,16 +33,16 @@ fn full_unit_registration_reads_paths_before_decoding_any_section() {
     use policy::units::{admit_full_execution_units, Unit};
     use std::collections::BTreeMap;
 
-    let unavailable_block = || -> Option<&u8> requires false, { panic!() };
-    let unavailable_paths = || -> Result<(), String> requires false, { panic!() };
-    let object = |_: &u8| -> Option<&u8> requires false, { panic!() };
-    let units = |_: &u8| -> Result<(BTreeMap<String, Unit>, usize), String> requires false, { panic!() };
-    let shared = |_: &u8| -> Result<u16, String> requires false, { panic!() };
-    let report = |_: &u8| -> Option<&str> requires false, { panic!() };
-    let path = |_: &str| -> Result<(), String> requires false, { panic!() };
-    let limits = |_: &u8| -> Result<u32, String> requires false, { panic!() };
-    let bounds = |_: &u32| -> Result<(), String> requires false, { panic!() };
-    let rows = |_: &BTreeMap<String, Unit>| -> Result<(), String> requires false, { panic!() };
+    let unavailable_block = || -> Option<&u8> requires false, { panic!(); };
+    let unavailable_paths = || -> Result<(), String> requires false, { panic!(); };
+    let object = |_: &u8| -> Option<&u8> requires false, { panic!(); };
+    let units = |_: &u8| -> Result<(BTreeMap<String, Unit>, usize), String> requires false, { panic!(); };
+    let shared = |_: &u8| -> Result<u16, String> requires false, { panic!(); };
+    let report = |_: &u8| -> Option<&str> requires false, { panic!(); };
+    let path = |_: &str| -> Result<(), String> requires false, { panic!(); };
+    let limits = |_: &u8| -> Result<u32, String> requires false, { panic!(); };
+    let bounds = |_: &u32| -> Result<(), String> requires false, { panic!(); };
+    let rows = |_: &BTreeMap<String, Unit>| -> Result<(), String> requires false, { panic!(); };
     let disabled = admit_full_execution_units(
         Some(2), unavailable_block, unavailable_paths, object, units, shared, report, path, limits, bounds, rows,
     );
@@ -74,10 +74,10 @@ fn prepared_identity_and_upload_refusals_keep_later_operations_unselected() {
         standalone_profile: false, context: false, scope: false,
     };
     proof { reveal_strlit("wrong"); reveal_strlit("current"); }
-    let no_digest = || -> Result<String, String> requires false, { panic!() };
-    let no_profile = |_: bool| -> Result<&str, String> requires false, { panic!() };
-    let no_predicate = || -> (out: bool) requires false, ensures !out, { panic!() };
-    let no_oid = |_: &str| -> Result<(), String> requires false, { panic!() };
+    let no_digest = || -> Result<String, String> requires false, { panic!(); };
+    let no_profile = |_: bool| -> Result<&str, String> requires false, { panic!(); };
+    let no_predicate = || -> (out: bool) requires false, ensures !out, { panic!(); };
+    let no_oid = |_: &str| -> Result<(), String> requires false, { panic!(); };
     let denied = admit_prepared_identity(&input, "current", no_digest, no_profile, no_predicate, no_predicate, no_oid);
     assert(denied is Err && denied->Err_0@ == "prepared check identity/scope mismatch"@);
 
@@ -85,7 +85,7 @@ fn prepared_identity_and_upload_refusals_keep_later_operations_unselected() {
     let rows: &[Original] = &originals;
     let upload = "upload/";
     let read = || -> (out: Result<(), String>) ensures out == Ok::<(), String>(()), { Ok(()) };
-    let no_initial = |_: &str| -> Result<(), String> requires false, { panic!() };
+    let no_initial = |_: &str| -> Result<(), String> requires false, { panic!(); };
     assert(!upload_contains(rows@, Some(upload))) by {
         reveal_strlit("x");
         reveal_strlit("upload/");
@@ -110,7 +110,7 @@ fn prepared_identity_and_upload_refusals_keep_later_operations_unselected() {
         requires *reader == 7, candidate@ == "candidate"@,
         ensures out is Err && out->Err_0@ == "configuration rejected"@,
     { Err("configuration rejected".to_owned()) };
-    let no_parents = |_: &u8, _: &str| -> Result<usize, String> requires false, { panic!() };
+    let no_parents = |_: &u8, _: &str| -> Result<usize, String> requires false, { panic!(); };
     let denied = observe_prepared_parents(7u8, "candidate", verify, no_parents);
     assert(denied is Err && denied->Err_0@ == "configuration rejected"@);
 }
@@ -149,7 +149,7 @@ fn addressed_original_reads_back_the_same_path_and_never_replays_publication() {
         requires path@ == "original"@, actual@ == seq![7u8, 8u8],
         ensures out == Ok::<bool, String>(true),
     { Ok(true) };
-    let local = |_: &str, _: &[u8]| -> Result<(), String> requires false, { panic!() };
+    let local = |_: &str, _: &[u8]| -> Result<(), String> requires false, { panic!(); };
     let observe = |path: &str| -> (out: Result<u8, String>)
         requires path@ == "original"@,
         ensures out == Ok::<u8, String>(19),
@@ -157,7 +157,7 @@ fn addressed_original_reads_back_the_same_path_and_never_replays_publication() {
     let original = keep_addressed_original("original", bytes, publish, local, observe);
     assert(original == Ok::<u8,String>(19));
 
-    let unread_write = |_: u8, _: &[u8]| -> Result<(), String> requires false, { panic!() };
+    let unread_write = |_: u8, _: &[u8]| -> Result<(), String> requires false, { panic!(); };
     let different = || -> (out: Result<Vec<u8>, String>)
         ensures out is Ok && out->Ok_0@ == seq![7u8, 9u8],
     { Ok(vec![7, 9]) };
@@ -172,8 +172,8 @@ fn prepared_input_inventory_uses_the_observed_digest_before_binding() {
     let file = || -> (out: Result<&str, String>)
         ensures out is Err && out->Err_0@ == "profile selection failed"@,
     { Err("profile selection failed".to_owned()) };
-    let bound = |_: &u8, _: &str, _: &str| -> Result<(), String> requires false, { panic!() };
-    let existing = |_: &u8, _: &str| -> Result<(String, usize), String> requires false, { panic!() };
+    let bound = |_: &u8, _: &str, _: &str| -> Result<(), String> requires false, { panic!(); };
+    let existing = |_: &u8, _: &str| -> Result<(String, usize), String> requires false, { panic!(); };
     let rejected = admit_initial_inventory(&1u8, "host", "regular", true, file, bound, existing);
     assert(rejected is Err && rejected->Err_0@ == "profile selection failed"@);
 
@@ -181,7 +181,7 @@ fn prepared_input_inventory_uses_the_observed_digest_before_binding() {
         requires path@ == "profile"@,
         ensures out is Ok && out->Ok_0@ == "different"@,
     { Ok("different".to_owned()) };
-    let unread = |_: &str| -> Result<(), String> requires false, { panic!() };
+    let unread = |_: &str| -> Result<(), String> requires false, { panic!(); };
     proof {
         reveal_strlit("different");
         reveal_strlit("expected");
@@ -194,14 +194,14 @@ fn prepared_input_inventory_uses_the_observed_digest_before_binding() {
 fn participation_keeps_marker_and_owner_stream_precedence() {
     use policy::prepared::{dispatch_participation, participation_output, ParticipationError};
 
-    let no_marker = || -> Option<bool> requires false, { panic!() };
+    let no_marker = || -> Option<bool> requires false, { panic!(); };
     let mismatch = || -> (out: Option<bool>) ensures out == Some(false), { Some(false) };
-    let no_launch = |_: u8| -> Result<u8, String> requires false, { panic!() };
+    let no_launch = |_: u8| -> Result<u8, String> requires false, { panic!(); };
     let absent = dispatch_participation(None, no_marker, no_launch);
     assert(absent == Ok::<Option<u8>, String>(None));
     let refused = dispatch_participation(Some(8), mismatch, no_launch);
     assert(refused is Err && refused->Err_0@ == "check participation root mismatch"@);
-    let no_owner = || -> Result<&str, String> requires false, { panic!() };
+    let no_owner = || -> Result<&str, String> requires false, { panic!(); };
     let missing = participation_output(None, None, false, false, None, None, no_owner);
     assert(missing is Err && missing->Err_0 is MissingExit);
     let bad_owner = || -> (out: Result<&str, String>)
@@ -957,11 +957,11 @@ fn bounded_originals_require_the_digest_up_to_and_including_64_mib() {
 fn original_admission_precedes_observation(path: &str, original: &policy::prepared_artifacts::Original) {
     use policy::prepared_artifacts::{observe_original, read_binding_bytes};
     let denied = observe_original(path, Err("unsafe original path".to_owned()),
-        |_: &str| -> Result<String, String> requires false, { panic!() });
+        |_: &str| -> Result<String, String> requires false, { panic!(); });
     assert(denied is Err && denied->Err_0@ == "unsafe original path"@);
     let unmapped = read_binding_bytes(original, Err("transport address mismatch".to_owned()), true, (),
-        |_: (), _: &policy::prepared_artifacts::Original| -> Result<Vec<u8>, String> requires false, { panic!() },
-        |_: &Vec<u8>, _: &String| -> bool requires false, { panic!() });
+        |_: (), _: &policy::prepared_artifacts::Original| -> Result<Vec<u8>, String> requires false, { panic!(); },
+        |_: &Vec<u8>, _: &String| -> bool requires false, { panic!(); });
     assert(unmapped is Err && unmapped->Err_0@ == "transport address mismatch"@);
 }
 
@@ -969,7 +969,7 @@ fn original_admission_precedes_observation(path: &str, original: &policy::prepar
 fn retained_read_never_falls_back_to_local(original: &policy::prepared_artifacts::Original) {
     use policy::prepared_artifacts::{Original, binding_original};
     let out = binding_original(original, Some(17u8),
-        |_: &Original| -> Result<Vec<u8>, String> requires false, { panic!() },
+        |_: &Original| -> Result<Vec<u8>, String> requires false, { panic!(); },
         |owner: u8, o: &Original| -> (r: Result<Vec<u8>, String>)
             requires owner == 17, o == original,
             ensures r is Err && r->Err_0@ == "original absent from selected owner"@,
@@ -981,8 +981,8 @@ fn retained_read_never_falls_back_to_local(original: &policy::prepared_artifacts
 fn addressed_git_facts_respects_directory_and_inline_first_errors() {
     use policy::prepared_artifacts::{Original, addressed_git_facts};
     let value = 4u8;
-    let decode = |_: &u8| -> Result<Original, String> requires false, { panic!() };
-    let read = |_: &Original| -> Result<(), String> requires false, { panic!() };
+    let decode = |_: &u8| -> Result<Original, String> requires false, { panic!(); };
+    let read = |_: &Original| -> Result<(), String> requires false, { panic!(); };
     let no_address = addressed_git_facts(None, None, true, decode, read);
     assert(no_address == Ok::<Option<String>, String>(None));
     let no_directory = addressed_git_facts(Some(&value), None, true, decode, read);
@@ -998,13 +998,13 @@ fn receipt_request_error_blocks_process_decoding_and_terminal_comparison(wire: &
         |r: &u8| -> (out: Result<u16, String>) requires r == wire,
             ensures out is Err && out->Err_0@ == "invalid original request"@,
         { Err("invalid original request".to_owned()) },
-        |_: &u8| -> Result<u32, String> requires false, { panic!() },
-        |_: &u16, _: &u32| -> Result<u8, String> requires false, { panic!() },
-        |_: u16, _: u32, _: u8| -> Result<(), String> requires false, { panic!() });
+        |_: &u8| -> Result<u32, String> requires false, { panic!(); },
+        |_: &u16, _: &u32| -> Result<u8, String> requires false, { panic!(); },
+        |_: u16, _: u32, _: u8| -> Result<(), String> requires false, { panic!(); });
     assert(refused is Err && refused->Err_0@ == "invalid original request"@);
     let wrong_request = check_final_receipt(Ok(()), true,
         || -> (same: bool) ensures !same, { false },
-        || -> Result<bool, String> requires false, { panic!() });
+        || -> Result<bool, String> requires false, { panic!(); });
     assert(wrong_request is Err && wrong_request->Err_0@ == "short final producer result mismatch"@);
 }
 
@@ -1022,7 +1022,7 @@ fn incorrect_receipt_count_never_reads_the_producer(original: policy::prepared_a
 fn preparation_profile_binding_blocks_unregistered_unit_loading() {
     use policy::prepared::admit_preparation_profile;
     let out = admit_preparation_profile(true, true, None, Some("policy"), "policy",
-        || -> Result<bool, String> requires false, { panic!() });
+        || -> Result<bool, String> requires false, { panic!(); });
     assert(out is Err && out->Err_0@
         == "short scoped profile requires matching registration_config and bound facts_config"@);
 }
@@ -1038,7 +1038,7 @@ fn producer_first_failure_prevents_handoff_and_final_validation(inputs: &policy:
             requires action == &inputs.local, *request == 19,
             ensures out is Err && out->Err_0@ == "first producer refused"@,
         { Err("first producer refused".to_owned()) },
-        |_: u8, _: u16| -> (out: u8) requires false, ensures false, { panic!() });
+        |_: u8, _: u16| -> (out: u8) requires false, ensures false, { panic!(); });
     assert(first_producer(inputs, true) == Some(&inputs.local));
     assert(out is Err && out->Err_0@ == "first producer refused"@);
 }
@@ -1054,8 +1054,8 @@ fn denied_preparation_length_blocks_open_and_completion(bytes: &[u8])
             requires *owner == 9, length == 129,
             ensures out is Err && out->Err_0@ == "preparation capacity denied"@,
         { Err("preparation capacity denied".to_owned()) },
-        |_: &u8, _: &[u8]| -> Result<(), String> requires false, { panic!() },
-        |_: u8, _: &[u8]| -> Result<(), String> requires false, { panic!() });
+        |_: &u8, _: &[u8]| -> Result<(), String> requires false, { panic!(); },
+        |_: u8, _: &[u8]| -> Result<(), String> requires false, { panic!(); });
     assert(out is Err && out->Err_0@ == "preparation capacity denied"@);
 }
 
@@ -1067,10 +1067,10 @@ fn producer_receipt_failure_precedes_transport_and_decode(stdout: &[u8]) {
         || -> (out: Result<Original, String>)
             ensures out is Err && out->Err_0@ == "receipt write refused"@,
         { Err("receipt write refused".to_owned()) },
-        || -> bool requires false, { panic!() },
-        |_: &Original| -> String requires false, { panic!() },
-        |_: &[u8], _: &Original| -> Result<u8, String> requires false, { panic!() },
-        |_: &u8, _: &u8, _: &Original| -> Result<(), String> requires false, { panic!() });
+        || -> bool requires false, { panic!(); },
+        |_: &Original| -> String requires false, { panic!(); },
+        |_: &[u8], _: &Original| -> Result<u8, String> requires false, { panic!(); },
+        |_: &u8, _: &u8, _: &Original| -> Result<(), String> requires false, { panic!(); });
     assert(out is Err && out->Err_0@ == "receipt write refused"@);
 }
 
@@ -2176,13 +2176,13 @@ fn deferred_declarations_keep_exact_identity_and_are_consumed_once() {
     deferred.defer("parent λ\0\n".to_owned());
     match deferred.take() {
         Some(id) => expect_retirement_id(&id, "parent λ\0\n"),
-        None => panic!("deferred identity was lost"),
+        None => { panic!("deferred identity was lost" ); },
     }
     expect_true(deferred.take().is_none());
     deferred.defer("next".to_owned());
     match deferred.take() {
         Some(id) => expect_retirement_id(&id, "next"),
-        None => panic!("next identity was lost"),
+        None => { panic!("next identity was lost" ); },
     }
 }
 
@@ -2582,8 +2582,8 @@ fn release_requires_closed_users_and_keeps_original_size_boundary() {
 
 #[cfg(verus_keep_ghost)]
 fn removal_observations_require_an_actual_birth(error: String) {
-    let no_read = || -> Result<Option<bool>,String> requires false, { panic!() };
-    let no_write = || -> Result<(),String> requires false, { panic!() };
+    let no_read = || -> Result<Option<bool>,String> requires false, { panic!(); };
+    let no_write = || -> Result<(),String> requires false, { panic!(); };
     let lost = || -> (out:Result<(),String>) ensures out is Err, { Err("lost".to_string()) };
     let present = || -> (out:Result<Option<bool>,String>) ensures out == Ok::<Option<bool>,String>(Some(true)), { Ok(Some(true)) };
     let linked = || -> (out:Result<Option<bool>,String>) ensures out == Ok::<Option<bool>,String>(Some(false)), { Ok(Some(false)) };
