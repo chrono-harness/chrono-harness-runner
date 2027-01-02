@@ -1194,33 +1194,33 @@ pub(crate) enum PredecessorError {
 pub(crate) fn predecessor_result<'a,R,T,M,D>(rows: &'a [R], matches: M, decode: D)
     -> (out: Result<(T,WireStatus),PredecessorError>)
     where M: Fn(&'a R)->bool, D: FnOnce(&'a R)->Result<(T,WireStatus),String>,
-    requires forall|i:int| 0 <= i < rows.len() ==> matches.requires((&(#[trigger] rows@[i]),)),
+    requires forall|i:int| #![trigger rows@[i]] 0 <= i < rows.len() ==> matches.requires((&rows@[i],)),
         forall|i:int| 0 <= i < rows.len() && #[trigger] matches.ensures((&rows@[i],),true)
             ==> decode.requires((&rows@[i],)),
     ensures match out {
-        Err(PredecessorError::Missing) => forall|i:int| 0 <= i < rows.len()
-            ==> matches.ensures((&(#[trigger] rows@[i]),),false),
+        Err(PredecessorError::Missing) => forall|i:int| #![trigger rows@[i]] 0 <= i < rows.len()
+            ==> matches.ensures((&rows@[i],),false),
         Err(PredecessorError::Decode(e)) => exists|i:int| 0 <= i < rows.len()
             && #[trigger] matches.ensures((&rows@[i],),true)
-            && (forall|j:int| 0 <= j < i ==> matches.ensures((&(#[trigger] rows@[j]),),false))
+            && (forall|j:int| #![trigger rows@[j]] 0 <= j < i ==> matches.ensures((&rows@[j],),false))
             && decode.ensures((&rows@[i],),Err(e)),
         Err(PredecessorError::Failed) => exists|i:int,value:T,status:WireStatus|
             0 <= i < rows.len() && matches.ensures((&rows@[i],),true)
-            && (forall|j:int| 0 <= j < i ==> matches.ensures((&(#[trigger] rows@[j]),),false))
+            && (forall|j:int| #![trigger rows@[j]] 0 <= j < i ==> matches.ensures((&rows@[j],),false))
             && #[trigger] decode.ensures((&rows@[i],),Ok((value,status))) && status.rank_spec() >= 2,
         Ok(pair) => exists|i:int| 0 <= i < rows.len()
             && matches.ensures((&rows@[i],),true)
-            && (forall|j:int| 0 <= j < i ==> matches.ensures((&(#[trigger] rows@[j]),),false))
+            && (forall|j:int| #![trigger rows@[j]] 0 <= j < i ==> matches.ensures((&rows@[j],),false))
             && #[trigger] decode.ensures((&rows@[i],),Ok(pair)) && pair.1.rank_spec() < 2,
     },
 {
     let mut i = 0;
     while i < rows.len()
         invariant i <= rows.len(),
-            forall|j:int| 0 <= j < rows.len() ==> matches.requires((&(#[trigger] rows@[j]),)),
+            forall|j:int| #![trigger rows@[j]] 0 <= j < rows.len() ==> matches.requires((&rows@[j],)),
             forall|j:int| 0 <= j < rows.len() && #[trigger] matches.ensures((&rows@[j],),true)
                 ==> decode.requires((&rows@[j],)),
-            forall|j:int| 0 <= j < i ==> matches.ensures((&(#[trigger] rows@[j]),),false),
+            forall|j:int| #![trigger rows@[j]] 0 <= j < i ==> matches.ensures((&rows@[j],),false),
         decreases rows.len()-i,
     {
         if matches(&rows[i]) {
@@ -1238,7 +1238,7 @@ pub(crate) fn predecessor_result<'a,R,T,M,D>(rows: &'a [R], matches: M, decode: 
                     let result = Ok((value,status));
                     assert(result is Ok && result->Ok_0 == (value,status));
                     assert(exists|j:int| 0 <= j < rows.len() && matches.ensures((&rows@[j],),true)
-                        && (forall|k:int| 0 <= k < j ==> matches.ensures((&(#[trigger] rows@[k]),),false))
+                        && (forall|k:int| #![trigger rows@[k]] 0 <= k < j ==> matches.ensures((&rows@[k],),false))
                         && #[trigger] decode.ensures((&rows@[j],),Ok(result->Ok_0)) && result->Ok_0.1.rank_spec() < 2);
                     return result;
                 },
