@@ -29,6 +29,71 @@ mod retention_frontier;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn collection_members_preserve_scope_original_address_and_failure() {
+    use policy::blobs::{Blob, include_member, include_scope, restage_member, restage_conflict};
+    let no_scope = || -> Result<u8, String> requires false, { panic!(); };
+    let mut scope = Some(7u8);
+    let rejected = include_scope(&mut scope, Err("directory refused".to_string()), no_scope);
+    assert(rejected is Err && rejected->Err_0@ == "directory refused"@ && scope == Some(7u8));
+    let repeated = include_scope(&mut scope, Ok(()), no_scope);
+    assert(repeated is Ok && scope == Some(7u8));
+    let acquire = || -> (out: Result<u8,String>) ensures out == Ok::<u8,String>(4), { Ok(4) };
+    let mut missing = None;
+    let opened = include_scope(&mut missing, Ok(()), acquire);
+    assert(opened is Ok && missing == Some(4u8));
+
+    let stored = Blob { schema: "schema".to_string(), storage: "source".to_string(), sha256: "old".to_string(), length: 3 };
+    let complete = |_: &str| -> (out: Result<Option<(String,u64)>,String>)
+        ensures out is Ok && out->Ok_0 is Some && out->Ok_0->Some_0.0@ == "new"@ && out->Ok_0->Some_0.1 == 3,
+    { Ok(Some(("new".to_string(),3))) };
+    let mismatch = include_member(stored, Ok("member".to_string()), "", complete);
+    assert(mismatch is Err && mismatch->Err_0@ == "collected original digest/length: member"@);
+
+    let original = Blob { schema: "schema".to_string(), storage: "source".to_string(), sha256: "old".to_string(), length: 3 };
+    let stage = |_: &Blob| -> (out: Result<Blob,String>) ensures out is Ok
+        && out->Ok_0.storage@ == "new-address"@ && out->Ok_0.sha256@ == "old"@ && out->Ok_0.length == 3,
+    { Ok(Blob { schema: "schema".to_string(), storage: "new-address".to_string(), sha256: "old".to_string(), length: 3 }) };
+    let restored = restage_member(Ok(Some(original)), stage);
+    assert(restored is Ok && restored->Ok_0 is Some
+        && restored->Ok_0->Some_0.0@ == "source"@ && restored->Ok_0->Some_0.1.storage@ == "new-address"@);
+    let no_stage = |_: &Blob| -> Result<Blob,String> requires false, { panic!(); };
+    let skipped = restage_member(Ok(None), no_stage);
+    assert(skipped is Ok && skipped->Ok_0 is None);
+    let repeated = restage_conflict(Some(true));
+    assert(repeated is Ok);
+    let conflict = restage_conflict(Some(false));
+    assert(conflict is Err && conflict->Err_0@ == "nested artifact storage conflict"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn staging_prefers_the_original_and_observes_collisions_before_enrollment() {
+    use policy::blobs::{Blob, stage_content, stage_placement, stage_enrollment};
+    let no_publish = |_: &str, _: &str, _: u64| -> Result<bool,String> requires false, { panic!(); };
+    let no_copy = || -> Result<Blob,String> requires false, { panic!(); };
+    let imported = Blob { schema: "schema".to_string(), storage: "import".to_string(), sha256: "old".to_string(), length: 3 };
+    let reuse = stage_content("upload/", ("old".to_string(),3), Some(imported), no_publish, no_copy);
+    assert(reuse is Ok && reuse->Ok_0.storage@ == "import"@);
+    let publish = |_: &str, _: &str, _: u64| -> (out: Result<bool,String>) ensures out == Ok::<bool,String>(true), { Ok(true) };
+    let original = stage_content("upload/", ("old".to_string(),3), None, publish, no_copy);
+    assert(original is Ok && original->Ok_0.storage@ == "upload/blobs/old"@ && original->Ok_0.sha256@ == "old"@);
+
+    let different = || -> (out: Result<(String,u64),String>) ensures out is Ok && out->Ok_0.0@ == "new"@ && out->Ok_0.1 == 3,
+    { Ok(("new".to_string(),3)) };
+    let no_install = || -> Result<Option<u8>,u8> requires false, { panic!(); };
+    let no_message = |_: u8| -> String requires false, { panic!(); };
+    let collision = stage_placement(true,"old",3,different,no_install,no_message);
+    assert(collision is Err && collision->Err_0@ == "retained artifact address collision"@);
+    let raced = || -> (out: Result<Option<u8>,u8>) ensures out == Ok::<Option<u8>,u8>(Some(9)), { Ok(Some(9)) };
+    let message = |_:u8| -> (out:String) ensures out@ == "original persist error"@, { "original persist error".to_string() };
+    let refusal = stage_placement(false,"old",3,different,raced,message);
+    assert(refusal is Err && refusal->Err_0@ == "original persist error"@);
+    let no_accept = || -> bool requires false, { panic!(); };
+    let no_enroll = || -> Result<bool,String> requires false, { panic!(); };
+    let enrollment = stage_enrollment(false, no_accept, no_enroll);
+    assert(enrollment == Ok::<bool,String>(false));
+}
+
+#[cfg(verus_keep_ghost)]
 fn retention_policy_first_observation_and_original_fallback() {
     use accounting::{policy_source, open_policy, admit_policy_scope, inventory_attachment};
     let no_read = |_: u8| -> Result<Vec<u8>, String> requires false, { panic!(); };
@@ -3070,6 +3135,70 @@ mod originals {
             "schema": "chrono-retained-blob/v1", "storage": STORED,
             "sha256": "0123456789abcdef".repeat(4), "length": 3
         })
+    }
+
+    #[test]
+    fn restage_map_cli_binds_original_storage_and_preserves_first_error() {
+        use std::fs;
+
+        let host = tempfile::tempdir().unwrap();
+        let root = host.path().canonicalize().unwrap();
+        let source = root.join(STORED);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, b"old").unwrap();
+        let hash = chrono_harness::sha256(b"old");
+        let directory = ".chrono-harness/state/upload/";
+        let descriptor = json!({
+            "schema":"chrono-retained-blob/v1", "storage":STORED, "sha256":hash, "length":3
+        });
+        let operation = |value: Value| json!({"operation":"restage-map", "artifacts":value, "directory":directory});
+        let run = |frames: &[Value]| {
+            let mut input = Vec::new();
+            for frame in frames {
+                serde_json::to_writer(&mut input, frame).unwrap();
+                input.push(b'\n');
+            }
+            let command = chrono_harness::CommandSpec {
+                program: env!("CARGO_BIN_EXE_chrono-harness-test-cli").into(),
+                args: vec!["retained-artifacts-v1".into()],
+                env: Default::default(),
+                timeout_seconds: 5,
+                output_limit_bytes: 65536,
+            };
+            let result = chrono_harness::run_process(&root, &command, &input).unwrap();
+            assert_eq!(result.exit_code, 0, "{}", result.stderr);
+            assert!(result.owned_work_joined);
+            assert!(result.stderr_bytes.is_empty());
+            assert_eq!(result.stdout_bytes.last(), Some(&b'\n'));
+            result
+                .stdout
+                .lines()
+                .map(|line| {
+                    chrono_harness::decode::<Result<Value, String>>(line.as_bytes()).unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let frame = operation(json!({KEY:descriptor,"second":descriptor,"inline":{"hex":"00"}}));
+        let expected = format!("{directory}blobs/{hash}");
+        let accepted = Ok(json!({ STORED:{
+            "schema":"chrono-retained-blob/v1", "storage":expected, "sha256":hash, "length":3
+        }}));
+        assert_eq!(run(&[frame.clone()]), [accepted.clone()]);
+        assert_eq!(fs::read(root.join(&expected)).unwrap(), b"old");
+
+        let mut invalid = descriptor.clone();
+        invalid["schema"] = json!("wrong");
+        fs::write(&source, b"new").unwrap();
+        let rejected = operation(json!({"first":descriptor,"last":invalid}));
+        let original_error = Err("restaged original artifact identity differs".into());
+        assert_eq!(
+            run(&[rejected, frame.clone()]),
+            [original_error.clone(), original_error]
+        );
+        assert_eq!(fs::read(&source).unwrap(), b"new");
+        assert_eq!(fs::read(root.join(&expected)).unwrap(), b"old");
+        fs::write(&source, b"old").unwrap();
+        assert_eq!(run(&[frame]), [accepted]);
     }
 
     fn upload() -> ArtifactTransport {

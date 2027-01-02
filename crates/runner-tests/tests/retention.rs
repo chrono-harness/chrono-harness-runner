@@ -13813,8 +13813,10 @@ fn collection_reuses_owned_originals_through_report_handoff_and_offline_read() {
     let upload = ".chrono-harness/state/fixtures/";
     let owner = tree(h.path(), "acquisition");
     let member = format!("{owner}/result");
+    let second_member = format!("{owner}/second");
     let bytes = b"one protected original";
     fs::write(h.path().join(&member), bytes).unwrap();
+    fs::write(h.path().join(&second_member), bytes).unwrap();
     let inventory = inventory(h.path());
     let publication = inventory.begin("fixture", &owner, json!({})).unwrap();
     let owner_id = publication.id().to_owned();
@@ -13823,11 +13825,12 @@ fn collection_reuses_owned_originals_through_report_handoff_and_offline_read() {
         directory: format!("{owner}/"),
     };
     let address = format!("{}result", transport.source_directory);
+    let second_address = format!("{}second", transport.source_directory);
     let input = h.path().join("other-source");
     fs::write(&input, bytes).unwrap();
     let imported =
         retained_artifacts::stage(h.path(), &input, ".chrono-harness/state/preparation/").unwrap();
-    let map = json!({&address:imported});
+    let map = json!({&address:imported,&second_address:imported});
     let mut pending = ArtifactCollection::new(h.path(), upload);
     pending.include(&map, &transport).unwrap();
     assert_ne!(
@@ -13844,6 +13847,7 @@ fn collection_reuses_owned_originals_through_report_handoff_and_offline_read() {
     let staged = collection.restage(&map, None).unwrap();
     let resolved = resolve_map(&map, Some(&staged)).unwrap();
     assert_eq!(resolved[&address], first);
+    assert_eq!(resolved[&second_address], first);
     let report = chrono_harness::prepared::retain_original(
         h.path(),
         ".chrono-harness/state/preparation/",
