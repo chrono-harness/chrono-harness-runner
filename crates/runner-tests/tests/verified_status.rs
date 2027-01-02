@@ -115,6 +115,15 @@ fn retained_replay_rejects_original_identity_before_later_decoding() {
 }
 
 #[cfg(verus_keep_ghost)]
+proof fn replay_step_at<'a,R:'a,B,T,S,F:Fn(S,Option<T>,&'a R,B)->Result<S,String>>(
+    records:&'a [R], bindings:Seq<B>, first:T, states:Seq<S>, visit:F, i:int,
+)
+    requires streams::replay_steps(records,bindings,first,states,visit), 0 <= i < states.len()-1,
+    ensures visit.ensures((states[i],streams::replay_first(first,i),&records@[i],bindings[i]),Ok(states[i+1])),
+{
+}
+
+#[cfg(verus_keep_ghost)]
 fn retained_replay_consumes_only_the_initial_request_and_stops_at_first_error() {
     let records = [1u8,2,3];
     let bindings = vec![10u8,20,30];
@@ -146,12 +155,12 @@ fn retained_replay_consumes_only_the_initial_request_and_stops_at_first_error() 
                 assert(visit.ensures((0,Some(9),&records@[0],10),Err(replay->Err_0)));
             }
         }
-        assert(visit.ensures((states[0],streams::replay_first(9u8,0),&records@[0],ordered[0]),Ok(states[1])));
+        replay_step_at(&records,ordered,9u8,states,visit,0);
         assert(visit.ensures((0,Some(9),&records@[0],10),Ok(states[1])));
         assert(states[1] == 5);
         assert(states.len() == 2) by {
             if states.len() > 2 {
-                assert(visit.ensures((states[1],streams::replay_first(9u8,1),&records@[1],ordered[1]),Ok(states[2])));
+                replay_step_at(&records,ordered,9u8,states,visit,1);
                 assert(visit.ensures((5,None,&records@[1],20),Ok(states[2])));
             }
         }
