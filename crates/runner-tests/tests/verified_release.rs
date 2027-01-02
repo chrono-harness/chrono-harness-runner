@@ -38,7 +38,8 @@ fn retention_policy_first_observation_and_original_fallback() {
     assert(fallback is Ok && fallback->Ok_0 is Some && !fallback->Ok_0->Some_0.1);
     assert(fallback->Ok_0->Some_0.0@ == seq![8u8]);
     let no_install = |_: Vec<u8>, _: bool| -> Result<u8, String> requires false, { panic!(); };
-    assert(open_policy(Ok(None), no_install) == Ok::<Option<u8>, String>(None));
+    let absent = open_policy(Ok(None), no_install);
+    assert(absent == Ok::<Option<u8>, String>(None));
     let relative = admit_policy_scope(&[0u8], &[], Err("original relative error".to_owned()));
     assert(relative is Err && relative->Err_0@ == "original relative error"@);
     let legacy = || -> (out: bool) ensures out, { true };
@@ -69,7 +70,8 @@ fn retention_transaction_custody_keeps_the_exact_owner_and_first_error() {
         ensures out == Ok::<Option<u16>, String>(None), { Ok(None) };
     let no_dispose = |_: u8, _: u16| -> Result<(), String> requires false, { panic!(); };
     let no_finish = || -> Result<bool, String> requires false, { panic!(); };
-    assert(retire_declared(12u8, Ok(true), busy, no_dispose, no_finish) == Ok::<bool, String>(false));
+    let retired = retire_declared(12u8, Ok(true), busy, no_dispose, no_finish);
+    assert(retired == Ok::<bool, String>(false));
 }
 
 #[cfg(verus_keep_ghost)]
@@ -90,7 +92,8 @@ fn retention_metadata_visit_and_materialization_respect_selected_edges() {
     let visit = role_visit(true, 3, ordinary, no_retirement, unchanged);
     assert(visit.0 is Err && visit.0->Err_0@ == "original role error"@ && visit.1 == 4);
     let no_inspect = |_: &str| -> bool requires false, { panic!(); };
-    assert(round_original("selected", true, true, Some("retiring"), no_inspect) == Some("selected"));
+    let original = round_original("selected", true, true, Some("retiring"), no_inspect);
+    assert(original == Some("selected"));
     let no_tree = || -> Result<(), String> requires false, { panic!(); };
     let no_copy = |_: &u8| -> Result<(), String> requires false, { panic!(); };
     let no_file = || -> Result<(), String> requires false, { panic!(); };
