@@ -146,18 +146,26 @@ reclaim_incremental() (
     printf 'cargo incremental files removed %s in %s\n' "$count" "$cache"
 )
 
+# Only inspect immediate numbered task directories. The restricted alphabet
+# makes the result safe to split even when the checkout path contains spaces.
+reclaim_tasks() {
+    linked_root=$1
+    parent=$2
+    suffix=$3
+    pattern=$4
+    command test -d "$parent" || return 0
+    if command test -L "$parent"; then bad_target; fi
+    case $platform in
+        'Darwin arm64') set -- -E "$parent" ;;
+        'Linux x86_64') set -- "$parent" -regextype posix-extended ;;
+    esac
+    tasks=$(command find "$@" -mindepth 1 -maxdepth 1 -type d -regex "$pattern" -print)
+    for task in $tasks; do
+        reclaim_incremental "$linked_root" "$task$suffix"
+    done
+}
+
 reclaim_incremental "$1" target/native-cargo
 reclaim_incremental "$1" target
-state=.chrono-harness/state
-command test -d "$state" || exit 0
-if command test -L "$state"; then bad_target; fi
-case $platform in
-    'Darwin arm64') set -- "$1" -E "$state" ;;
-    'Linux x86_64') set -- "$1" "$state" -regextype posix-extended ;;
-esac
-linked_root=$1
-shift
-tasks=$(command find "$@" -mindepth 1 -maxdepth 1 -type d -regex '[.]chrono-harness/state/[0-9]+-[a-zA-Z0-9_-]+' -print)
-for task in $tasks; do
-    reclaim_incremental "$linked_root" "$task/target"
-done
+reclaim_tasks "$1" .chrono-harness/state /target '[.]chrono-harness/state/[0-9]+-[a-zA-Z0-9_-]+'
+reclaim_tasks "$1" target '' 'target/[0-9]+-[a-zA-Z0-9_-]+'

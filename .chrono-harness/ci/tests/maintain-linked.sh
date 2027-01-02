@@ -14,6 +14,7 @@ exercise() (
     expected_cache=target/native-cargo
     case $scenario in
         cargo_nested|cargo_empty|cargo_linux) expected_cache=.chrono-harness/state/123-a_test/target ;;
+        cargo_numbered|cargo_target_linux|cargo_no_state|cargo_numbered_busy) expected_cache=target/234-a_task-native ;;
     esac
     tag=6d9d1d216e0f83abc5e5662ca62c92b4f23009466b54fa27321a69acdb778bb2
     CHRONO_PROCESS_FDS=202,203
@@ -95,21 +96,21 @@ exercise() (
             uname)
                 [ "$*" = 'uname -sm' ] || exit 99
                 case $scenario in
-                    linux|cargo_linux) printf 'Linux x86_64\n' ;;
+                    linux|cargo_linux|cargo_target_linux) printf 'Linux x86_64\n' ;;
                     unsupported) printf 'Linux aarch64\n' ;;
                     *) printf 'Darwin arm64\n' ;;
                 esac ;;
             shasum|sha256sum)
                 if [ "$here" = "$linked" ]; then
                     hash='shasum -a 256'
-                    if [ "$scenario" = cargo_linux ]; then hash=sha256sum; fi
+                    if [ "$scenario" = cargo_linux ] || [ "$scenario" = cargo_target_linux ]; then hash=sha256sum; fi
                     [ "$*" = "$hash $expected_cache/CACHEDIR.TAG" ] || exit 113
                     if [ "$scenario" = cargo_foreign ]; then tag=$mac; fi
                     printf '%s  %s\n' "$tag" "$expected_cache/CACHEDIR.TAG"
                     return
                 fi
                 [ "$here" = "$coordinator" ] || exit 100
-                if [ "$scenario" = linux ] || [ "$scenario" = cargo_linux ]; then
+                if [ "$scenario" = linux ] || [ "$scenario" = cargo_linux ] || [ "$scenario" = cargo_target_linux ]; then
                     [ "$1" = sha256sum ] || exit 101
                     sum=$linux
                 else
@@ -152,7 +153,9 @@ exercise() (
                 esac ;;
             test)
                 case "$*" in
-                    "test -d .chrono-harness/state") return 0 ;;
+                    "test -d .chrono-harness/state") [ "$scenario" != cargo_no_state ] || return 1 ;;
+                    "test -d target") [ "$scenario" != cargo_nested ] || return 1 ;;
+                    "test -L target") [ "$scenario" = cargo_target_alias ] || return 1 ;;
                     "test -L .chrono-harness/state") return 1 ;;
                     "test -d $expected_cache/debug/incremental"|"test -f $expected_cache/debug/.cargo-lock"|"test -f $expected_cache/CACHEDIR.TAG") return 0 ;;
                     "test -d "*/debug/incremental|"test -L $expected_cache/CACHEDIR.TAG"|"test -L $expected_cache/debug/.cargo-lock") return 1 ;;
@@ -160,7 +163,7 @@ exercise() (
                 esac ;;
             stat)
                 format=-f
-                if [ "$scenario" = cargo_linux ]; then format=-c; fi
+                if [ "$scenario" = cargo_linux ] || [ "$scenario" = cargo_target_linux ]; then format=-c; fi
                 [ "$2" = "$format" ] && [ "$3" = %d:%i ] || exit 115
                 case $4 in
                     .)
@@ -177,18 +180,25 @@ exercise() (
             lsof)
                 [ "$*" = "lsof -nP +D $expected_cache/debug" ] || exit 117
                 case $scenario in
-                    cargo_busy) printf 'reader\n' ;;
+                    cargo_busy|cargo_numbered_busy) printf 'reader\n' ;;
                     cargo_probe_error) printf 'unreadable\n' >&2; return 1 ;;
                     *) return 1 ;;
                 esac ;;
             find)
                 prefix='find -E .'
                 tasks_prefix='find -E .chrono-harness/state'
-                if [ "$scenario" = cargo_linux ]; then
+                target_prefix="find -E target"
+                if [ "$scenario" = cargo_linux ] || [ "$scenario" = cargo_target_linux ]; then
                     prefix='find . -regextype posix-extended'
                     tasks_prefix='find .chrono-harness/state -regextype posix-extended'
+                    target_prefix="find target -regextype posix-extended"
                 fi
                 if [ "$here" = "$linked" ]; then
+                    if [ "$*" = "$target_prefix -mindepth 1 -maxdepth 1 -type d -regex target/[0-9]+-[a-zA-Z0-9_-]+ -print" ]; then
+                        [ "$scenario" != cargo_target_error ] || return 26
+                        printf "target/234-a_task-native\n"
+                        return
+                    fi
                     [ "$*" = "$tasks_prefix -mindepth 1 -maxdepth 1 -type d -regex [.]chrono-harness/state/[0-9]+-[a-zA-Z0-9_-]+ -print" ] || exit 120
                     printf '.chrono-harness/state/123-a_test\n'
                     return
@@ -269,3 +279,12 @@ check cargo_delete_error 25 "$native" ''
 check cargo_remaining 2 "$native" 'incremental files remain after cleanup'
 check cargo_alias 2 "$native" 'linked scratch requires a leased physical checkout'
 check cargo_changed 2 "$native" 'linked scratch requires a leased physical checkout'
+for target_case in cargo_numbered cargo_target_linux cargo_no_state; do
+    check "$target_case" 0 "$native
+cargo incremental files removed 2 in target/234-a_task-native" ''
+done
+check cargo_numbered_busy 0 "$native" ''
+check cargo_target_error 26 "$native
+cargo incremental files removed 2 in target/native-cargo" ''
+check cargo_target_alias 2 "$native
+cargo incremental files removed 2 in target/native-cargo" 'linked scratch requires a leased physical checkout'
