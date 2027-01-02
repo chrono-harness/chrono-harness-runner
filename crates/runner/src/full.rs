@@ -581,8 +581,14 @@ pub(crate) fn restore_environment<'a, V, F>(source: Option<Option<(&'a V,bool)>>
         },
     },
 {
-    let row = source.ok_or("unknown request Git environment source".to_string())?;
-    let (value, conflict) = row.ok_or("missing request Git environment".to_string())?;
+    let row = match source {
+        Some(row) => row,
+        None => return Err("unknown request Git environment source".to_string()),
+    };
+    let (value, conflict) = match row {
+        Some(value) => value,
+        None => return Err("missing request Git environment".to_string()),
+    };
     if inline || conflict || !digest(value)? {
         return Err("conflicting request Git environment source".to_string());
     }
@@ -606,7 +612,10 @@ pub(crate) fn restore_stdout<'a, V, F>(source: Option<(&'a V,bool)>, inline: boo
         },
     },
 {
-    let (value, conflict) = source.ok_or("unknown request Git stdout source".to_string())?;
+    let (value, conflict) = match source {
+        Some(value) => value,
+        None => return Err("unknown request Git stdout source".to_string()),
+    };
     if inline || conflict { return Err("conflicting request Git stdout source".to_string()); }
     validate(value)?;
     Ok(value)
