@@ -254,7 +254,9 @@ fn sharing_requires_the_complete_retained_observation() {
 }
 
 #[cfg(verus_keep_ghost)]
-fn request_reference_preserves_first_source_and_first_error() {
+fn request_reference_preserves_first_source_and_first_error()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+{
     let mut entries = std::collections::BTreeMap::new();
     let key = "digest".to_string();
     streams::retain_first(&mut entries,key.clone(),|| -> (out:usize) ensures out==7, {7});
@@ -278,7 +280,7 @@ fn request_reference_preserves_first_source_and_first_error() {
 
 #[cfg(verus_keep_ghost)]
 fn opening_and_snapshot_preserve_actual_observation_before_the_first_error() {
-    use policy::acquired_blobs::{complete_opening,snapshot_parse,snapshot_external};
+    use policy::acquired_blobs::{complete_opening,snapshot_parse,snapshot_parsed,snapshot_parse_witness,snapshot_prefix,snapshot_external};
     let invoked = |s:u8, _:Vec<String>| -> (r:(u8,Result<u8,String>)) requires s==7,
         ensures r.0==8 && r.1 is Err && r.1->Err_0@=="original command error"@,
         {(8,Err("original command error".to_string()))};
@@ -289,8 +291,32 @@ fn opening_and_snapshot_preserve_actual_observation_before_the_first_error() {
     assert(refused is Err && refused->Err_0@=="original command error"@);
     let parse = |_:&str| -> (out:Result<u8,String>) ensures out is Err && out->Err_0@=="bad original row"@,
         {Err("bad original row".to_string())};
-    let parsed = snapshot_parse(&["bad"],2,parse);
-    assert(parsed is Err && parsed->Err_0@=="bad original row"@);
+    let mut objects = vec![7u8];
+    let parsed = snapshot_parse("bad\ntail",1,&mut objects,parse);
+    proof {
+        reveal(snapshot_parsed);
+        reveal(snapshot_parse_witness);
+        reveal(snapshot_prefix);
+        let original = scope_text::ascii_split_records("bad\ntail".spec_bytes(),10,true);
+        let values = objects@.skip(1);
+        let (rows, failed) = choose|witness:(Seq<&str>,Option<&str>)|
+            #[trigger] snapshot_parse_witness(original,1,values,parse,parsed,witness);
+        assert(rows.len()==0) by {
+            if rows.len()>0 {
+                assert(parse.ensures((rows[0],),Ok::<u8,String>(values[0])));
+            }
+        }
+        reveal_strlit("bad\ntail");
+        assert(scope_text::first_ascii_separator("bad\ntail".spec_bytes(),10,3));
+        scope_text::ascii_separator_end_is("bad\ntail".spec_bytes(),10,3);
+        reveal_with_fuel(scope_text::ascii_split_records,1);
+        assert(original.len()>0);
+        assert(failed is Some);
+        assert(parse.ensures((failed->Some_0,),Err::<u8,String>(parsed->Err_0)));
+        assert(objects@.len() == 1);
+        assert(parsed is Err);
+        assert(parsed->Err_0@=="bad original row"@);
+    }
     let no_scratch = |_:u8| -> Result<u8,String> requires false, {panic!();};
     let fail = snapshot_external(7u8,
         |_:u8| -> (out:Result<u8,String>) ensures out is Err && out->Err_0@=="inline failure"@,
@@ -1673,6 +1699,10 @@ fn snapshot_multiple_files_case(middle_blob: bool, empty_first: bool, limit: u64
         else { (failure == 0 || failure == 11)
             && ((empty_first && limit == 4) || (!empty_first && (limit == 7 || limit == 8))) },
 {
+    hide(policy::acquired_blobs::snapshot_prefix);
+    hide(policy::acquired_blobs::snapshot_parsed);
+    hide(policy::acquired_blobs::snapshot_parse_witness);
+    hide(scope_text::ascii_split_records);
     hide(export_fx_regular_io);
     hide(scope_text::byte_lt);
     hide(export::file_result); hide(export::parent_result); hide(export::read_result);

@@ -2399,6 +2399,61 @@ fn removed_large_object_keeps_fixed_bytes_out_of_request_and_checks_the_material
 }
 
 #[test]
+fn snapshot_metadata_parses_before_count_and_retains_its_failed_read() {
+    if !git_fixture::isolated("snapshot_metadata_parses_before_count_and_retains_its_failed_read") {
+        return;
+    }
+    let h = Host::new(json!({"mode":"batch-response","phase":"--batch-check"}));
+    h.save();
+    fs::write(h.root.join("payload"), b"original").unwrap();
+    let commit = commit(&h);
+    let reader = h.open().unwrap();
+    reader.verify_oid(&h.root, &commit).unwrap();
+    let tree = reader.tree(&h.root, &commit).unwrap();
+    let entry = &tree[&chrono_harness::facts::TreePath::from_text("payload")];
+    let row = format!("{} blob 8\n", entry.oid);
+    fs::remove_file(h.root.join("payload")).unwrap();
+    let cases = [
+        (format!("bad\n{row}{row}"), "expected exact blob metadata"),
+        (
+            format!("{row}{row}"),
+            "invalid snapshot object metadata count",
+        ),
+        (format!("{row}{row}bad\n"), "expected exact blob metadata"),
+    ];
+    for (input, expected) in cases {
+        fs::write(h.root.join("response"), &input).unwrap();
+        let before = processes(&reader);
+        let dest = tempfile::tempdir().unwrap();
+        let error = reader
+            .export_limited(&h.root, &commit, &tree, dest.path(), u64::MAX)
+            .unwrap_err();
+        let report: Value =
+            serde_json::from_str(error.strip_prefix("E_GIT_FACTS: ").unwrap()).unwrap();
+        assert_eq!(report["message"], expected);
+        let originals = expanded_observation(&reader);
+        let calls = &originals["processes"].as_array().unwrap()[before..];
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]["argv"].as_array().unwrap().last(),
+            Some(&json!("--batch-check"))
+        );
+        assert_eq!(calls[0]["stdout_bytes"], json!(input.as_bytes()));
+        assert_eq!(
+            calls[0]["stdin_sha256"],
+            sha256(format!("{}\n", entry.oid).as_bytes())
+        );
+        assert!(!dest.path().join("payload").exists());
+    }
+    fs::remove_file(h.root.join("response")).unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    reader
+        .export_limited(&h.root, &commit, &tree, dest.path(), u64::MAX)
+        .unwrap();
+    assert_eq!(fs::read(dest.path().join("payload")).unwrap(), b"original");
+}
+
+#[test]
 fn snapshot_export_retains_failed_batch_and_reacquires_on_retry() {
     if !git_fixture::isolated("snapshot_export_retains_failed_batch_and_reacquires_on_retry") {
         return;

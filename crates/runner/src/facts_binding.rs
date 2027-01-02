@@ -1,4 +1,8 @@
 //! Candidate-owned Git binding. Does not infer Git's delegated input closure.
+#[cfg(verus_keep_ghost)]
+use super::identifiers;
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_identifiers as identifiers;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
@@ -6,6 +10,8 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::{btree::btree_map_inv, iter::IteratorSpec};
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
 struct ReaderSeed<B,P,R,T> {
@@ -422,56 +428,142 @@ pub(crate) fn snapshot_pending<'a,F>(paths: &'a [String], cached:F) -> (out:Vec<
     out
 }
 
-/// Snapshot parsing intentionally diagnoses a malformed row before comparing
-/// its count. Registry metadata has a different existing precedence.
+/// Parse the borrowed Git rows in order and append directly to the caller's
+/// object vector. A malformed row takes precedence over a count mismatch.
 #[verifier::prophetic]
 pub(crate) open spec fn snapshot_prefix<'a,T,F:Fn(&'a str)->Result<T,String>>(
-    rows:&'a [&'a str], parsed:Seq<T>, parse:F,
+    original:Seq<Seq<u8>>, rows:Seq<&'a str>, parsed:Seq<T>, parse:F,
 ) -> bool {
-    parsed.len() <= rows.len() && forall|i:int| 0 <= i < parsed.len()
-        ==> #[trigger] parse.ensures((rows@[i],),Ok::<T,String>(parsed[i]))
+    rows.len() == parsed.len()
+    && original.take(rows.len() as int) == identifiers::inventory_record_views(rows)
+    && rows.len() <= original.len()
+    && forall|i:int| 0 <= i < rows.len()
+        ==> #[trigger] parse.ensures((rows[i],),Ok::<T,String>(parsed[i]))
 }
 
-pub(crate) fn snapshot_parse<'a,T,F>(rows:&'a [&'a str], count:usize, parse:F)
-    -> (out:Result<Vec<T>,String>)
+#[verifier::prophetic]
+pub(crate) open spec fn snapshot_parse_witness<'a,T,F:Fn(&'a str)->Result<T,String>>(
+    original:Seq<Seq<u8>>, count:usize, parsed:Seq<T>, parse:F, out:Result<(),String>,
+    witness:(Seq<&'a str>,Option<&'a str>),
+) -> bool {
+    let (rows,failed) = witness;
+    snapshot_prefix(original,rows,parsed,parse) && match out {
+        Ok(()) => failed is None && rows.len() == original.len() && rows.len()==count,
+        Err(error) => match failed {
+            None => rows.len()==original.len() && rows.len()!=count
+                && error@=="invalid snapshot object metadata count"@,
+            Some(row) => rows.len()<original.len()
+                && row.spec_bytes()==original[rows.len() as int]
+                && parse.ensures((row,),Err::<T,String>(error)),
+        },
+    }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn snapshot_parsed<'a,T,F:Fn(&'a str)->Result<T,String>>(
+    original:Seq<Seq<u8>>, count:usize, before:Seq<T>, after:Seq<T>, parse:F, out:Result<(),String>,
+) -> bool {
+    let parsed = after.skip(before.len() as int);
+    after == before + parsed && exists|witness:(Seq<&'a str>,Option<&'a str>)|
+        #[trigger] snapshot_parse_witness(original,count,parsed,parse,out,witness)
+}
+
+pub(crate) fn snapshot_parse<'a,T,F>(text:&'a str, count:usize, objects:&mut Vec<T>, parse:F)
+    -> (out:Result<(),String>)
     where F:Fn(&'a str)->Result<T,String>,
-    requires forall|i:int| 0 <= i < rows.len() ==> parse.requires((rows@[i],)),
-    ensures match out {
-        Ok(objects) => objects.len()==rows.len() && rows.len()==count && snapshot_prefix(rows,objects@,parse),
-        Err(error) => exists|parsed:Seq<T>| #[trigger] snapshot_prefix(rows,parsed,parse)
-            && if parsed.len()==rows.len() { rows.len()!=count && error@ == "invalid snapshot object metadata count"@ }
-                else { parse.ensures((rows@[parsed.len() as int],),Err::<T,String>(error)) },
-    },
+    requires forall|row:&'a str| parse.requires((row,)),
+    ensures snapshot_parsed(identifiers::ascii_split_records(text.spec_bytes(),10,true),
+        count,old(objects)@,final(objects)@,parse,out),
 {
-    let mut objects = Vec::new();
-    while objects.len() < rows.len()
-        invariant objects.len() <= rows.len(),
-            forall|i:int| 0 <= i < rows.len() ==> parse.requires((rows@[i],)),
-            snapshot_prefix(rows,objects@,parse),
-        decreases rows.len()-objects.len(),
+    let start = objects.len();
+    let ghost earlier = objects@;
+    let ghost original = identifiers::ascii_split_records(text.spec_bytes(),10,true);
+    let mut remaining = text;
+    let ghost mut rows = Seq::<&'a str>::empty();
+    let ghost mut parsed = Seq::<T>::empty();
+    proof {
+        assert(identifiers::inventory_record_views(rows) =~= Seq::<Seq<u8>>::empty());
+        assert(original.take(0) =~= Seq::<Seq<u8>>::empty());
+        assert(snapshot_prefix(original,rows,parsed,parse));
+    }
+    loop
+        invariant
+            forall|row:&'a str| parse.requires((row,)),
+            original == identifiers::ascii_split_records(text.spec_bytes(),10,true),
+            earlier == old(objects)@,
+            snapshot_prefix(original,rows,parsed,parse),
+            identifiers::inventory_record_views(rows)
+                + identifiers::ascii_split_records(remaining.spec_bytes(),10,true) == original,
+            objects@ == earlier + parsed, start == earlier.len(),
+        decreases remaining.spec_bytes().len(),
     {
-        let index = objects.len();
-        let parsed = parse(rows[index]);
-        match parsed {
+        let (row, tail) = identifiers::ascii_split_head(remaining,10);
+        proof {
+            reveal_with_fuel(identifiers::ascii_split_records,1);
+            assert(identifiers::ascii_split_records(remaining.spec_bytes(),10,true)
+                == seq![row.spec_bytes()] + match tail {
+                    Some(next) => identifiers::ascii_split_records(next.spec_bytes(),10,true),
+                    None => seq![],
+                });
+            assert(rows.len() < original.len());
+            assert(row.spec_bytes() == original[rows.len() as int]);
+        }
+        let item = match parse(row) {
+            Ok(item) => item,
             Err(error) => {
-                assert(snapshot_prefix(rows,objects@,parse));
-                assert(parse.ensures((rows@[index as int],),Err::<T,String>(error)));
-                return Err(error);
-            },
-            Ok(object) => {
-                let ghost prior = objects@;
-                objects.push(object);
-                assert forall|j:int| 0 <= j < objects.len() implies
-                    #[trigger] parse.ensures((rows@[j],),Ok::<T,String>(objects@[j])) by {
-                    if j < index { assert(parse.ensures((rows@[j],),Ok::<T,String>(prior[j]))); }
+                assert(parse.ensures((row,),Err::<T,String>(error)));
+                let out = Err(error);
+                assert(snapshot_parsed(original,count,earlier,objects@,parse,out)) by {
+                    reveal(snapshot_parsed);
+                    assert(objects@.skip(earlier.len() as int) =~= parsed);
+                    assert(snapshot_prefix(original,rows,parsed,parse));
+                    assert(snapshot_parse_witness(original,count,parsed,parse,out,(rows,Some(row))));
                 }
+                return out;
+            },
+        };
+        objects.push(item);
+        proof {
+            let prev_rows = rows;
+            let prev_parsed = parsed;
+            rows = rows.push(row);
+            parsed = parsed.push(item);
+            assert(identifiers::inventory_record_views(rows) =~=
+                identifiers::inventory_record_views(prev_rows) + seq![row.spec_bytes()]);
+            assert(original.take(rows.len() as int) =~= identifiers::inventory_record_views(rows));
+            assert forall|i:int| 0 <= i < rows.len() implies
+                #[trigger] parse.ensures((rows[i],),Ok::<T,String>(parsed[i])) by {
+                if i < prev_rows.len() {
+                    assert(parse.ensures((prev_rows[i],),Ok::<T,String>(prev_parsed[i])));
+                } else {
+                    assert(parse.ensures((row,),Ok::<T,String>(item)));
+                }
+            }
+            assert(objects@ =~= earlier + parsed);
+            assert(snapshot_prefix(original,rows,parsed,parse));
+        }
+        match tail {
+            Some(next) => {
+                assert(identifiers::inventory_record_views(rows)
+                    + identifiers::ascii_split_records(next.spec_bytes(),10,true) =~= original);
+                remaining = next;
+            },
+            None => {
+                assert(rows.len() == original.len());
+                assert(objects.len() - start == rows.len());
+                let out = if objects.len()-start != count {
+                    Err("invalid snapshot object metadata count".to_string())
+                } else { Ok(()) };
+                assert(snapshot_parsed(original,count,earlier,objects@,parse,out)) by {
+                    reveal(snapshot_parsed);
+                    assert(objects@.skip(earlier.len() as int) =~= parsed);
+                    assert(snapshot_prefix(original,rows,parsed,parse));
+                    assert(snapshot_parse_witness(original,count,parsed,parse,out,(rows,None)));
+                }
+                return out;
             },
         }
     }
-    if objects.len()!=count {
-        assert(snapshot_prefix(rows,objects@,parse));
-        Err("invalid snapshot object metadata count".to_string())
-    } else { Ok(objects) }
 }
 
 pub(crate) fn snapshot_external<S,F,G>(source:S, inline:F, count:usize, external:G)
@@ -1871,7 +1963,7 @@ impl Reader {
     /// Keep source bytes out of the judge request when the checkout cannot
     /// supply a large fixed blob. Git writes its unfiltered object into a
     /// private directory, and the normal snapshot writer checks and owns it.
-    // verus-boundary c19c8da2ec607d6cc12aab8fea12fbd17baddf76acdba42e8cd290e5e00f4a9e Supply the exact cache keys, tree entries, native Git streams and file operations to snapshot_pending, snapshot_route, snapshot_groups, snapshot_parse, partition_snapshot, snapshot_external and unpack_original.
+    // verus-boundary 39840c35b089b6633210b3ce1d740ceddb41b7a0970ff2d933164fe03a9d1f4f Supply the exact cache keys, tree entries, Git streams and file operations to snapshot_pending, snapshot_route, snapshot_groups, streaming snapshot_parse, partition_snapshot, snapshot_external and unpack_original.
     pub(crate) fn acquire_snapshot_blobs(
         &self,
         root: &Path,
@@ -1909,13 +2001,11 @@ impl Reader {
                     Vec::new(),
                     |mut objects, first, end| {
                         let group = &pending[first..end];
-                        let mut input = String::new();
-                        for oid in facts::read_ordered(group, |path| {
-                            object_for(path).map(|entry| entry.oid.as_str())
-                        })? {
-                            input.push_str(oid);
+                        let input = apply_observations(group, String::new(), |mut input, path| {
+                            input.push_str(&object_for(path)?.oid);
                             input.push('\n');
-                        }
+                            Ok(input)
+                        })?;
                         let raw = self.git_input(
                             root,
                             &["cat-file", "--batch-check"],
@@ -1927,13 +2017,10 @@ impl Reader {
                         let metadata = metadata.strip_suffix('\n').ok_or_else(|| {
                             self.error("invalid snapshot object metadata terminator")
                         })?;
-                        let rows: Vec<_> = metadata.split('\n').collect();
-                        objects.extend(
-                            snapshot_parse(&rows, group.len(), |row| {
-                                BlobObject::parse(row, commit.len())
-                            })
-                            .map_err(|e| self.error(&e))?,
-                        );
+                        snapshot_parse(metadata, group.len(), &mut objects, |row| {
+                            BlobObject::parse(row, commit.len())
+                        })
+                        .map_err(|e| self.error(&e))?;
                         Ok(objects)
                     },
                 )?;
