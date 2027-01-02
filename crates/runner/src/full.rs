@@ -1194,33 +1194,33 @@ pub(crate) enum PredecessorError {
 pub(crate) fn predecessor_result<'a,R,T,M,D>(rows: &'a [R], matches: M, decode: D)
     -> (out: Result<(T,WireStatus),PredecessorError>)
     where M: Fn(&'a R)->bool, D: FnOnce(&'a R)->Result<(T,WireStatus),String>,
-    requires forall|i:int| 0 <= i < rows.len() ==> matches.requires((&rows@[i],)),
+    requires forall|i:int| 0 <= i < rows.len() ==> matches.requires((&(#[trigger] rows@[i]),)),
         forall|i:int| 0 <= i < rows.len() && #[trigger] matches.ensures((&rows@[i],),true)
             ==> decode.requires((&rows@[i],)),
     ensures match out {
         Err(PredecessorError::Missing) => forall|i:int| 0 <= i < rows.len()
-            ==> matches.ensures((&rows@[i],),false),
+            ==> matches.ensures((&(#[trigger] rows@[i]),),false),
         Err(PredecessorError::Decode(e)) => exists|i:int| 0 <= i < rows.len()
             && #[trigger] matches.ensures((&rows@[i],),true)
-            && (forall|j:int| 0 <= j < i ==> matches.ensures((&rows@[j],),false))
+            && (forall|j:int| 0 <= j < i ==> matches.ensures((&(#[trigger] rows@[j]),),false))
             && decode.ensures((&rows@[i],),Err(e)),
         Err(PredecessorError::Failed) => exists|i:int,value:T,status:WireStatus|
             0 <= i < rows.len() && matches.ensures((&rows@[i],),true)
-            && (forall|j:int| 0 <= j < i ==> matches.ensures((&rows@[j],),false))
+            && (forall|j:int| 0 <= j < i ==> matches.ensures((&(#[trigger] rows@[j]),),false))
             && #[trigger] decode.ensures((&rows@[i],),Ok((value,status))) && status.rank_spec() >= 2,
         Ok(pair) => exists|i:int| 0 <= i < rows.len()
             && matches.ensures((&rows@[i],),true)
-            && (forall|j:int| 0 <= j < i ==> matches.ensures((&rows@[j],),false))
+            && (forall|j:int| 0 <= j < i ==> matches.ensures((&(#[trigger] rows@[j]),),false))
             && #[trigger] decode.ensures((&rows@[i],),Ok(pair)) && pair.1.rank_spec() < 2,
     },
 {
     let mut i = 0;
     while i < rows.len()
         invariant i <= rows.len(),
-            forall|j:int| 0 <= j < rows.len() ==> matches.requires((&rows@[j],)),
+            forall|j:int| 0 <= j < rows.len() ==> matches.requires((&(#[trigger] rows@[j]),)),
             forall|j:int| 0 <= j < rows.len() && #[trigger] matches.ensures((&rows@[j],),true)
                 ==> decode.requires((&rows@[j],)),
-            forall|j:int| 0 <= j < i ==> matches.ensures((&rows@[j],),false),
+            forall|j:int| 0 <= j < i ==> matches.ensures((&(#[trigger] rows@[j]),),false),
         decreases rows.len()-i,
     {
         if matches(&rows[i]) {
@@ -1238,7 +1238,7 @@ pub(crate) fn predecessor_result<'a,R,T,M,D>(rows: &'a [R], matches: M, decode: 
                     let result = Ok((value,status));
                     assert(result is Ok && result->Ok_0 == (value,status));
                     assert(exists|j:int| 0 <= j < rows.len() && matches.ensures((&rows@[j],),true)
-                        && (forall|k:int| 0 <= k < j ==> matches.ensures((&rows@[k],),false))
+                        && (forall|k:int| 0 <= k < j ==> matches.ensures((&(#[trigger] rows@[k]),),false))
                         && #[trigger] decode.ensures((&rows@[j],),Ok(result->Ok_0)) && result->Ok_0.1.rank_spec() < 2);
                     return result;
                 },
@@ -1296,17 +1296,20 @@ pub(crate) fn retained_coverage<R,B,F>(records:&[R], bindings:&[B], same:F) -> (
     where F:Fn(&R,&B)->bool,
     requires forall|r:&R,b:&B| same.requires((r,b)),
     ensures if accepted { records.len() == bindings.len()
-        && forall|i:int| 0 <= i < records.len() ==> same.ensures((&records@[i],&bindings@[i]),true) }
+        && forall|i:int| #![trigger records@[i]] #![trigger bindings@[i]]
+            0 <= i < records.len() ==> same.ensures((&records@[i],&bindings@[i]),true) }
         else { records.len() != bindings.len() || exists|i:int| 0 <= i < records.len()
             && records.len() == bindings.len() && #[trigger] same.ensures((&records@[i],&bindings@[i]),false)
-            && forall|j:int| 0 <= j < i ==> same.ensures((&records@[j],&bindings@[j]),true) },
+            && forall|j:int| #![trigger records@[j]] #![trigger bindings@[j]]
+                0 <= j < i ==> same.ensures((&records@[j],&bindings@[j]),true) },
 {
     if records.len() != bindings.len() { return false; }
     let mut i = 0;
     while i < records.len()
         invariant records.len() == bindings.len(), i <= records.len(),
             forall|r:&R,b:&B| same.requires((r,b)),
-            forall|j:int| 0 <= j < i ==> same.ensures((&records@[j],&bindings@[j]),true),
+            forall|j:int| #![trigger records@[j]] #![trigger bindings@[j]]
+                0 <= j < i ==> same.ensures((&records@[j],&bindings@[j]),true),
         decreases records.len()-i,
     {
         if !same(&records[i],&bindings[i]) { return false; }
@@ -1409,14 +1412,14 @@ pub(crate) open spec fn retained_header(row:&RetainedIdentity) -> bool {
 /// The observed argv begins with the bound image and then the substituted arguments.
 pub(crate) fn retained_argv(actual:&[String], image:&str, arguments:&[String]) -> (accepted:bool)
     ensures accepted == (actual.len() == arguments.len()+1 && actual@[0]@ == image@
-        && forall|i:int| 0 <= i < arguments.len() ==> actual@[i+1]@ == arguments@[i]@),
+        && forall|i:int| 0 <= i < arguments.len() ==> actual@[i+1]@ == (#[trigger] arguments@[i])@),
 {
     if actual.is_empty() || actual.len()-1 != arguments.len()
         || !identifiers::equal_text(actual[0].as_str(),image) { return false; }
     let mut i = 0;
     while i < arguments.len()
         invariant actual.len() == arguments.len()+1, actual@[0]@ == image@,
-            i <= arguments.len(), forall|j:int| 0 <= j < i ==> actual@[j+1]@ == arguments@[j]@,
+            i <= arguments.len(), forall|j:int| 0 <= j < i ==> actual@[j+1]@ == (#[trigger] arguments@[j])@,
         decreases arguments.len()-i,
     {
         if !identifiers::equal_text(actual[i+1].as_str(),arguments[i].as_str()) { return false; }

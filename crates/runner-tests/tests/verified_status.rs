@@ -141,7 +141,7 @@ fn retained_replay_consumes_only_the_initial_request_and_stops_at_first_error() 
     };
     let replay = streams::replay_retained(&records,bindings,9u8,0u8,visit);
     proof {
-        let states = choose|states:Seq<u8>| states[0] == 0
+        let states = choose|states:Seq<u8>| (#[trigger] states[0]) == 0
             && streams::replay_steps(&records,ordered,9u8,states,visit)
             && match replay {
                 Ok(s) => states.len() == records.len()+1 && states.last() == s,
