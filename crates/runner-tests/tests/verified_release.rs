@@ -29,6 +29,193 @@ mod retention_frontier;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn full_unit_registration_reads_paths_before_decoding_any_section() {
+    use policy::units::{admit_full_execution_units, Unit};
+    use std::collections::BTreeMap;
+
+    let unavailable_block = || -> Option<&u8> requires false, { panic!(); };
+    let unavailable_paths = || -> Result<(), String> requires false, { panic!(); };
+    let object = |_: &u8| -> Option<&u8> requires false, { panic!(); };
+    let units = |_: &u8| -> Result<(BTreeMap<String, Unit>, usize), String> requires false, { panic!(); };
+    let shared = |_: &u8| -> Result<u16, String> requires false, { panic!(); };
+    let report = |_: &u8| -> Option<&str> requires false, { panic!(); };
+    let path = |_: &str| -> Result<(), String> requires false, { panic!(); };
+    let limits = |_: &u8| -> Result<u32, String> requires false, { panic!(); };
+    let bounds = |_: &u32| -> Result<(), String> requires false, { panic!(); };
+    let rows = |_: &BTreeMap<String, Unit>| -> Result<(), String> requires false, { panic!(); };
+    let disabled = admit_full_execution_units(
+        Some(2), unavailable_block, unavailable_paths, object, units, shared, report, path, limits, bounds, rows,
+    );
+    assert(disabled is Ok && disabled->Ok_0 is None);
+
+    let overlap = || -> (out: Result<(), String>)
+        ensures out is Err && out->Err_0@ == "conflicting paths"@,
+    { Err("conflicting paths".to_owned()) };
+    let registration = 1u8;
+    let lookup = || -> (out: Option<&u8>) ensures out == Some(&registration), { Some(&registration) };
+    let failed = admit_full_execution_units(
+        Some(5), lookup, overlap, object, units, shared, report, path, limits, bounds, rows,
+    );
+    assert(failed is Err && failed->Err_0@ == "conflicting paths"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn prepared_identity_and_upload_refusals_keep_later_operations_unselected() {
+    use policy::prepared::{admit_prepared_identity, admit_result_originals, observe_prepared_parents, PreparedIdentity};
+    use policy::prepared_artifacts::{Original, upload_contains};
+    use policy::units::byte_prefix;
+    use vstd::string::StringSliceAdditionalSpecFns;
+    use vstd::utf8::{encode_utf8, is_ascii_chars, is_ascii_chars_encode_utf8};
+    broadcast use vstd::array::group_array_axioms;
+
+    let input = PreparedIdentity {
+        schema: "wrong", request_digest: "recorded", source: "local", requested_source: "local",
+        profile: "profile", candidate: "candidate", base: Some("base"), initial: false,
+        standalone_profile: false, context: false, scope: false,
+    };
+    proof { reveal_strlit("wrong"); reveal_strlit("current"); }
+    let no_digest = || -> Result<String, String> requires false, { panic!(); };
+    let no_profile = |_: bool| -> Result<&str, String> requires false, { panic!(); };
+    let no_predicate = || -> (out: bool) requires false, ensures !out, { panic!(); };
+    let no_oid = |_: &str| -> Result<(), String> requires false, { panic!(); };
+    let denied = admit_prepared_identity(&input, "current", no_digest, no_profile, no_predicate, no_predicate, no_oid);
+    assert(denied is Err && denied->Err_0@ == "prepared check identity/scope mismatch"@);
+
+    let originals = [Original { path: "x".to_owned(), sha256: "hash".to_owned() }];
+    let rows: &[Original] = &originals;
+    let upload = "upload/";
+    let read = || -> (out: Result<(), String>) ensures out == Ok::<(), String>(()), { Ok(()) };
+    let no_initial = |_: &str| -> Result<(), String> requires false, { panic!(); };
+    assert(!upload_contains(rows@, Some(upload))) by {
+        reveal_strlit("x");
+        reveal_strlit("upload/");
+        assert(rows@[0].path@ == "x"@);
+        assert(is_ascii_chars("x"@));
+        assert forall|i: int| 0 <= i < upload@.len() implies (upload@[i] as u32) < 128 by {
+            assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6);
+        }
+        assert(is_ascii_chars(upload@));
+        is_ascii_chars_encode_utf8("x"@);
+        is_ascii_chars_encode_utf8(upload@);
+        assert(encode_utf8(rows@[0].path@).len() == 1 && upload.spec_bytes().len() == 7);
+        assert(!byte_prefix(encode_utf8(rows@[0].path@), upload.spec_bytes()));
+        if upload_contains(rows@, Some(upload)) {
+            assert(byte_prefix(encode_utf8(rows@[0].path@), upload.spec_bytes()));
+        }
+    }
+    let outside = admit_result_originals(Ok(()), rows, Some(upload), true, "candidate", read, no_initial);
+    assert(outside is Err && outside->Err_0@ == "original evidence outside selected native upload root"@);
+
+    let verify = |reader: &u8, candidate: &str| -> (out: Result<(), String>)
+        requires *reader == 7, candidate@ == "candidate"@,
+        ensures out is Err && out->Err_0@ == "configuration rejected"@,
+    { Err("configuration rejected".to_owned()) };
+    let no_parents = |_: &u8, _: &str| -> Result<usize, String> requires false, { panic!(); };
+    let denied = observe_prepared_parents(7u8, "candidate", verify, no_parents);
+    assert(denied is Err && denied->Err_0@ == "configuration rejected"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn native_provider_config_returns_the_only_complete_flag_value() {
+    use policy::prepared::Action;
+    use policy::prepared_artifacts::{provider_config, provider_config_at};
+
+    let mut action = Action {
+        operation: "provider".to_owned(),
+        tool: "ci".to_owned(),
+        argv: vec!["--config".to_owned(), "wanted.json".to_owned(), "--config".to_owned()],
+    };
+    proof {
+        reveal_strlit("wanted.json");
+        reveal_strlit("--config");
+        assert(provider_config_at(action.argv@, 0));
+        assert forall|i: int| #[trigger] provider_config_at(action.argv@, i) implies i == 0 by {
+            if i == 1 { assert(action.argv@[1]@ != "--config"@); }
+        }
+    }
+    let selected = provider_config(Some(&action));
+    assert(selected is Ok && selected->Ok_0@ == "wanted.json"@);
+    action.argv.push("nearby.json".to_owned());
+    assert(provider_config_at(action.argv@, 0) && provider_config_at(action.argv@, 2));
+    let rejected = provider_config(Some(&action));
+    assert(rejected is Err && rejected->Err_0@ == "native producer requires one explicit provider --config"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn addressed_original_reads_back_the_same_path_and_never_replays_publication() {
+    use policy::prepared_artifacts::{keep_addressed_original, write_local_original, LocalOriginal};
+    let bytes: &[u8] = &[7, 8];
+    let publish = |path: &str, actual: &[u8]| -> (out: Result<bool, String>)
+        requires path@ == "original"@, actual@ == seq![7u8, 8u8],
+        ensures out == Ok::<bool, String>(true),
+    { Ok(true) };
+    let local = |_: &str, _: &[u8]| -> Result<(), String> requires false, { panic!(); };
+    let observe = |path: &str| -> (out: Result<u8, String>)
+        requires path@ == "original"@,
+        ensures out == Ok::<u8, String>(19),
+    { Ok(19) };
+    let original = keep_addressed_original("original", bytes, publish, local, observe);
+    assert(original == Ok::<u8,String>(19));
+
+    let unread_write = |_: u8, _: &[u8]| -> Result<(), String> requires false, { panic!(); };
+    let different = || -> (out: Result<Vec<u8>, String>)
+        ensures out is Ok && out->Ok_0@ == seq![7u8, 9u8],
+    { Ok(vec![7, 9]) };
+    let refused = write_local_original(Ok(LocalOriginal::Present), bytes, unread_write, different);
+    assert(refused is Err && refused->Err_0@ == "addressed original bytes mismatch"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn prepared_input_inventory_uses_the_observed_digest_before_binding() {
+    use policy::prepared::{admit_initial_inventory, admit_input_profile};
+
+    let file = || -> (out: Result<&str, String>)
+        ensures out is Err && out->Err_0@ == "profile selection failed"@,
+    { Err("profile selection failed".to_owned()) };
+    let bound = |_: &u8, _: &str, _: &str| -> Result<(), String> requires false, { panic!(); };
+    let existing = |_: &u8, _: &str| -> Result<(String, usize), String> requires false, { panic!(); };
+    let rejected = admit_initial_inventory(&1u8, "host", "regular", true, file, bound, existing);
+    assert(rejected is Err && rejected->Err_0@ == "profile selection failed"@);
+
+    let read = |path: &str| -> (out: Result<String, String>)
+        requires path@ == "profile"@,
+        ensures out is Ok && out->Ok_0@ == "different"@,
+    { Ok("different".to_owned()) };
+    let unread = |_: &str| -> Result<(), String> requires false, { panic!(); };
+    proof {
+        reveal_strlit("different");
+        reveal_strlit("expected");
+    }
+    let rejected = admit_input_profile(Some(("profile", "expected")), read, unread);
+    assert(rejected is Err && rejected->Err_0@ == "initial profile identity drift"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn participation_keeps_marker_and_owner_stream_precedence() {
+    use policy::prepared::{dispatch_participation, participation_output, ParticipationError};
+
+    let no_marker = || -> Option<bool> requires false, { panic!(); };
+    let mismatch = || -> (out: Option<bool>) ensures out == Some(false), { Some(false) };
+    let no_launch = |_: u8| -> Result<u8, String> requires false, { panic!(); };
+    let absent = dispatch_participation(None, no_marker, no_launch);
+    assert(absent == Ok::<Option<u8>, String>(None));
+    let refused = dispatch_participation(Some(8), mismatch, no_launch);
+    assert(refused is Err && refused->Err_0@ == "check participation root mismatch"@);
+    let no_owner = || -> Result<&str, String> requires false, { panic!(); };
+    let missing = participation_output(None, None, false, false, None, None, no_owner);
+    assert(missing is Err && missing->Err_0 is MissingExit);
+    let bad_owner = || -> (out: Result<&str, String>)
+        ensures out is Err && out->Err_0@ == "owner original"@,
+    { Err("owner original".to_owned()) };
+    let rejected = participation_output(None, Some(256), false, true, Some("out"), Some("err"), bad_owner);
+    assert(rejected is Err && rejected->Err_0 is OwnerStderr
+        && rejected->Err_0->OwnerStderr_0@ == "owner original"@);
+    let owner = || -> (out: Result<&str, String>) ensures out == Ok::<&str, String>("owner"), { Ok("owner") };
+    let presented = participation_output(None, Some(7), false, true, Some("out"), Some("err"), owner);
+    assert(presented == Ok::<_, ParticipationError>((7u8, "out", "err", "owner")));
+}
+
+#[cfg(verus_keep_ghost)]
 fn trace_gaps_precede_receipt_expansion(process: Option<u8>, facts: Option<u8>) {
     use policy::judge_evidence::trace_request;
     let result = trace_request(process, facts, Some("expired".to_string()),
@@ -764,6 +951,127 @@ fn bounded_originals_require_the_digest_up_to_and_including_64_mib() {
     expect_true(policy::bounded_original(67_108_864, same));
     expect_true(!policy::bounded_original(67_108_864, different));
     expect_true(!policy::bounded_original(67_108_865, same));
+}
+
+#[cfg(verus_keep_ghost)]
+fn original_admission_precedes_observation(path: &str, original: &policy::prepared_artifacts::Original) {
+    use policy::prepared_artifacts::{observe_original, read_binding_bytes};
+    let denied = observe_original(path, Err("unsafe original path".to_owned()),
+        |_: &str| -> Result<String, String> requires false, { panic!(); });
+    assert(denied is Err && denied->Err_0@ == "unsafe original path"@);
+    let unmapped = read_binding_bytes(original, Err("transport address mismatch".to_owned()), true, (),
+        |_: (), _: &policy::prepared_artifacts::Original| -> Result<Vec<u8>, String> requires false, { panic!(); },
+        |_: &Vec<u8>, _: &String| -> bool requires false, { panic!(); });
+    assert(unmapped is Err && unmapped->Err_0@ == "transport address mismatch"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn retained_read_never_falls_back_to_local(original: &policy::prepared_artifacts::Original) {
+    use policy::prepared_artifacts::{Original, binding_original};
+    let out = binding_original(original, Some(17u8),
+        |_: &Original| -> Result<Vec<u8>, String> requires false, { panic!(); },
+        |owner: u8, o: &Original| -> (r: Result<Vec<u8>, String>)
+            requires owner == 17, o == original,
+            ensures r is Err && r->Err_0@ == "original absent from selected owner"@,
+        { Err("original absent from selected owner".to_owned()) });
+    assert(out is Err && out->Err_0@ == "original absent from selected owner"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn addressed_git_facts_respects_directory_and_inline_first_errors() {
+    use policy::prepared_artifacts::{Original, addressed_git_facts};
+    let value = 4u8;
+    let decode = |_: &u8| -> Result<Original, String> requires false, { panic!(); };
+    let read = |_: &Original| -> Result<(), String> requires false, { panic!(); };
+    let no_address = addressed_git_facts(None, None, true, decode, read);
+    assert(no_address == Ok::<Option<String>, String>(None));
+    let no_directory = addressed_git_facts(Some(&value), None, true, decode, read);
+    assert(no_directory is Err && no_directory->Err_0@ == "Git facts original requires a prepared directory"@);
+    let inline = addressed_git_facts(Some(&value), Some("evidence/"), true, decode, read);
+    assert(inline is Err && inline->Err_0@ == "judge returned both inline and addressed Git facts"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn receipt_request_error_blocks_process_decoding_and_terminal_comparison(wire: &u8) {
+    use policy::prepared_artifacts::{binding_documents, check_final_receipt};
+    let refused = binding_documents(wire,
+        |r: &u8| -> (out: Result<u16, String>) requires r == wire,
+            ensures out is Err && out->Err_0@ == "invalid original request"@,
+        { Err("invalid original request".to_owned()) },
+        |_: &u8| -> Result<u32, String> requires false, { panic!(); },
+        |_: &u16, _: &u32| -> Result<u8, String> requires false, { panic!(); },
+        |_: u16, _: u32, _: u8| -> Result<(), String> requires false, { panic!(); });
+    assert(refused is Err && refused->Err_0@ == "invalid original request"@);
+    let wrong_request = check_final_receipt(Ok(()), true,
+        || -> (same: bool) ensures !same, { false },
+        || -> Result<bool, String> requires false, { panic!(); });
+    assert(wrong_request is Err && wrong_request->Err_0@ == "short final producer result mismatch"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn incorrect_receipt_count_never_reads_the_producer(original: policy::prepared_artifacts::Original) {
+    use policy::prepared_artifacts::{Original, check_receipts};
+    let rows = [original];
+    let missing_ci = check_receipts(&rows, true, true, None, (),
+        |_: (), _: usize, _: bool, _: &Original| -> (out: Result<(), String>)
+            ensures out is Ok, { Ok(()) });
+    assert(missing_ci is Err && missing_ci->Err_0@ == "short producer receipt count mismatch"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn preparation_profile_binding_blocks_unregistered_unit_loading() {
+    use policy::prepared::admit_preparation_profile;
+    let out = admit_preparation_profile(true, true, None, Some("policy"), "policy",
+        || -> Result<bool, String> requires false, { panic!(); });
+    assert(out is Err && out->Err_0@
+        == "short scoped profile requires matching registration_config and bound facts_config"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn producer_first_failure_prevents_handoff_and_final_validation(inputs: &policy::prepared::Inputs) {
+    use policy::prepared::{Action, acquire_prepared, first_producer};
+    use policy::prepared_artifacts::Original;
+    let out = acquire_prepared(19u8, inputs, true, true, Ok(()),
+        |request: &u8| -> (out: Result<(), String>)
+            requires *request == 19, ensures out == Ok::<(), String>(()), { Ok(()) },
+        |action: &Action, request: &u8| -> (out: Result<(u16, Original), String>)
+            requires action == &inputs.local, *request == 19,
+            ensures out is Err && out->Err_0@ == "first producer refused"@,
+        { Err("first producer refused".to_owned()) },
+        |_: u8, _: u16| -> (out: u8) requires false, ensures false, { panic!(); });
+    assert(first_producer(inputs, true) == Some(&inputs.local));
+    assert(out is Err && out->Err_0@ == "first producer refused"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn denied_preparation_length_blocks_open_and_completion(bytes: &[u8])
+    requires bytes.len() == 129,
+{
+    use policy::prepared::write_preparation;
+    let path = 17u8;
+    let out = write_preparation(&path, bytes, Ok(Some(9u8)),
+        |owner: &u8, length: u64| -> (out: Result<(), String>)
+            requires *owner == 9, length == 129,
+            ensures out is Err && out->Err_0@ == "preparation capacity denied"@,
+        { Err("preparation capacity denied".to_owned()) },
+        |_: &u8, _: &[u8]| -> Result<(), String> requires false, { panic!(); },
+        |_: u8, _: &[u8]| -> Result<(), String> requires false, { panic!(); });
+    assert(out is Err && out->Err_0@ == "preparation capacity denied"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn producer_receipt_failure_precedes_transport_and_decode(stdout: &[u8]) {
+    use policy::prepared::finish_producer;
+    use policy::prepared_artifacts::Original;
+    let out = finish_producer(&7u8, stdout,
+        || -> (out: Result<Original, String>)
+            ensures out is Err && out->Err_0@ == "receipt write refused"@,
+        { Err("receipt write refused".to_owned()) },
+        || -> bool requires false, { panic!(); },
+        |_: &Original| -> String requires false, { panic!(); },
+        |_: &[u8], _: &Original| -> Result<u8, String> requires false, { panic!(); },
+        |_: &u8, _: &u8, _: &Original| -> Result<(), String> requires false, { panic!(); });
+    assert(out is Err && out->Err_0@ == "receipt write refused"@);
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
@@ -1868,13 +2176,13 @@ fn deferred_declarations_keep_exact_identity_and_are_consumed_once() {
     deferred.defer("parent λ\0\n".to_owned());
     match deferred.take() {
         Some(id) => expect_retirement_id(&id, "parent λ\0\n"),
-        None => panic!("deferred identity was lost"),
+        None => { panic!("deferred identity was lost" ); },
     }
     expect_true(deferred.take().is_none());
     deferred.defer("next".to_owned());
     match deferred.take() {
         Some(id) => expect_retirement_id(&id, "next"),
-        None => panic!("next identity was lost"),
+        None => { panic!("next identity was lost" ); },
     }
 }
 
@@ -2274,8 +2582,8 @@ fn release_requires_closed_users_and_keeps_original_size_boundary() {
 
 #[cfg(verus_keep_ghost)]
 fn removal_observations_require_an_actual_birth(error: String) {
-    let no_read = || -> Result<Option<bool>,String> requires false, { panic!() };
-    let no_write = || -> Result<(),String> requires false, { panic!() };
+    let no_read = || -> Result<Option<bool>,String> requires false, { panic!(); };
+    let no_write = || -> Result<(),String> requires false, { panic!(); };
     let lost = || -> (out:Result<(),String>) ensures out is Err, { Err("lost".to_string()) };
     let present = || -> (out:Result<Option<bool>,String>) ensures out == Ok::<Option<bool>,String>(Some(true)), { Ok(Some(true)) };
     let linked = || -> (out:Result<Option<bool>,String>) ensures out == Ok::<Option<bool>,String>(Some(false)), { Ok(Some(false)) };

@@ -88,7 +88,7 @@ verus! {
 #[cfg(verus_keep_ghost)]
 fn component_checks_only_valid_parts_and_keeps_the_first_fault() {
     use policy::input_file::component;
-    let never = || -> Result<bool,(bool,u8)> requires false, { panic!() };
+    let never = || -> Result<bool,(bool,u8)> requires false, { panic!(); };
     let invalid = component(false, never);
     let missing = component(true, || -> (v:Result<bool,(bool,u8)>)
         ensures v == Err::<bool,_>((true,15u8)), { Err((true,15)) });
@@ -107,8 +107,8 @@ fn component_checks_only_valid_parts_and_keeps_the_first_fault() {
 #[cfg(verus_keep_ghost)]
 fn observation_stops_before_unused_reads_and_preserves_identity_errors() {
     use policy::input_file::finish_observation;
-    let no_probe = || -> Result<(),(bool,u8)> requires false, { panic!() };
-    let no_read = || -> Result<u8,u8> requires false, { panic!() };
+    let no_probe = || -> Result<(),(bool,u8)> requires false, { panic!(); };
+    let no_read = || -> Result<u8,u8> requires false, { panic!(); };
     let denied = finish_observation(Err::<(),u8>(17),no_probe,no_read);
     let missing = finish_observation(Ok(()), || -> (v:Result<(),(bool,u8)>)
         ensures v == Err::<(),_>((true,22u8)), { Err((true,22)) }, no_read);
@@ -422,7 +422,7 @@ fn local_preparation_checks_the_origin_before_reading_registered_files() {
         assert("local"@[0] != "ci"@[0]);
         assert("local"@[0] != "Local"@[0]);
     }
-    let unread = || -> (out: Result<(),String>) requires false { panic!() };
+    let unread = || -> (out: Result<(),String>) requires false { panic!(); };
     let ok = || -> (out: Result<(),String>) ensures out == Ok::<(),String>(()) { Ok(()) };
     let fail = || -> (out: Result<(),String>)
         ensures out is Err && out->Err_0@ == "read failed"@
@@ -432,7 +432,7 @@ fn local_preparation_checks_the_origin_before_reading_registered_files() {
         Err(error) => {
             expect_true(text_matches(error.as_str(), "read failed"));
         },
-        Ok(_) => panic!(),
+        Ok(_) => { panic!(); },
     }
     expect_true(policy::validate_local_preparation("ci", false, false, unread).is_err());
     expect_true(policy::validate_local_preparation("ci", true, false, unread).is_err());
@@ -445,13 +445,66 @@ fn local_preparation_checks_the_origin_before_reading_registered_files() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn invocation_dispatch_keeps_the_selected_arguments_and_writer(
+    mode: u8, reject: bool, write_fails: bool,
+) {
+    use policy::invocation_query::{Query, dispatch_query};
+
+    let decoded = match mode {
+        0 => Err(11u8),
+        1 => Ok(Query::ScopedRequest { request: 21u8, config: 22u8, admit_entry: false }),
+        2 => Ok(Query::LocalPreparation { request: 31u8 }),
+        3 => Ok(Query::Template {
+            root: 41u8, entry: 42u8, argv: Vec::new(), binding: 43u8,
+        }),
+        4 => Ok(Query::Request { request: 51u8, config: 52u8 }),
+        _ => Ok(Query::Participation { config: 61u8 }),
+    };
+    let scoped = |request: u8, config: u8, admit: bool| -> (out: Result<(), u8>)
+        requires mode == 1, request == 21, config == 22, !admit,
+        ensures out == if reject { Err(17) } else { Ok(()) },
+    { if reject { Err(17) } else { Ok(()) } };
+    let local = |request: u8| -> (out: Result<(), u8>)
+        requires mode == 2, request == 31,
+        ensures out == if reject { Err(17) } else { Ok(()) },
+    { if reject { Err(17) } else { Ok(()) } };
+    let template = |root: u8, entry: u8, argv: Vec<String>, binding: u8| -> (out: Result<(), u8>)
+        requires mode == 3, root == 41, entry == 42, argv@.len() == 0, binding == 43,
+        ensures out == if reject { Err(17) } else { Ok(()) },
+    { if reject { Err(17) } else { Ok(()) } };
+    let wire = |request: u8, config: u8| -> (out: Result<(), u8>)
+        requires mode == 4, request == 51, config == 52,
+        ensures out == if reject { Err(17) } else { Ok(()) },
+    { if reject { Err(17) } else { Ok(()) } };
+    let declare = |config: u8| -> (out: Result<Option<u8>, u8>)
+        requires mode >= 5, config == 61,
+        ensures out == if reject { Err(19) } else { Ok(if mode == 5 { Some(62) } else { None }) },
+    { if reject { Err(19) } else { Ok(if mode == 5 { Some(62) } else { None }) } };
+    let serialize = |writer: u8, action: Option<u8>| -> (out: Result<(), u8>)
+        requires mode >= 5, !reject, writer == 7,
+            action == if mode == 5 { Some(62) } else { None },
+        ensures out == if write_fails { Err(23) } else { Ok(()) },
+    { if write_fails { Err(23) } else { Ok(()) } };
+    let publish = |writer: u8, text: &'static str| -> (out: Result<(), u8>)
+        requires 1 <= mode <= 4, !reject, writer == 7, text@ == "null"@,
+        ensures out == if write_fails { Err(29) } else { Ok(()) },
+    { if write_fails { Err(29) } else { Ok(()) } };
+
+    let out = dispatch_query(decoded, 7u8, scoped, local, template, wire, declare, serialize, publish);
+    assert(out == if mode == 0 { Err(11) }
+        else if reject { Err(if mode >= 5 { 19 } else { 17 }) }
+        else if write_fails { Err(if mode >= 5 { 23 } else { 29 }) }
+        else { Ok(()) });
+}
+
+#[cfg(verus_keep_ghost)]
 fn scoped_invocation_keeps_the_first_error_and_the_same_request() {
     use policy::invocation_query::admit_scoped_request;
 
     let request = (7u8, 11u8);
     let argv = 23u8;
     let config = 41u8;
-    let unread = |_: &(u8, u8), _: &u8| -> Result<(), u8> requires false, { panic!() };
+    let unread = |_: &(u8, u8), _: &u8| -> Result<(), u8> requires false, { panic!(); };
     let resolve = |seen: &(u8, u8), args: &u8| -> (out: Result<(), u8>)
         requires *seen == request, *args == argv,
         ensures out == Ok::<(), u8>(()),
@@ -487,8 +540,8 @@ fn scoped_argv_selects_the_base_source_before_the_original_scope() {
 
     let config = 7u8;
     let scope = 11u8;
-    let unread = |_: &u8| -> Result<Vec<String>, String> requires false, { panic!() };
-    let no_suffix = |_: &u8, _: &u8| -> Vec<String> requires false, { panic!() };
+    let unread = |_: &u8| -> Result<Vec<String>, String> requires false, { panic!(); };
+    let no_suffix = |_: &u8, _: Option<i64>| -> Vec<String> requires false, { panic!(); };
     let bad_prefix = |seen: &u8| -> (out: Result<Vec<String>, String>)
         requires *seen == config,
         ensures out is Err && out->Err_0@ == "invalid prefix"@,
@@ -497,34 +550,72 @@ fn scoped_argv_selects_the_base_source_before_the_original_scope() {
         requires *seen == config,
         ensures out is Ok && out->Ok_0.len() == 1 && out->Ok_0@[0]@ == "runner"@,
     { Ok(vec!["runner".to_owned()]) };
-    let suffix = |seen: &u8, cfg: &u8| -> (out: Vec<String>)
-        requires *seen == scope && *cfg == config,
+    let suffix = |seen: &u8, version: Option<i64>| -> (out: Vec<String>)
+        requires *seen == scope && version == Some(5i64),
         ensures out.len() == 1 && out@[0]@ == "--collect"@,
     { vec!["--collect".to_owned()] };
 
     let non_short = scoped_request_argv(
-        None, false, &config, Some(&scope), unread, unread, no_suffix,
+        None, Some(4), &config, Some(&scope), unread, unread, no_suffix,
     );
     assert(non_short is Err
         && non_short->Err_0@ == "initial scoped invocation requires short configuration"@);
     let declaration_error = scoped_request_argv(
-        None, true, &config, Some(&scope), bad_prefix, unread, no_suffix,
+        None, Some(5), &config, Some(&scope), bad_prefix, unread, no_suffix,
     );
     assert(declaration_error is Err && declaration_error->Err_0@ == "invalid prefix"@);
     let decode_error = scoped_request_argv(
-        Some("base"), true, &config, Some(&scope), unread, bad_prefix, no_suffix,
+        Some("base"), Some(5), &config, Some(&scope), unread, bad_prefix, no_suffix,
     );
     assert(decode_error is Err && decode_error->Err_0@ == "invalid prefix"@);
 
     let argv = scoped_request_argv(
-        Some("base"), true, &config, Some(&scope), unread, prefix, suffix,
+        Some("base"), Some(5), &config, Some(&scope), unread, prefix, suffix,
     );
     assert(argv is Ok && argv->Ok_0.len() == 2
         && argv->Ok_0@[0]@ == "runner"@ && argv->Ok_0@[1]@ == "--collect"@);
     let plain = scoped_request_argv(
-        None, true, &config, None, prefix, unread, no_suffix,
+        None, Some(5), &config, None, prefix, unread, no_suffix,
     );
     assert(plain is Ok && plain->Ok_0.len() == 1 && plain->Ok_0@[0]@ == "runner"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn scoped_query_orders_prefix_entry_and_preparation(version: Option<i64>, admit: bool, prefix_fails: bool) {
+    use policy::invocation_query::{admit_scoped_invocation, resolve_bound_entry};
+
+    let unread = |_: &u8| -> Result<Vec<String>, String> requires false, { panic!(); };
+    let prefix = |seen: &u8| -> (out: Result<Vec<String>, String>)
+        requires *seen == 7,
+        ensures if prefix_fails { out is Err && out->Err_0@ == "prefix"@ }
+            else { out is Ok && out->Ok_0.len() == 0 },
+    { if prefix_fails { Err("prefix".to_owned()) } else { Ok(Vec::new()) } };
+    let suffix = |seen: &u8, selected: Option<i64>| -> (out: Vec<String>)
+        requires *seen == 9, selected == version, !prefix_fails,
+        ensures out.len() == 1 && out@[0]@ == "argument"@,
+    { vec!["argument".to_owned()] };
+    let entry = |seen: &u8, argv: &Vec<String>| -> (out: Result<(), String>)
+        requires *seen == 3, argv.len() == 1, argv@[0]@ == "argument"@, admit, !prefix_fails,
+        ensures out == Ok::<(), String>(()),
+    {
+        resolve_bound_entry(seen, &11u8, argv.as_slice(), Some("base"), "candidate",
+            |root: &u8, entry: &u8, args: &[String], endpoints: Option<(&str, &str)>|
+                -> (out: Result<(), String>)
+                requires *root == 3, *entry == 11, args@.len() == 1, args@[0]@ == "argument"@,
+                    endpoints == Some(("base", "candidate")),
+                ensures out == Ok::<(), String>(()),
+            { Ok(()) })
+    };
+    let prepare = |seen: &u8, config: &u8| -> (out: Result<(), String>)
+        requires *seen == 3, *config == 7, !prefix_fails, admit, version == Some(5i64),
+        ensures out is Err && out->Err_0@ == "preparation"@,
+    { Err("preparation".to_owned()) };
+    let out = admit_scoped_invocation(
+        &3u8, &7u8, Some("base"), Some(&9u8), version, admit, unread, prefix, suffix, entry, prepare,
+    );
+    assert(if prefix_fails { out is Err && out->Err_0@ == "prefix"@ }
+        else if admit && version == Some(5i64) { out is Err && out->Err_0@ == "preparation"@ }
+        else { out == Ok::<(), String>(()) });
 }
 
 #[cfg(verus_keep_ghost)]
@@ -534,13 +625,13 @@ fn wire_invocation_stops_at_the_seal_or_template_error() {
     let request = 7u8;
     let config = 11u8;
     let no_decode = |_: &u8| -> Result<(Vec<String>, Option<i64>), u8>
-        requires false, { panic!() };
+        requires false, { panic!(); };
     let no_suffix = |_: &u8, _: Option<i64>| -> Vec<String>
-        requires false, { panic!() };
+        requires false, { panic!(); };
     let no_entry = |_: &u8, _: &Vec<String>| -> Result<(), u8>
-        requires false, { panic!() };
+        requires false, { panic!(); };
     let no_preparation = |_: &u8, _: &u8| -> Result<(), u8>
-        requires false, { panic!() };
+        requires false, { panic!(); };
     let bad_seal = |seen: &u8| -> (out: Result<(), u8>)
         requires *seen == request, ensures out == Err::<(), u8>(17),
     { Err(17) };
@@ -599,7 +690,7 @@ fn wire_invocation_preserves_template_scope_and_the_first_observation() {
         ensures out == Ok::<(), u8>(()),
     { Ok(()) };
     let no_preparation = |_: &u8, _: &u8| -> Result<(), u8>
-        requires false, { panic!() };
+        requires false, { panic!(); };
     let bad_preparation = |seen: &u8, cfg: &u8| -> (out: Result<(), u8>)
         requires *seen == request && *cfg == config,
         ensures out == Err::<(), u8>(31),
@@ -624,7 +715,7 @@ fn wire_invocation_preserves_template_scope_and_the_first_observation() {
         Ok((argv, None))
     };
     let no_suffix = |_: &u8, _: Option<i64>| -> Vec<String>
-        requires false, { panic!() };
+        requires false, { panic!(); };
     let plain_entry = |seen: &u8, args: &Vec<String>| -> (out: Result<(), u8>)
         requires *seen == request && args.len() == 1 && args@[0]@ == "runner"@,
         ensures out == Ok::<(), u8>(()),
@@ -987,7 +1078,7 @@ fn selector_invalid_path_echo(path: &str) -> (out: String)
 
 fn selector_unused_path_formatter(_unused: &str) -> String
     requires false,
-{ panic!() }
+{ panic!(); }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn selector_path_error_render_keeps_full_text_and_skips_unused_formatter() {
@@ -1270,8 +1361,8 @@ fn live_selector_fails_before_config(read_error: bool) {
             ensures if read_error { out matches Err(e) && e@ == "unreadable"@ }
                 else { out matches Ok(bytes) && bytes@.len() == 0 },
         { if read_error { Err("unreadable".to_string()) } else { Ok(Vec::new()) } },
-        executable: |_:bool| -> Result<bool,String> requires false, { panic!() },
-        guard: Some(|| -> Result<(),String> requires false, { panic!() }),
+        executable: |_:bool| -> Result<bool,String> requires false, { panic!(); },
+        guard: Some(|| -> Result<(),String> requires false, { panic!(); }),
     };
     let out = policy::verify_live_binding(Some(b),true);
     assert(out matches Err(e) && e@ == (if read_error { "unreadable"@ }
@@ -1287,8 +1378,8 @@ fn live_config_stops_before_executable() {
             requires path == "config",
             ensures out matches Ok(bytes) && bytes@.len() == 0,
         { Ok(Vec::new()) },
-        executable: |_:bool| -> Result<bool,String> requires false, { panic!() },
-        guard: Some(|| -> Result<(),String> requires false, { panic!() }),
+        executable: |_:bool| -> Result<bool,String> requires false, { panic!(); },
+        guard: Some(|| -> Result<(),String> requires false, { panic!(); }),
     };
     let out = policy::verify_live_binding(Some(b),false);
     assert(out matches Err(e) && e@ == "Git facts configuration changed"@);
@@ -1331,7 +1422,7 @@ fn live_program_and_guard(check_bytes: bool, same: bool, guarded: bool) {
 fn fixed_config_skips_unbound_and_invalid_candidates(candidate: &str)
     requires !policy::identifiers::oid(candidate.spec_bytes()),
 {
-    let never = |_:&str,_:&str| -> Result<Vec<u8>,String> requires false, { panic!() };
+    let never = |_:&str,_:&str| -> Result<Vec<u8>,String> requires false, { panic!(); };
     let report = |msg:&'static str| -> (s:String) ensures s@ == msg@, { msg.to_string() };
     let unbound = policy::verify_fixed_config(candidate,None,never,report);
     assert(unbound.is_ok());
@@ -1512,9 +1603,9 @@ fn policy_delivery_distinguishes_original_and_selected<'a>(
 
 #[cfg(verus_keep_ghost)]
 fn local_entry_passes_only_resolved_values(entry:&str, data:Vec<u8>, read_error:String, bad:bool) {
-    let never = |_:&str,_:Vec<u8>| -> Result<u8,String> requires false, { panic!() };
+    let never = |_:&str,_:Vec<u8>| -> Result<u8,String> requires false, { panic!(); };
     let unread = policy::resolve_local(entry,Err(read_error.clone()),never);
-    let stopped = policy::checked_value(unread,|_:&u8| -> Result<(),String> requires false, { panic!() });
+    let stopped = policy::checked_value(unread,|_:&u8| -> Result<(),String> requires false, { panic!(); });
     assert(stopped matches Err(e) && e@ == read_error@);
     let from_entry = policy::resolve_local(entry,Ok(data.clone()),
         |name:&str, bytes:Vec<u8>| -> (r:Result<u8,String>)
@@ -1544,7 +1635,7 @@ fn local_validation_retains_the_selected_path(entry:&str, selected:&str, value:u
 
 #[cfg(verus_keep_ghost)]
 fn local_special_profiles_skip_current(entry:&str, selected:&str) {
-    let never = || -> Result<(),String> requires false, { panic!() };
+    let never = || -> Result<(),String> requires false, { panic!(); };
     let initial = "chrono-initial-check/v2";
     let old = "chrono-initial-check/v1";
     let migration = policy::admit_local_profile(entry,selected,Some(old),initial,never);
@@ -1566,14 +1657,14 @@ fn local_special_profiles_skip_current(entry:&str, selected:&str) {
 
 #[cfg(verus_keep_ghost)]
 fn request_rejection_stops_before_open_or_install(first: u8) {
-    let never = || -> Result<u8,u8> requires false, { panic!() };
+    let never = || -> Result<u8,u8> requires false, { panic!(); };
     let denied = policy::validated_request(Err(first), never);
     assert(denied == Err::<u8,u8>(first));
     let opened = policy::validated_request(Ok(()),
         || -> (r: Result<u8,u8>) ensures r == Ok::<u8,u8>(7u8), { Ok(7) });
     assert(opened == Ok::<u8,u8>(7u8));
-    let no_install = |_:u8,_:bool,_:bool| -> u8 requires false, { panic!() };
-    let no_check = |_:&u8| -> Result<(),u8> requires false, { panic!() };
+    let no_install = |_:u8,_:bool,_:bool| -> u8 requires false, { panic!(); };
+    let no_check = |_:&u8| -> Result<(),u8> requires false, { panic!(); };
     let failed = policy::checked_reader(Err(first),Some((true,true)),no_install,no_check);
     assert(failed == Err::<u8,u8>(first));
     let unchanged = policy::checked_reader(opened,None,no_install,
@@ -1609,8 +1700,8 @@ fn batch_binding_and_environment_are_independent() {
 
 #[cfg(verus_keep_ghost)]
 fn argument_failure_never_consults_the_guard(count: usize, first: String) {
-    let no_args = || -> Result<usize, String> requires false, { panic!() };
-    let no_guard = || -> Result<u8, String> requires false, { panic!() };
+    let no_args = || -> Result<usize, String> requires false, { panic!(); };
+    let no_guard = || -> Result<u8, String> requires false, { panic!(); };
     let refused = policy::finish_binding(Err("tool"), no_args, no_guard);
     assert(refused.is_err() && (refused->Err_0)@ == "tool"@);
     let failed = policy::finish_binding(Ok(()),
@@ -1770,7 +1861,7 @@ fn first_guard_location_precedes_presence<'a,T:policy::GuardRequest,R:policy::Gu
         Err(policy::GuardFailure::Message(m)) => {
             expect_true(policy::matches_expected(m,Some("Git input location required")));
         },
-        _ => panic!(),
+        _ => { panic!(); },
     }
 }
 
@@ -2612,8 +2703,8 @@ fn first_invalid_blob_stops_before_fetch() {
         assert(i == 1 && e@ == ".chrono-harness/../a"@);
     }
     let refused = policy::acquire_selected(Err("invalid".to_string()),None,
-        |_:Vec<String>,_:usize| -> Result<Vec<u8>,String> requires false, { panic!() },
-        |_:usize,_:&u8| -> () requires false, { panic!() });
+        |_:Vec<String>,_:usize| -> Result<Vec<u8>,String> requires false, { panic!(); },
+        |_:usize,_:&u8| -> () requires false, { panic!(); });
     assert(refused matches Err(e) && e@ == "invalid"@);
 }
 

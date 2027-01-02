@@ -1,12 +1,274 @@
 //! Addressed short preparation originals and the selected native upload contract.
 #[cfg(verus_keep_ghost)]
-use super::identifiers;
+use super::prepared::{Action, receipt_count};
+#[cfg(verus_keep_ghost)]
+use super::{identifiers, units};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
+pub(crate) fn provider_by_source<T, Local, Native>(
+    source: &str, local: Local, native: Native,
+) -> (out: Result<T, String>)
+    where Local: FnOnce() -> T, Native: FnOnce() -> Result<T, String>,
+    requires source@ == "local"@ ==> local.requires(()),
+        source@ != "local"@ ==> native.requires(()),
+    ensures if source@ == "local"@ { out is Ok && local.ensures((), out->Ok_0) }
+        else { native.ensures((), out) },
+{
+    if identifiers::equal_text(source, "local") { Ok(local()) } else { native() }
+}
+
+pub open spec fn provider_config_at(argv: Seq<String>, index: int) -> bool {
+    0 <= index && index + 1 < argv.len() && argv[index]@ == "--config"@
+}
+
+pub open spec fn ambiguous_provider_config(argv: Seq<String>) -> bool {
+    exists|i: int, j: int| i < j && #[trigger] provider_config_at(argv, i) && #[trigger] provider_config_at(argv, j)
+}
+
+pub(crate) fn provider_config(offered: Option<&Action>) -> (out: Result<&str, String>)
+    ensures if offered is None { out is Err && out->Err_0@ == "native input binding missing"@ }
+        else { match out {
+            Ok(path) => exists|i: int| #[trigger] provider_config_at(offered.unwrap().argv@, i)
+                && path@ == offered.unwrap().argv@[i + 1]@
+                && (forall|j: int| #[trigger] provider_config_at(offered.unwrap().argv@, j) ==> j == i),
+            Err(error) => error@ == "native producer requires one explicit provider --config"@
+                && ((forall|j: int| !#[trigger] provider_config_at(offered.unwrap().argv@, j))
+                    || ambiguous_provider_config(offered.unwrap().argv@)),
+        } },
+{
+    let Some(action) = offered else { return Err("native input binding missing".to_string()); };
+    let argv = &action.argv;
+    assert(offered == Some(action));
+    let mut found: Option<usize> = None;
+    let mut i = 0;
+    while i < argv.len()
+        invariant i <= argv.len(), offered == Some(action), argv == &action.argv,
+            match found { Some(index) => index < i && provider_config_at(argv@, index as int), None => true },
+            forall|j: int| 0 <= j < i && #[trigger] provider_config_at(argv@, j) ==> found == Some(j as usize),
+        decreases argv.len() - i,
+    {
+        if i + 1 < argv.len() && identifiers::equal_text(argv[i].as_str(), "--config") {
+            assert(provider_config_at(argv@, i as int));
+            if let Some(index) = found {
+                assert(ambiguous_provider_config(offered.unwrap().argv@)) by {
+                    assert(provider_config_at(offered.unwrap().argv@, index as int));
+                    assert(provider_config_at(offered.unwrap().argv@, i as int));
+                    assert(index < i);
+                }
+                return Err("native producer requires one explicit provider --config".to_string());
+            }
+            found = Some(i);
+        }
+        i += 1;
+    }
+    match found {
+        Some(i) => Ok(argv[i + 1].as_str()),
+        None => Err("native producer requires one explicit provider --config".to_string()),
+    }
+}
+
+pub(crate) enum ProviderSettings<'a> {
+    Unit(&'a str),
+    Collection { standalone: bool },
+    Whole,
+    ScopedWhole,
+}
+
+pub(crate) fn provider_settings<'a>(schema: Option<&str>, all: bool, unit: Option<&'a str>)
+    -> (out: Result<ProviderSettings<'a>, String>)
+    ensures if schema is Some && (schema.unwrap()@ == "chrono-github-units/v1"@
+        || schema.unwrap()@ == "chrono-github-units/v2"@) {
+        match unit {
+            Some(unit) => out == Ok::<ProviderSettings, String>(ProviderSettings::Unit(unit)),
+            None => out == Ok::<ProviderSettings, String>(ProviderSettings::Collection {
+                standalone: all && schema.unwrap()@ == "chrono-github-units/v2"@,
+            }),
+        }
+    } else if schema is Some && schema.unwrap()@ == "chrono-github-ci/v4"@ && all {
+        out is Ok && out->Ok_0 is Whole
+    } else if schema is Some && schema.unwrap()@ == "chrono-github-full-ci/v2"@ {
+        out is Ok && out->Ok_0 is ScopedWhole
+    } else { out is Err && out->Err_0@ == "unsupported native short provider/scope"@ },
+{
+    if let Some(schema) = schema {
+        let v2 = identifiers::equal_text(schema, "chrono-github-units/v2");
+        if v2 || identifiers::equal_text(schema, "chrono-github-units/v1") {
+            return match unit {
+                Some(unit) => Ok(ProviderSettings::Unit(unit)),
+                None => Ok(ProviderSettings::Collection { standalone: all && v2 }),
+            };
+        }
+        if all && identifiers::equal_text(schema, "chrono-github-ci/v4") { return Ok(ProviderSettings::Whole); }
+        if identifiers::equal_text(schema, "chrono-github-full-ci/v2") { return Ok(ProviderSettings::ScopedWhole); }
+    }
+    Err("unsupported native short provider/scope".to_string())
+}
+
+fn native_directory<'a, Check, Owner>(offered: Option<&'a str>, check: Check, owned: Owner)
+    -> (out: Result<&'a str, String>)
+    where Check: FnOnce(&'a str) -> Result<(), String>, Owner: FnOnce(&'a str) -> Result<bool, String>,
+    requires offered is Some ==> check.requires((offered.unwrap(),)),
+        offered is Some && check.ensures((offered.unwrap(),), Ok::<(), String>(()))
+            ==> owned.requires((offered.unwrap(),)),
+    ensures match offered {
+        None => out is Err && out->Err_0@ == "selected native artifact_directory missing"@,
+        Some(dir) => (out is Err && check.ensures((dir,), Err::<(), String>(out->Err_0)))
+            || (check.ensures((dir,), Ok::<(), String>(())) && exists|ready: Result<bool, String>|
+                #[trigger] owned.ensures((dir,), ready) && match ready {
+                    Err(e) => out == Err::<&str, String>(e),
+                    Ok(false) => out is Err && out->Err_0@ == "native upload directory lacks declared artifact ownership"@,
+                    Ok(true) => out == Ok::<&str, String>(dir),
+                }),
+    },
+{
+    let Some(dir) = offered else { return Err("selected native artifact_directory missing".to_string()); };
+    check(dir)?;
+    let ready = owned(dir);
+    assert(owned.ensures((dir,), ready));
+    if !ready? { return Err("native upload directory lacks declared artifact ownership".to_string()); }
+    Ok(dir)
+}
+
+fn offered_profile<'a, Check>(
+    regular: &'a str, standalone: Option<Option<&'a str>>, check: Check,
+) -> (out: Result<&'a str, String>)
+    where Check: FnOnce(&'a str) -> Result<(), String>,
+    requires standalone is Some && standalone.unwrap() is Some ==> check.requires((standalone.unwrap().unwrap(),)),
+    ensures match standalone {
+        None => out == Ok::<&str, String>(regular),
+        Some(None) => out is Err && out->Err_0@ == "invalid standalone_profile"@,
+        Some(Some(path)) => (out is Err && check.ensures((path,), Err::<(), String>(out->Err_0)))
+            || (check.ensures((path,), Ok::<(), String>(())) && if
+                units::byte_prefix(path.spec_bytes(), ".chrono-harness/".spec_bytes()) && !units::state_prefix(path) {
+                out == Ok::<&str, String>(path)
+            } else { out is Err && out->Err_0@ == "standalone profile must be a host policy"@ }),
+    },
+{
+    let Some(option) = standalone else { return Ok(regular); };
+    let Some(path) = option else { return Err("invalid standalone_profile".to_string()); };
+    check(path)?;
+    if !units::literal_prefix(path.as_bytes(), ".chrono-harness/".as_bytes())
+        || units::literal_prefix(path.as_bytes(), ".chrono-harness/state/".as_bytes()) {
+        return Err("standalone profile must be a host policy".to_string());
+    }
+    Ok(path)
+}
+
+pub(crate) open spec fn upload_contains(rows: Seq<Original>, directory: Option<&str>) -> bool {
+    directory is None || forall|i: int| 0 <= i < rows.len() ==>
+        units::byte_prefix(vstd::utf8::encode_utf8((#[trigger] rows[i]).path@), directory.unwrap().spec_bytes())
+}
+
+/// The selected upload directory constrains each original's complete path.
+pub(crate) fn originals_in_upload(rows: &[Original], directory: Option<&str>) -> (out: Result<(), String>)
+    ensures if upload_contains(rows@, directory) { out == Ok::<(), String>(()) }
+        else { out is Err && out->Err_0@ == "original evidence outside selected native upload root"@ },
+{
+    let Some(dir) = directory else { return Ok(()); };
+    assert(directory == Some(dir));
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(), directory == Some(dir),
+            forall|j: int| 0 <= j < i ==>
+                units::byte_prefix(vstd::utf8::encode_utf8((#[trigger] rows@[j]).path@), dir.spec_bytes()),
+        decreases rows.len() - i,
+    {
+        if !units::literal_prefix(rows[i].path.as_str().as_bytes(), dir.as_bytes()) {
+            assert(!units::byte_prefix(vstd::utf8::encode_utf8(rows@[i as int].path@), dir.spec_bytes()));
+            assert(!upload_contains(rows@, directory)) by {
+                if upload_contains(rows@, directory) {
+                    assert(units::byte_prefix(vstd::utf8::encode_utf8(rows@[i as int].path@), dir.spec_bytes()));
+                }
+            }
+            return Err("original evidence outside selected native upload root".to_string());
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn preparation_directory(upload: Option<&str>) -> (out: String)
+    ensures out@ == match upload {
+        Some(path) => path@ + "preparation/"@,
+        None => ".chrono-harness/state/preparation/"@,
+    },
+{
+    match upload {
+        Some(path) => {
+            let mut directory = path.to_owned();
+            directory.push_str("preparation/");
+            directory
+        },
+        None => ".chrono-harness/state/preparation/".to_owned(),
+    }
+}
+
+pub enum LocalOriginal<F> { Created(F), Present }
+
+pub fn write_local_original<'a, F, Write, Read>(
+    opened: Result<LocalOriginal<F>, String>, bytes: &'a [u8], write: Write, read: Read,
+) -> (out: Result<(), String>)
+    where Write: FnOnce(F, &'a [u8]) -> Result<(), String>, Read: FnOnce() -> Result<Vec<u8>, String>,
+    requires opened is Ok && opened->Ok_0 is Created ==> write.requires((opened->Ok_0->Created_0, bytes)),
+        opened is Ok && opened->Ok_0 is Present ==> read.requires(()),
+    ensures match opened {
+        Err(error) => out == Err::<(), String>(error),
+        Ok(LocalOriginal::Created(file)) => write.ensures((file, bytes), out),
+        Ok(LocalOriginal::Present) => exists|seen: Result<Vec<u8>, String>|
+            #[trigger] read.ensures((), seen) && match seen {
+                Err(error) => out == Err::<(), String>(error),
+                Ok(original) => if original@ == bytes@ { out == Ok::<(), String>(()) }
+                    else { out is Err && out->Err_0@ == "addressed original bytes mismatch"@ },
+            },
+    },
+{
+    match opened? {
+        LocalOriginal::Created(file) => write(file, bytes),
+        LocalOriginal::Present => {
+            let seen = read();
+            assert(read.ensures((), seen));
+            let original = seen?;
+            if !identifiers::equal_bytes(original.as_slice(), bytes) {
+                Err("addressed original bytes mismatch".to_string())
+            } else { Ok(()) }
+        },
+    }
+}
+
+/// Read back the original address after either the retained publication or the
+/// local writer succeeds. A failed managed publication cannot enter the local writer.
+pub fn keep_addressed_original<'a, T, Publish, Local, Observe>(
+    path: &'a str, bytes: &'a [u8], publish: Publish, local: Local, observe: Observe,
+) -> (out: Result<T, String>)
+    where Publish: FnOnce(&'a str, &'a [u8]) -> Result<bool, String>,
+        Local: FnOnce(&'a str, &'a [u8]) -> Result<(), String>,
+        Observe: FnOnce(&'a str) -> Result<T, String>,
+    requires publish.requires((path, bytes)),
+        publish.ensures((path, bytes), Ok::<bool, String>(false)) ==> local.requires((path, bytes)),
+        publish.ensures((path, bytes), Ok::<bool, String>(true))
+            || (publish.ensures((path, bytes), Ok::<bool, String>(false))
+                && local.ensures((path, bytes), Ok::<(), String>(())))
+            ==> observe.requires((path,)),
+    ensures exists|published: Result<bool, String>| #[trigger] publish.ensures((path, bytes), published)
+        && match published {
+            Err(error) => out == Err::<T, String>(error),
+            Ok(true) => observe.ensures((path,), out),
+            Ok(false) => (out is Err && local.ensures((path, bytes), Err::<(), String>(out->Err_0)))
+                || (local.ensures((path, bytes), Ok::<(), String>(())) && observe.ensures((path,), out)),
+        },
+{
+    let published = publish(path, bytes);
+    assert(publish.ensures((path, bytes), published));
+    if !published? { local(path, bytes)?; }
+    observe(path)
+}
+
 /// Oversized original bytes cannot reach the digest comparison.
 pub fn bounded_original<F>(length: usize, digest_matches: F) -> (valid: bool)
     where F: FnOnce() -> bool,
@@ -231,6 +493,500 @@ pub(crate) fn check_observation<F>(same: bool, references: F) -> (out: Result<()
     if !same { return Err("current observation differs from original producer report".to_string()); }
     references()
 }
+
+/// Observe the admitted logical path and retain that path with the observed digest.
+pub(crate) fn observe_original<'a, F>(
+    path: &'a str, admission: Result<(), String>, observe: F,
+) -> (out: Result<Original, String>)
+    where F: FnOnce(&'a str) -> Result<String, String>,
+    requires admission is Ok ==> observe.requires((path,)),
+    ensures match admission {
+        Err(e) => out == Err::<Original, String>(e),
+        Ok(()) => (out matches Err(e) && observe.ensures((path,), Err(e)))
+            || (out matches Ok(o) && o.path@ == path@ && observe.ensures((path,), Ok(o.sha256))),
+    },
+{
+    admission?;
+    let sha256 = observe(path)?;
+    assert(observe.ensures((path,), Ok(sha256)));
+    Ok(Original { path: path.to_owned(), sha256 })
+}
+
+pub(crate) open spec fn git_facts_address(directory: &str, o: Original) -> bool {
+    identifiers::digest_format(vstd::utf8::encode_utf8(o.sha256@))
+        && o.path@ == directory@ + "git-facts-"@ + o.sha256@ + ".json"@
+}
+
+/// Resolve a declaration before reading its original. An inline value includes explicit null.
+pub(crate) fn addressed_git_facts<'a, V, Decode, Read>(
+    offered: Option<&'a V>, directory: Option<&str>, inline: bool, decode: Decode, read: Read,
+) -> (out: Result<Option<String>, String>)
+    where Decode: FnOnce(&'a V) -> Result<Original, String>,
+        Read: FnOnce(&Original) -> Result<(), String>,
+    requires offered is Some && directory is Some && !inline ==> decode.requires((offered.unwrap(),)),
+        forall|o: Original| offered is Some && directory is Some && !inline
+            && #[trigger] decode.ensures((offered.unwrap(),), Ok(o))
+            && git_facts_address(directory.unwrap(), o) ==> read.requires((&o,)),
+    ensures if offered is None { out == Ok::<Option<String>, String>(None) }
+        else if directory is None {
+            out matches Err(e) && e@ == "Git facts original requires a prepared directory"@
+        } else if inline {
+            out matches Err(e) && e@ == "judge returned both inline and addressed Git facts"@
+        } else {
+            (out matches Err(e) && decode.ensures((offered.unwrap(),), Err(e)))
+            || exists|o: Original| #[trigger] decode.ensures((offered.unwrap(),), Ok(o)) && (
+                if !git_facts_address(directory.unwrap(), o) {
+                    out matches Err(e) && e@ == "Git facts original differs from the declared content address"@
+                } else {
+                    (out matches Err(e) && read.ensures((&o,), Err(e)))
+                        || (out == Ok::<Option<String>, String>(Some(o.path))
+                            && read.ensures((&o,), Ok(())))
+                })
+        },
+{
+    let Some(value) = offered else { return Ok(None); };
+    let Some(directory) = directory else {
+        return Err("Git facts original requires a prepared directory".to_owned());
+    };
+    if inline { return Err("judge returned both inline and addressed Git facts".to_owned()); }
+    let original = decode(value)?;
+    assert(decode.ensures((value,), Ok(original)));
+    if identifiers::valid_digest_text(original.sha256.as_str()) {
+        let mut path = directory.to_owned();
+        path.push_str("git-facts-");
+        path.push_str(original.sha256.as_str());
+        path.push_str(".json");
+        if identifiers::equal_text(original.path.as_str(), path.as_str()) {
+            read(&original)?;
+            return Ok(Some(original.path));
+        }
+    }
+    Err("Git facts original differs from the declared content address".to_owned())
+}
+
+/// Carry the original key to the selected reader. An unavailable retained read
+/// cannot fall back to the checkout.
+pub(crate) fn binding_original<'a, A, Local, Retained>(
+    o: &'a Original, artifacts: Option<A>, local: Local, retained: Retained,
+) -> (out: Result<Vec<u8>, String>)
+    where Local: FnOnce(&'a Original) -> Result<Vec<u8>, String>,
+        Retained: FnOnce(A, &'a Original) -> Result<Vec<u8>, String>,
+    requires artifacts is None ==> local.requires((o,)),
+        artifacts is Some ==> retained.requires((artifacts.unwrap(), o)),
+    ensures match artifacts {
+        None => local.ensures((o,), out),
+        Some(a) => retained.ensures((a, o), out),
+    },
+{
+    match artifacts {
+        Some(a) => retained(a, o),
+        None => local(o),
+    }
+}
+
+pub(crate) open spec fn binding_digest_error(o: &Original, portable: bool) -> Seq<char> {
+    if portable { "original evidence digest/limit mismatch: "@ + o.path@ }
+    else { "retained preparation original digest mismatch"@ }
+}
+
+/// Validate the address before any read. The reader still receives the wire
+/// original, even when the admitted storage path is different.
+pub(crate) fn read_binding_bytes<'a, S, R, H>(
+    o: &'a Original, admitted: Result<(), String>, portable: bool, reader: S, read: R, hash: H,
+) -> (out: Result<Vec<u8>, String>)
+    where R: FnOnce(S, &'a Original) -> Result<Vec<u8>, String>,
+        H: FnOnce(&Vec<u8>, &'a String) -> bool,
+    requires admitted is Ok ==> read.requires((reader, o)),
+        forall|raw: Vec<u8>| admitted is Ok && #[trigger] read.ensures((reader, o), Ok(raw))
+            && (!portable || raw.len() <= 67108864) ==> hash.requires((&raw, &o.sha256)),
+    ensures match admitted {
+        Err(e) => out == Err::<Vec<u8>, String>(e),
+        Ok(()) => (out matches Err(e) && read.ensures((reader, o), Err(e)))
+            || exists|raw: Vec<u8>| #[trigger] read.ensures((reader, o), Ok(raw)) && {
+                let mismatch = out matches Err(e) && e@ == binding_digest_error(o, portable);
+                if portable && raw.len() > 67108864 { mismatch }
+                else { (hash.ensures((&raw, &o.sha256), true) && out == Ok::<Vec<u8>, String>(raw))
+                    || (hash.ensures((&raw, &o.sha256), false) && mismatch) }
+            },
+    },
+{
+    admitted?;
+    let raw = read(reader, o)?;
+    assert(read.ensures((reader, o), Ok(raw)));
+    if portable {
+        let digest = || -> (matches: bool)
+            requires raw.len() <= 67108864,
+            ensures hash.ensures((&raw, &o.sha256), matches),
+        { hash(&raw, &o.sha256) };
+        if !bounded_original(raw.len(), digest) {
+            let mut error = "original evidence digest/limit mismatch: ".to_owned();
+            error.push_str(o.path.as_str());
+            return Err(error);
+        }
+    } else if !hash(&raw, &o.sha256) {
+        return Err("retained preparation original digest mismatch".to_owned());
+    }
+    Ok(raw)
+}
+
+/// Decode both binding fields before consulting the host named by the decoded request.
+pub(crate) fn binding_documents<'a, V, Q, P, C, QD, PD, Load, Validate>(
+    binding: &'a V, request: QD, result: PD, load: Load, validate: Validate,
+) -> (out: Result<(), String>)
+    where QD: FnOnce(&'a V) -> Result<Q, String>, PD: FnOnce(&'a V) -> Result<P, String>,
+        Load: FnOnce(&Q, &P) -> Result<C, String>, Validate: FnOnce(Q, P, C) -> Result<(), String>,
+    requires request.requires((binding,)),
+        forall|q: Q| #[trigger] request.ensures((binding,), Ok(q)) ==> result.requires((binding,)),
+        forall|q: Q, p: P| #[trigger] request.ensures((binding,), Ok(q))
+            && #[trigger] result.ensures((binding,), Ok(p)) ==> load.requires((&q, &p)),
+        forall|q: Q, p: P, c: C| #[trigger] request.ensures((binding,), Ok(q))
+            && #[trigger] result.ensures((binding,), Ok(p))
+            && #[trigger] load.ensures((&q, &p), Ok(c)) ==> validate.requires((q, p, c)),
+    ensures (out matches Err(e) && request.ensures((binding,), Err(e)))
+        || exists|q: Q| #[trigger] request.ensures((binding,), Ok(q)) && (
+            (out matches Err(e) && result.ensures((binding,), Err(e)))
+            || exists|p: P| #[trigger] result.ensures((binding,), Ok(p)) && (
+                (out matches Err(e) && load.ensures((&q, &p), Err(e)))
+                || exists|c: C| #[trigger] load.ensures((&q, &p), Ok(c)) && validate.ensures((q, p, c), out))),
+{
+    let q = request(binding)?;
+    assert(request.ensures((binding,), Ok(q)));
+    let p = result(binding)?;
+    assert(result.ensures((binding,), Ok(p)));
+    let c = load(&q, &p)?;
+    assert(load.ensures((&q, &p), Ok(c)));
+    validate(q, p, c)
+}
+
+pub(crate) open spec fn profile_pair_matches(selected: Option<&str>, declared: Option<&str>) -> bool {
+    match (selected, declared) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a@ == b@,
+        _ => false,
+    }
+}
+
+pub(crate) fn check_binding_policy<A>(
+    requested: &str, declared: &str, initial: Option<&str>, declared_initial: Option<&str>,
+    artifacts_match: A, upload: Option<&str>, transport: Option<&str>,
+) -> (out: Result<(), String>)
+    where A: FnOnce() -> bool,
+    requires requested@ == declared@ && profile_pair_matches(initial, declared_initial)
+        ==> artifacts_match.requires(()),
+    ensures if requested@ != declared@ || !profile_pair_matches(initial, declared_initial) {
+        out matches Err(e) && e@ == "portable preparation profile binding mismatch"@
+    } else {
+        (artifacts_match.ensures((), false) && (out matches Err(e) && e@ == "producer/upload contract mismatch"@))
+            || (artifacts_match.ensures((), true) && if transport is Some && !profile_pair_matches(upload, transport) {
+                out matches Err(e) && e@ == "original upload/transport root mismatch"@
+            } else { out == Ok::<(), String>(()) })
+    },
+{
+    if !identifiers::equal_text(requested, declared) || !same_optional_path(initial, declared_initial) {
+        return Err("portable preparation profile binding mismatch".to_owned());
+    }
+    if !artifacts_match() { return Err("producer/upload contract mismatch".to_owned()); }
+    if transport.is_some() && !same_optional_path(upload, transport) {
+        return Err("original upload/transport root mismatch".to_owned());
+    }
+    Ok(())
+}
+
+fn same_optional_path(a: Option<&str>, b: Option<&str>) -> (same: bool)
+    ensures same == profile_pair_matches(a, b),
+{
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => identifiers::equal_text(a, b),
+        _ => false,
+    }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn binding_file_matches<'a, R: Fn(&'a str) -> Result<String, String>>(
+    observe: R, pair: (&'a str, &'a str),
+) -> bool {
+    exists|digest: String| #[trigger] observe.ensures((pair.0,), Ok(digest)) && digest@ == pair.1@
+}
+
+/// Each admitted location is read and compared before the next location is considered.
+pub(crate) fn check_binding_files<'a, R>(
+    files: &[(&'a str, &'a str)], initial: Option<(&'a str, &'a str)>, observe: R,
+) -> (out: Result<(), String>)
+    where R: Fn(&'a str) -> Result<String, String>,
+    requires forall|path: &'a str| observe.requires((path,)),
+    ensures
+        (out is Err && exists|i: int| 0 <= i < files.len() && (
+            forall|j: int| 0 <= j < i ==> binding_file_matches(observe, #[trigger] files@[j]))
+            && (observe.ensures((files@[i].0,), Err(out->Err_0)) || (
+                out->Err_0@ == "portable preparation policy identity mismatch"@
+                && exists|h: String| #[trigger] observe.ensures((files@[i].0,), Ok(h))
+                    && h@ != files@[i].1@)))
+        || ((forall|i: int| 0 <= i < files.len() ==> binding_file_matches(observe, #[trigger] files@[i]))
+            && match initial {
+                None => out == Ok::<(), String>(()),
+                Some((path, expected)) => (out is Ok && binding_file_matches(observe, (path, expected)))
+                    || (out is Err && (observe.ensures((path,), Err(out->Err_0))
+                        || (out->Err_0@ == "portable initial profile identity mismatch"@
+                            && exists|h: String| #[trigger] observe.ensures((path,), Ok(h))
+                                && h@ != expected@))),
+            }),
+{
+    let mut i = 0;
+    while i < files.len()
+        invariant i <= files.len(),
+            forall|path: &'a str| observe.requires((path,)),
+            forall|j: int| 0 <= j < i ==> binding_file_matches(observe, #[trigger] files@[j]),
+        decreases files.len() - i,
+    {
+        let (path, expected) = files[i];
+        let seen = observe(path)?;
+        assert(observe.ensures((path,), Ok(seen)));
+        if !identifiers::equal_text(seen.as_str(), expected) {
+            return Err("portable preparation policy identity mismatch".to_owned());
+        }
+        assert(binding_file_matches(observe, files@[i as int]));
+        i += 1;
+    }
+    if let Some((path, expected)) = initial {
+        let seen = observe(path)?;
+        assert(observe.ensures((path,), Ok(seen)));
+        if !identifiers::equal_text(seen.as_str(), expected) {
+            return Err("portable initial profile identity mismatch".to_owned());
+        }
+        assert(binding_file_matches(observe, (path, expected)));
+    }
+    Ok(())
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn receipt_prefix<'a, S, F>(
+    rows: &'a [Original], count: nat, origin: S, state: S, check: F,
+) -> bool
+    where F: Fn(S, usize, bool, &'a Original) -> Result<S, String>,
+    decreases count,
+{
+    if count == 0 { state == origin } else {
+        let i = (count - 1) as usize;
+        exists|before: S| #[trigger] check.ensures((before, i, terminal_receipt(i, rows.len()), &rows[i as int]), Ok(state))
+            && receipt_prefix(rows, (count - 1) as nat, origin, before, check)
+    }
+}
+
+pub(crate) open spec fn terminal_receipt(index: usize, count: usize) -> bool {
+    index as int + 1 == count as int
+}
+
+pub(crate) open spec fn receipt_in_upload(o: &Original, upload: Option<&str>) -> bool {
+    upload is None || units::byte_prefix(vstd::utf8::encode_utf8(o.path@), upload.unwrap().spec_bytes())
+}
+
+/// Verify each producer receipt before advancing the same reader to its successor.
+pub(crate) fn check_receipts<'a, S, F>(
+    rows: &'a [Original], local: bool, collect: bool, upload: Option<&str>, reader: S, check: F,
+) -> (out: Result<(), String>)
+    where F: Fn(S, usize, bool, &'a Original) -> Result<S, String>,
+    requires forall|s: S, i: usize| i < rows.len() && receipt_in_upload(&rows[i as int], upload)
+        ==> #[trigger] check.requires((s, i, terminal_receipt(i, rows.len()), &rows[i as int])),
+    ensures if rows.len() != (if local && collect { 2usize } else { 1usize }) {
+        out matches Err(e) && e@ == "short producer receipt count mismatch"@
+    } else {
+        match out {
+            Ok(()) => exists|s: S| #[trigger] receipt_prefix(rows, rows.len() as nat, reader, s, check),
+            Err(e) => exists|i: usize, s: S| i < rows.len()
+                && #[trigger] receipt_prefix(rows, i as nat, reader, s, check) && (
+                    if receipt_in_upload(&rows[i as int], upload) {
+                        check.ensures((s, i, terminal_receipt(i, rows.len()), &rows[i as int]), Err(e))
+                    } else { e@ == "acquisition outside selected native upload root"@ }),
+        }
+    },
+{
+    if rows.len() != receipt_count(local, collect) {
+        return Err("short producer receipt count mismatch".to_owned());
+    }
+    let mut i = 0;
+    let mut state = reader;
+    assert(receipt_prefix(rows, 0, reader, state, check));
+    while i < rows.len()
+        invariant i <= rows.len(), receipt_prefix(rows, i as nat, reader, state, check),
+            rows.len() == (if local && collect { 2usize } else { 1usize }),
+            forall|s: S, k: usize| k < rows.len() && receipt_in_upload(&rows[k as int], upload)
+                ==> #[trigger] check.requires((s, k, terminal_receipt(k, rows.len()), &rows[k as int])),
+        decreases rows.len() - i,
+    {
+        let row = &rows[i];
+        if let Some(dir) = upload {
+            assert(upload == Some(dir));
+            if !units::literal_prefix(row.path.as_str().as_bytes(), dir.as_bytes()) {
+                assert(!receipt_in_upload(row, upload));
+                assert(exists|k: usize, s: S| k < rows.len()
+                    && #[trigger] receipt_prefix(rows, k as nat, reader, s, check)
+                    && !receipt_in_upload(&rows[k as int], upload)) by {
+                    assert(!receipt_in_upload(&rows[i as int], upload));
+                }
+                return Err("acquisition outside selected native upload root".to_owned());
+            }
+        }
+        assert(receipt_in_upload(&rows[i as int], upload));
+        assert(check.requires((state, i, terminal_receipt(i, rows.len()), row)));
+        let last = i + 1 == rows.len();
+        assert(last == terminal_receipt(i, rows.len()));
+        let next = check(state, i, last, row)?;
+        assert(check.ensures((state, i, last, row), Ok(next)));
+        assert(receipt_prefix(rows, (i + 1) as nat, reader, next, check)) by {
+            let count = (i + 1) as nat;
+            assert((count - 1) as usize == i);
+            assert((count - 1) as nat == i as nat);
+            assert(exists|before: S| #[trigger] check.ensures(
+                (before, i, terminal_receipt(i, rows.len()), &rows[i as int]), Ok(next),
+            ) && receipt_prefix(rows, i as nat, reader, before, check)) by {
+                assert(check.ensures(
+                    (state, i, terminal_receipt(i, rows.len()), &rows[i as int]), Ok(next),
+                ));
+            }
+            reveal_with_fuel(receipt_prefix, 2);
+        }
+        state = next;
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Only an admitted binding can read its prepared originals or decode receipts.
+pub(crate) fn binding_evidence<S, Initial, Files, Originals, Receipts>(
+    identity: Result<(), String>, initial: bool, reader: S, initial_contract: Initial,
+    files: Files, originals: Originals, receipts: Receipts,
+) -> (out: Result<(), String>)
+    where Initial: FnOnce() -> Result<(), String>, Files: FnOnce() -> Result<(), String>,
+        Originals: FnOnce(S) -> Result<S, String>, Receipts: FnOnce(S) -> Result<(), String>,
+    requires identity is Ok && initial ==> initial_contract.requires(()),
+        identity is Ok && (!initial || initial_contract.ensures((), Ok(()))) ==> files.requires(()),
+        identity is Ok && (!initial || initial_contract.ensures((), Ok(())))
+            && files.ensures((), Ok(())) ==> originals.requires((reader,)),
+        forall|s: S| identity is Ok && (!initial || initial_contract.ensures((), Ok(())))
+            && files.ensures((), Ok(())) && #[trigger] originals.ensures((reader,), Ok(s))
+            ==> receipts.requires((s,)),
+    ensures match identity {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(()) => (initial && out is Err && initial_contract.ensures((), out))
+            || ((!initial || initial_contract.ensures((), Ok(()))) && (
+                (out is Err && files.ensures((), out))
+                || (files.ensures((), Ok(())) && (
+                    (out matches Err(e) && originals.ensures((reader,), Err(e)))
+                    || exists|s: S| #[trigger] originals.ensures((reader,), Ok(s))
+                        && receipts.ensures((s,), out))))),
+    },
+{
+    identity?;
+    if initial { initial_contract()?; }
+    files()?;
+    let next = originals(reader)?;
+    assert(originals.ensures((reader,), Ok(next)));
+    receipts(next)
+}
+
+/// The producer's actual action is checked before the observations, then the
+/// process transport before any of that producer's original artifacts.
+pub(crate) fn acquisition_checks<Content, Transport>(
+    action: Result<bool, String>, content: Content, transport: Transport,
+) -> (out: Result<(), String>)
+    where Content: FnOnce() -> bool, Transport: FnOnce() -> Result<(), String>,
+    requires action == Ok::<bool, String>(true) ==> content.requires(()),
+        action == Ok::<bool, String>(true) && content.ensures((), true) ==> transport.requires(()),
+    ensures match action {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(matches) => (matches && content.ensures((), true) && transport.ensures((), out))
+            || ((!matches || content.ensures((), false))
+                && (out matches Err(e) && e@ == "original acquisition binding mismatch"@)),
+    },
+{
+    if !action? || !content() { return Err("original acquisition binding mismatch".to_owned()); }
+    transport()
+}
+
+pub(crate) struct AcquisitionTransport<'a> {
+    pub stdin: &'a str,
+    pub stdout: (&'a [u8], &'a str),
+    pub stderr: (&'a [u8], &'a str),
+    pub failed: bool,
+    pub exit: i32,
+    pub request: &'a str,
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn acquisition_digest_matches<'a, H: Fn(&'a [u8]) -> String>(
+    hash: H, stream: (&'a [u8], &'a str),
+) -> bool {
+    exists|h: String| #[trigger] hash.ensures((stream.0,), h) && h@ == stream.1@
+}
+
+pub(crate) fn check_acquisition_transport<'a, I, H>(
+    process: AcquisitionTransport<'a>, stdin: I, hash: H,
+) -> (out: Result<(), String>)
+    where I: FnOnce() -> Result<String, String>, H: Fn(&'a [u8]) -> String,
+    requires stdin.requires(()),
+        forall|s: String| #[trigger] stdin.ensures((), Ok(s)) && s@ == process.stdin@
+            ==> hash.requires((process.stdout.0,)),
+        forall|s: String| #[trigger] stdin.ensures((), Ok(s)) && s@ == process.stdin@
+            && acquisition_digest_matches(hash, process.stdout) ==> hash.requires((process.stderr.0,)),
+    ensures (out matches Err(e) && stdin.ensures((), Err(e)))
+        || exists|s: String| #[trigger] stdin.ensures((), Ok(s)) && {
+            let mismatch = out matches Err(e) && e@ == "original acquisition transport mismatch"@;
+            if s@ != process.stdin@ { mismatch } else {
+                (exists|h: String| #[trigger] hash.ensures((process.stdout.0,), h)
+                    && h@ != process.stdout.1@ && mismatch)
+                || (acquisition_digest_matches(hash, process.stdout) && (
+                    (exists|h: String| #[trigger] hash.ensures((process.stderr.0,), h)
+                        && h@ != process.stderr.1@ && mismatch)
+                    || (acquisition_digest_matches(hash, process.stderr)
+                        && if process.failed || process.exit != 0 || process.request@ != process.stdin@ {
+                            mismatch
+                        } else { out == Ok::<(), String>(()) })))
+            }
+        },
+{
+    let seen = stdin()?;
+    assert(stdin.ensures((), Ok(seen)));
+    if identifiers::equal_text(seen.as_str(), process.stdin) {
+        let stdout = hash(process.stdout.0);
+        assert(hash.ensures((process.stdout.0,), stdout));
+        if identifiers::equal_text(stdout.as_str(), process.stdout.1) {
+            assert(acquisition_digest_matches(hash, process.stdout));
+            let stderr = hash(process.stderr.0);
+            assert(hash.ensures((process.stderr.0,), stderr));
+            if identifiers::equal_text(stderr.as_str(), process.stderr.1)
+                && !process.failed && process.exit == 0
+                && identifiers::equal_text(process.request, process.stdin) {
+                return Ok(());
+            }
+        }
+    }
+    Err("original acquisition transport mismatch".to_owned())
+}
+
+/// Compare the request before decoding the final stdout again for exact JSON equality.
+pub(crate) fn check_final_receipt<Q, P>(
+    originals: Result<(), String>, last: bool, request: Q, result: P,
+) -> (out: Result<(), String>)
+    where Q: FnOnce() -> bool, P: FnOnce() -> Result<bool, String>,
+    requires originals is Ok && last ==> request.requires(()),
+        originals is Ok && last && request.ensures((), true) ==> result.requires(()),
+    ensures match originals {
+        Err(e) => out == Err::<(), String>(e),
+        Ok(()) => if !last { out == Ok::<(), String>(()) } else {
+            (request.ensures((), false) || request.ensures((), true) && result.ensures((), Ok(false)))
+                && (out matches Err(e) && e@ == "short final producer result mismatch"@)
+            || (request.ensures((), true) && ((out matches Err(e) && result.ensures((), Err(e)))
+                || (result.ensures((), Ok(true)) && out == Ok::<(), String>(()))))
+        },
+    },
+{
+    originals?;
+    if last && (!request() || !result()?) {
+        return Err("short final producer result mismatch".to_owned());
+    }
+    Ok(())
+}
 }
 #[cfg(not(verus_keep_ghost))]
 use super::*;
@@ -271,19 +1027,25 @@ fn directory(path: &str) -> Result<(), String> {
 }
 /// Public upload lookup for consumers that do not need the selected profile.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5738f425ae45232882a430c6dbb0fb17f107da0d1885d0700c86d9a1dda0b277 Pass the original source and the native declaration lookup to provider_by_source and project the selected artifact contract.
 pub fn native_artifacts(
     root: &Path,
     cfg: &Value,
     source: &str,
     selection: &Selection,
 ) -> Result<Option<NativeArtifacts>, String> {
-    if source == "local" {
-        return Ok(None);
-    }
-    native_policy(root, cfg, &declaration(cfg)?, source, selection).map(|(_, artifacts)| artifacts)
+    provider_by_source(
+        source,
+        || None,
+        || {
+            native_policy(root, cfg, &declaration(cfg)?, source, selection)
+                .map(|(_, artifacts)| artifacts)
+        },
+    )
 }
 /// Resolve the declared CI action's existing provider selection, never a host-wide upload fallback.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 69733dcb02c475d87896d7b688bcecbe4de89e2fa23ce6da00b169a3f6d7fe00 Read the selected provider file and project its actual schema, scope, path, ownership rows and optional standalone profile into the verified provider and directory decisions.
 pub(super) fn native_policy(
     root: &Path,
     cfg: &Value,
@@ -291,89 +1053,81 @@ pub(super) fn native_policy(
     source: &str,
     selection: &Selection,
 ) -> Result<(String, Option<NativeArtifacts>), String> {
-    if source == "local" {
-        return Ok((c.profile.clone(), None));
-    }
-    let action = c.inputs.ci.as_ref().ok_or("native input binding missing")?;
-    let paths: Vec<_> = action
-        .argv
-        .windows(2)
-        .filter(|a| a[0] == "--config")
-        .map(|a| a[1].as_str())
-        .collect();
-    if paths.len() != 1 {
-        return Err("native producer requires one explicit provider --config".into());
-    }
-    let path = paths[0];
-    relative_path(path)?;
-    let raw = fs::read(no_symlink_parents(root, path)?).map_err(|e| e.to_string())?;
-    let provider = crate::json(&raw)?;
-    let settings = match provider["schema"].as_str() {
-        Some("chrono-github-units/v1" | "chrono-github-units/v2") => match selection {
-            Selection::Unit { unit } => &provider["units"][unit],
-            _ => &provider["collection"],
-        },
-        Some("chrono-github-ci/v4") if *selection == Selection::All => &provider,
-        Some("chrono-github-full-ci/v2") => {
-            let scope: Option<crate::units::Scope> =
-                serde_json::from_value(provider.get("scope").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| e.to_string())?;
-            if !selection.matches(&scope) {
-                return Err("full provider scope differs from short selection".into());
-            }
-            &provider
-        }
-        _ => return Err("unsupported native short provider/scope".into()),
-    };
-    let dir = settings["artifact_directory"]
-        .as_str()
-        .ok_or("selected native artifact_directory missing")?;
-    directory(dir)?;
-    if !cfg["artifacts"]
-        .as_array()
-        .ok_or("artifacts missing")?
-        .iter()
-        .any(|a| a["tracked"] == false && a["path"].as_str().is_some_and(|p| dir.starts_with(p)))
-    {
-        return Err("native upload directory lacks declared artifact ownership".into());
-    }
-    let mut profile = c.profile.clone();
-    if provider["schema"] == "chrono-github-units/v2" && *selection == Selection::All {
-        if let Some(standalone) = provider.get("standalone_profile") {
-            let path = standalone.as_str().ok_or("invalid standalone_profile")?;
+    provider_by_source(
+        source,
+        || (c.profile.clone(), None),
+        || {
+            let path = provider_config(c.inputs.ci.as_ref())?;
             relative_path(path)?;
-            if !path.starts_with(".chrono-harness/") || path.starts_with(".chrono-harness/state/") {
-                return Err("standalone profile must be a host policy".into());
-            }
-            profile = path.to_owned();
-        }
-    }
-    Ok((
-        profile,
-        Some(NativeArtifacts {
-            config_path: path.into(),
-            config_sha256: sha256(&raw),
-            directory: dir.into(),
-        }),
-    ))
+            let raw = fs::read(no_symlink_parents(root, path)?).map_err(|e| e.to_string())?;
+            let provider = crate::json(&raw)?;
+            let route = provider_settings(
+                provider["schema"].as_str(),
+                *selection == Selection::All,
+                match selection {
+                    Selection::Unit { unit } => Some(unit.as_str()),
+                    _ => None,
+                },
+            )?;
+            let (settings, standalone) = match route {
+                ProviderSettings::Unit(unit) => (&provider["units"][unit], false),
+                ProviderSettings::Collection { standalone } => {
+                    (&provider["collection"], standalone)
+                }
+                ProviderSettings::Whole => (&provider, false),
+                ProviderSettings::ScopedWhole => {
+                    let scope: Option<crate::units::Scope> = serde_json::from_value(
+                        provider.get("scope").cloned().unwrap_or(Value::Null),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if !selection.matches(&scope) {
+                        return Err("full provider scope differs from short selection".into());
+                    }
+                    (&provider, false)
+                }
+            };
+            let dir =
+                native_directory(settings["artifact_directory"].as_str(), directory, |dir| {
+                    Ok(cfg["artifacts"]
+                        .as_array()
+                        .ok_or("artifacts missing")?
+                        .iter()
+                        .any(|row| {
+                            request_artifact(dir, row["path"].as_str(), row["tracked"] == false)
+                        }))
+                })?;
+            let offered = if standalone {
+                provider.get("standalone_profile").map(Value::as_str)
+            } else {
+                None
+            };
+            let profile = offered_profile(&c.profile, offered, relative_path)?;
+            Ok((
+                profile.to_owned(),
+                Some(NativeArtifacts {
+                    config_path: path.into(),
+                    config_sha256: sha256(&raw),
+                    directory: dir.into(),
+                }),
+            ))
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 40f7031364bc0bb2dc2a36669f58a1e26bd8ed835b8dd8726cdcbba03e577364 Borrow the upload directory from the original request, preserving absence for preparation_directory.
 pub fn retention_directory(req: &InputRequest) -> String {
-    req.native_artifacts
-        .as_ref()
-        .map(|a| format!("{}preparation/", a.directory))
-        .unwrap_or_else(|| ".chrono-harness/state/preparation/".into())
+    preparation_directory(req.native_artifacts.as_ref().map(|a| a.directory.as_str()))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3a00c322c3eb9ff7c81a8626423187a59b5032e0b0de9df1c9cbd24e6e0624ba Supply the logical path diagnostic and the native no-symlink file identity to observe_original.
 pub fn original(root: &Path, path: &str) -> Result<Original, String> {
-    units::artifact_path(path)?;
-    Ok(Original {
-        path: path.into(),
-        sha256: file_identity(&no_symlink_parents(root, path)?)?.0,
+    observe_original(path, units::artifact_path(path), |path| {
+        Ok(file_identity(&no_symlink_parents(root, path)?)?.0)
     })
 }
 /// Reuse exact original bytes in the selected evidence owner; no recursive evidence duplication.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 64f2c4f9c71680e39f4cc54df1e0cc519c80d0a10fb7d4e2ce4454eefc491613 Supply the content address, retained publisher, native create-new observation and actual file reads and writes to keep_addressed_original and write_local_original.
 pub fn retain_original(
     root: &Path,
     dir: &str,
@@ -382,32 +1136,44 @@ pub fn retain_original(
 ) -> Result<Original, String> {
     directory(dir)?;
     units::id(prefix)?;
-    let path = format!("{dir}{prefix}-{}.json", sha256(bytes));
-    if crate::retained_artifacts::retention::publish_pending_original(
-        root,
-        "check-original",
+    let digest = sha256(bytes);
+    let path = format!("{dir}{prefix}-{digest}.json");
+    keep_addressed_original(
         &path,
         bytes,
-        serde_json::json!({"kind":"addressed-original","sha256":sha256(bytes),"length":bytes.len()}),
-    )? {
-        return original(root, &path);
-    }
-    let target = no_symlink_parents(root, &path)?;
-    fs::create_dir_all(target.parent().ok_or("original parent")?).map_err(|e| e.to_string())?;
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&target)
-    {
-        Ok(mut f) => f.write_all(bytes).map_err(|e| e.to_string())?,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if fs::read(&target).map_err(|e| e.to_string())? != bytes {
-                return Err("addressed original bytes mismatch".into());
-            }
-        }
-        Err(e) => return Err(e.to_string()),
-    }
-    original(root, &path)
+        |path, bytes| {
+            crate::retained_artifacts::retention::publish_pending_original(
+                root,
+                "check-original",
+                path,
+                bytes,
+                serde_json::json!({"kind":"addressed-original","sha256":digest,"length":bytes.len()}),
+            )
+        },
+        |path, bytes| {
+            let target = no_symlink_parents(root, path)?;
+            fs::create_dir_all(target.parent().ok_or("original parent")?)
+                .map_err(|e| e.to_string())?;
+            let opened = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+            {
+                Ok(file) => Ok(LocalOriginal::Created(file)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Ok(LocalOriginal::Present)
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            write_local_original(
+                opened,
+                bytes,
+                |mut file, bytes| file.write_all(bytes).map_err(|e| e.to_string()),
+                || fs::read(&target).map_err(|e| e.to_string()),
+            )
+        },
+        |path| original(root, path),
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 454045255f0414122731f1b2c93da4e6923a257e8d297955d3f20f38879a5673 Project the public Original path to storage_path without interpreting the digest as a path.
@@ -527,45 +1293,46 @@ pub fn response_original(
 
 /// Validate the addressed Git observations before publishing their path.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a8bc723e0cf776f093a7de4d541882cb4fe5f57fcf4ae393e4532a09f09229a8 Pass the two wire fields, the original deserializer and the untransported file reader to addressed_git_facts.
 pub fn git_facts_original(
     root: &Path,
     directory: Option<&str>,
     evidence: &Value,
 ) -> Result<Option<String>, String> {
-    let Some(value) = evidence.get("git_facts_original") else {
-        return Ok(None);
-    };
-    let directory = directory.ok_or("Git facts original requires a prepared directory")?;
-    if evidence.get("git_facts").is_some() {
-        return Err("judge returned both inline and addressed Git facts".into());
-    }
-    let original: Original = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-    if !crate::wire::is_digest(&original.sha256)
-        || original.path != format!("{directory}git-facts-{}.json", original.sha256)
-    {
-        return Err("Git facts original differs from the declared content address".into());
-    }
-    read_original(root, &original, None)?;
-    Ok(Some(original.path))
+    addressed_git_facts(
+        evidence.get("git_facts_original"),
+        directory,
+        evidence.get("git_facts").is_some(),
+        |value| serde_json::from_value(value.clone()).map_err(|e| e.to_string()),
+        |original| read_original(root, original, None).map(|_| ()),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f3680eb416cae2b0501b42e4d8cc9acc9a83e2d03bcbcb675b0dfb789e5d91b3 Bind the original root and transport to the two readers, and supply the retained path check and raw digest observation.
 fn read_binding_original(
     root: &Path,
     original: &Original,
     transport: Option<&ArtifactTransport>,
     artifacts: Option<&Value>,
 ) -> Result<Vec<u8>, String> {
-    if let Some(artifacts) = artifacts {
-        units::artifact_path(&original.path)?;
-        let raw = crate::retained_artifacts::bytes(root, artifacts, &original.path, transport)?;
-        if sha256(&raw) != original.sha256 {
-            return Err("retained preparation original digest mismatch".into());
-        }
-        Ok(raw)
-    } else {
-        read_original(root, original, transport)
-    }
+    binding_original(
+        original,
+        artifacts,
+        |o| read_original(root, o, transport),
+        |artifacts, o| {
+            read_binding_bytes(
+                o,
+                units::artifact_path(&o.path),
+                false,
+                artifacts,
+                |artifacts, o| {
+                    crate::retained_artifacts::bytes(root, artifacts, &o.path, transport)
+                },
+                |raw, digest| sha256(raw) == *digest,
+            )
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary f110d239453e145620adb5094ffddf9ddde2bebbb1af4a79cd98d9d452a9c321 Bind the host root and optional transport to the filesystem reader shared by the preparation consumers.
@@ -641,6 +1408,7 @@ fn validate_originals_with_reader(
 }
 /// Offline native consumers retain original observation identities and resolve only addressed artifact paths.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e39ba3b58894b00a9bca72f9060dda35831d093814eb0b3448a55f846d154e3f Forward the offline binding and transport without a retained-artifact inventory.
 pub fn validate_portable_binding(
     root: &Path,
     binding: &Value,
@@ -649,6 +1417,7 @@ pub fn validate_portable_binding(
     validate_retained_binding(root, binding, transport, None)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9fedf862164608b5afae144f75a85eee81e945a9542cda0c1627683598eccf3c Capture the exact root, transport and optional inventory in the production reader.
 pub fn validate_retained_binding(
     root: &Path,
     binding: &Value,
@@ -664,125 +1433,147 @@ pub fn validate_retained_binding(
 /// acquisition and offline verification. The reader only supplies original
 /// bytes; it never discovers a closure or grants semantic acceptance.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c6d452895efd5b402277d43eaaa628b38d3f62c1dd77368d75c61fe2dd18d073 Supply the wire decoders, mapped-address diagnostic, original request's host policy, file and byte observations and one native reader to the ordered binding checks.
 pub fn validate_portable_binding_with_reader(
     root: &Path,
     binding: &Value,
     transport: Option<&ArtifactTransport>,
     mut read: impl FnMut(&Original) -> Result<Vec<u8>, String>,
 ) -> Result<(), String> {
-    let mut read = |o: &Original| -> Result<Vec<u8>, String> {
-        original_path(o, transport)?;
-        let raw = read(o)?;
-        if !bounded_original(raw.len(), || sha256(&raw) == o.sha256) {
-            return Err(format!(
-                "original evidence digest/limit mismatch: {}",
-                o.path
-            ));
-        }
-        Ok(raw)
-    };
-    let req: InputRequest =
-        serde_json::from_value(binding["request"].clone()).map_err(|e| e.to_string())?;
-    let p: PreparedCheck =
-        serde_json::from_value(binding["result"].clone()).map_err(|e| e.to_string())?;
-    let (_, _, cfg, _) = crate::facts_configs::load(root, &req.host_config)?;
-    let c = declaration(&cfg)?;
-    let (profile, artifacts) = native_policy(root, &cfg, &c, &req.source, &req.selection)?;
-    if req.profile != profile
-        || req.initial_profile.as_ref().map(|p| p.path.as_str()) != c.initial_profile.as_deref()
-    {
-        return Err("portable preparation profile binding mismatch".into());
-    }
-    if artifacts != req.native_artifacts {
-        return Err("producer/upload contract mismatch".into());
-    }
-    if let Some(t) = transport {
-        if req
-            .native_artifacts
-            .as_ref()
-            .is_none_or(|a| a.directory != t.source_directory)
-        {
-            return Err("original upload/transport root mismatch".into());
-        }
-    }
-    validate_result_identity(&req, &p)?;
-    if p.initial {
-        validate_initial_contract(root, &req)?;
-    }
-    for (path, hash) in [
-        (&req.host_config, &req.host_config_sha256),
-        (&req.effective_config, &req.effective_config_sha256),
-        (&req.profile, &req.profile_sha256),
-    ] {
-        if file_identity(&no_symlink_parents(root, path)?)?.0 != *hash {
-            return Err("portable preparation policy identity mismatch".into());
-        }
-    }
-    if let Some(p) = &req.initial_profile {
-        if file_identity(&no_symlink_parents(root, &p.path)?)?.0 != p.sha256 {
-            return Err("portable initial profile identity mismatch".into());
-        }
-    }
-    if let Some(a) = &req.native_artifacts {
-        if p.originals
-            .iter()
-            .any(|o| !o.path.starts_with(&a.directory))
-        {
-            return Err("original evidence outside selected native upload root".into());
-        }
-    }
-    validate_originals_with_reader(&p, &mut read)?;
-    let refs: Vec<Original> =
-        serde_json::from_value(binding["receipts"].clone()).map_err(|e| e.to_string())?;
-    if refs.len() != receipt_count(req.source == "local", req.selection == Selection::Collect) {
-        return Err("short producer receipt count mismatch".into());
-    }
-    for (index, o) in refs.iter().enumerate() {
-        if req
-            .native_artifacts
-            .as_ref()
-            .is_some_and(|a| !o.path.starts_with(&a.directory))
-        {
-            return Err("acquisition outside selected native upload root".into());
-        }
-        let r = crate::json(&read(o)?)?;
-        let request: InputRequest =
-            serde_json::from_value(r["request"].clone()).map_err(|e| e.to_string())?;
-        let process: ProcessResult =
-            serde_json::from_value(r["process"].clone()).map_err(|e| e.to_string())?;
-        let result: PreparedCheck = decode(&process.stdout_bytes)?;
-        validate_result_identity(&request, &result)?;
-        let c = declaration(&cfg)?;
-        let expected = receipt_producer(
-            req.source == "local",
-            index,
-            &c.inputs.local,
-            c.inputs.ci.as_ref(),
+    let mut read = |o: &Original| {
+        read_binding_bytes(
+            o,
+            original_path(o, transport).map(|_| ()),
+            true,
+            &mut read,
+            |reader, o| reader(o),
+            |raw, digest| sha256(raw) == *digest,
         )
-        .ok_or("missing CI binding")?;
-        if r["action"] != serde_json::to_value(expected).map_err(|e| e.to_string())?
-            || request.native_artifacts != req.native_artifacts
-            || process.stdout != String::from_utf8_lossy(&process.stdout_bytes)
-            || process.stderr != String::from_utf8_lossy(&process.stderr_bytes)
-        {
-            return Err("original acquisition binding mismatch".into());
-        }
-        if process.stdin_sha256 != sha256(&serde_json::to_vec(&request).map_err(|e| e.to_string())?)
-            || process.stdout_sha256 != sha256(&process.stdout_bytes)
-            || process.stderr_sha256 != sha256(&process.stderr_bytes)
-            || process.failure.is_some()
-            || process.exit_code != 0
-            || result.request_sha256 != process.stdin_sha256
-        {
-            return Err("original acquisition transport mismatch".into());
-        }
-        validate_originals_with_reader(&result, &mut read)?;
-        if index + 1 == refs.len()
-            && (r["request"] != binding["request"]
-                || crate::json(&process.stdout_bytes)? != binding["result"])
-        {
-            return Err("short final producer result mismatch".into());
-        }
-    }
-    Ok(())
+    };
+    binding_documents(
+        binding,
+        |binding| serde_json::from_value(binding["request"].clone()).map_err(|e| e.to_string()),
+        |binding| serde_json::from_value(binding["result"].clone()).map_err(|e| e.to_string()),
+        |req: &InputRequest, _: &PreparedCheck| {
+            let (_, _, cfg, _) = crate::facts_configs::load(root, &req.host_config)?;
+            Ok(cfg)
+        },
+        |req, p, cfg| {
+            let c = declaration(&cfg)?;
+            let (profile, artifacts) = native_policy(root, &cfg, &c, &req.source, &req.selection)?;
+            let upload = req.native_artifacts.as_ref().map(|a| a.directory.as_str());
+            check_binding_policy(
+                &req.profile,
+                &profile,
+                req.initial_profile.as_ref().map(|p| p.path.as_str()),
+                c.initial_profile.as_deref(),
+                || artifacts == req.native_artifacts,
+                upload,
+                transport.map(|t| t.source_directory.as_str()),
+            )?;
+            binding_evidence(
+                validate_result_identity(&req, &p),
+                p.initial,
+                &mut read,
+                || validate_initial_contract(root, &req),
+                || {
+                    check_binding_files(
+                        &[
+                            (&req.host_config, &req.host_config_sha256),
+                            (&req.effective_config, &req.effective_config_sha256),
+                            (&req.profile, &req.profile_sha256),
+                        ],
+                        req.initial_profile
+                            .as_ref()
+                            .map(|p| (p.path.as_str(), p.sha256.as_str())),
+                        |path| Ok(file_identity(&no_symlink_parents(root, path)?)?.0),
+                    )
+                },
+                |reader| {
+                    originals_in_upload(&p.originals, upload)?;
+                    validate_originals_with_reader(&p, reader)?;
+                    Ok(reader)
+                },
+                |reader| {
+                    let refs: Vec<Original> = serde_json::from_value(binding["receipts"].clone())
+                        .map_err(|e| e.to_string())?;
+                    let local = req.source == "local";
+                    check_receipts(
+                        &refs,
+                        local,
+                        req.selection == Selection::Collect,
+                        upload,
+                        reader,
+                        |reader, index, last, original| {
+                            let r = crate::json(&reader(original)?)?;
+                            validate_binding_receipt(
+                                &r, binding, &cfg, &req, local, index, last, reader,
+                            )?;
+                            Ok(reader)
+                        },
+                    )
+                },
+            )
+        },
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 2ea05b9dbedf3feb7e787836cabe0b9d96fd499e2af6c101dd6f757bf21aa197 Decode the receipt's original request, process and stdout; supply native JSON, lossy stream, byte digest and original-reader observations to the acquisition and final-receipt checks.
+fn validate_binding_receipt(
+    receipt: &Value,
+    binding: &Value,
+    cfg: &Value,
+    req: &InputRequest,
+    local: bool,
+    index: usize,
+    last: bool,
+    read: &mut impl FnMut(&Original) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    binding_documents(
+        receipt,
+        |r| serde_json::from_value(r["request"].clone()).map_err(|e| e.to_string()),
+        |r| serde_json::from_value(r["process"].clone()).map_err(|e| e.to_string()),
+        |_: &InputRequest, process: &ProcessResult| decode::<PreparedCheck>(&process.stdout_bytes),
+        |request, process, result| {
+            validate_result_identity(&request, &result)?;
+            let c = declaration(cfg)?;
+            let expected = receipt_producer(local, index, &c.inputs.local, c.inputs.ci.as_ref())
+                .ok_or("missing CI binding")?;
+            acquisition_checks(
+                serde_json::to_value(expected)
+                    .map(|action| receipt["action"] == action)
+                    .map_err(|e| e.to_string()),
+                || {
+                    request.native_artifacts == req.native_artifacts
+                        && process.stdout == String::from_utf8_lossy(&process.stdout_bytes)
+                        && process.stderr == String::from_utf8_lossy(&process.stderr_bytes)
+                },
+                || {
+                    check_acquisition_transport(
+                        AcquisitionTransport {
+                            stdin: &process.stdin_sha256,
+                            stdout: (&process.stdout_bytes, &process.stdout_sha256),
+                            stderr: (&process.stderr_bytes, &process.stderr_sha256),
+                            failed: process.failure.is_some(),
+                            exit: process.exit_code,
+                            request: &result.request_sha256,
+                        },
+                        || {
+                            Ok(sha256(
+                                &serde_json::to_vec(&request).map_err(|e| e.to_string())?,
+                            ))
+                        },
+                        sha256,
+                    )
+                },
+            )?;
+            check_final_receipt(
+                validate_originals_with_reader(&result, read),
+                last,
+                || receipt["request"] == binding["request"],
+                || Ok(crate::json(&process.stdout_bytes)? == binding["result"]),
+            )
+        },
+    )
 }
