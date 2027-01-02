@@ -40,6 +40,45 @@ use vstd::vpanic as panic;
 verus! {
 
 #[cfg(verus_keep_ghost)]
+fn predecessor_replay_uses_the_first_matching_response() {
+    let rows = [10u8,20u8,21u8];
+    let matches = |row: &u8| -> (out:bool) ensures out == (*row >= 20), { *row >= 20 };
+    let decode = |row: &u8| -> (out:Result<(u8,WireStatus),String>)
+        requires *row >= 20,
+        ensures out == Ok((*row, if *row == 20 { WireStatus::Fail } else { WireStatus::Warn })),
+    { Ok((*row, if *row == 20 { WireStatus::Fail } else { WireStatus::Warn })) };
+    let failed = streams::predecessor_result(&rows,matches,decode);
+    assert(failed is Err && failed->Err_0 is Failed);
+    let admitted = streams::predecessor_result(&rows,
+        |row: &u8| -> (out:bool) ensures out == (*row == 21), { *row == 21 }, decode);
+    assert(admitted == Ok((21u8,WireStatus::Warn)));
+    let absent = streams::predecessor_result(&rows,
+        |_: &u8| -> (out:bool) ensures !out, { false },
+        |_: &u8| -> Result<(u8,WireStatus),String> requires false, { Err(String::new()) });
+    assert(absent is Err && absent->Err_0 is Missing);
+}
+
+#[cfg(verus_keep_ghost)]
+fn request_outputs_preserve_scope_and_first_failure() {
+    let write = |_:u8,v:u8| -> (out:u8) ensures out == v, { v };
+    let history = |_:u8| -> (out:u8) ensures out == 7, { 7 };
+    let impact = |r:&u8| -> (out:Result<Option<u8>,&'static str>)
+        requires *r == 7, ensures out == Ok(Some(9u8)), { Ok(Some(9)) };
+    let assign = |_:u8,v:Option<u8>| -> (out:u8) ensures out == v.unwrap_or(0), { v.unwrap_or(0) };
+    let unscoped = streams::request_outputs(false,1u8,
+        |_:&u8| -> Result<Option<u8>,&'static str> requires false, { Err("units") },
+        write,history,impact,assign);
+    assert(unscoped == Ok(9u8));
+    let bad = streams::request_outputs(true,1u8,
+        |_:&u8| -> (out:Result<Option<u8>,&'static str>) ensures out == Err("units"), { Err("units") },
+        |_:u8,_:u8| -> u8 requires false, { 0 },
+        |_:u8| -> u8 requires false, { 0 },
+        |_:&u8| -> Result<Option<u8>,&'static str> requires false, { Err("impact") },
+        |_:u8,_:Option<u8>| -> u8 requires false, { 0 });
+    assert(bad == Err("units"));
+}
+
+#[cfg(verus_keep_ghost)]
 fn output_receipt_binds_both_streams() {
     let stdout = [11u8];
     let stderr = [23u8];

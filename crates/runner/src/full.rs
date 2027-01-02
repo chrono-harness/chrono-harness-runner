@@ -1,15 +1,15 @@
 //! Full-format orchestration: fixed facts, declared DAG, external processes and aggregation.
 #[cfg(verus_keep_ghost)]
-use super::NamedOutput;
-#[cfg(verus_keep_ghost)]
 use super::judge_schedule::{
     Declaration, Error, admitted, check_entry, declaration_index, first_parent, indexed,
     referenced, schedule_result, walk,
 };
-#[cfg(not(verus_keep_ghost))]
-use crate::verified_status::NamedOutput;
+#[cfg(verus_keep_ghost)]
+use super::{NamedOutput, WireStatus};
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_status::judge_schedule::{Declaration, Error, check_entry, first_parent, walk};
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_status::{NamedOutput, WireStatus};
 use std::collections::BTreeMap;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
@@ -1174,6 +1174,113 @@ fn select_output<'a, T: 'a, F>(units: bool, first: Option<(&'a T, bool)>, agree:
     Ok(Some(v))
 }
 
+pub(crate) enum PredecessorError {
+    Missing,
+    Decode(String),
+    Failed,
+}
+
+/// Find the first matching history record before decoding its response.
+pub(crate) fn predecessor_result<'a,R,T,M,D>(rows: &'a [R], matches: M, decode: D)
+    -> (out: Result<(T,WireStatus),PredecessorError>)
+    where M: Fn(&'a R)->bool, D: FnOnce(&'a R)->Result<(T,WireStatus),String>,
+    requires forall|i:int| 0 <= i < rows.len() ==> matches.requires((&rows@[i],)),
+        forall|i:int| 0 <= i < rows.len() && #[trigger] matches.ensures((&rows@[i],),true)
+            ==> decode.requires((&rows@[i],)),
+    ensures match out {
+        Err(PredecessorError::Missing) => forall|i:int| 0 <= i < rows.len()
+            ==> matches.ensures((&rows@[i],),false),
+        Err(PredecessorError::Decode(e)) => exists|i:int| 0 <= i < rows.len()
+            && #[trigger] matches.ensures((&rows@[i],),true)
+            && (forall|j:int| 0 <= j < i ==> matches.ensures((&rows@[j],),false))
+            && decode.ensures((&rows@[i],),Err(e)),
+        Err(PredecessorError::Failed) => exists|i:int,value:T,status:WireStatus|
+            0 <= i < rows.len() && matches.ensures((&rows@[i],),true)
+            && (forall|j:int| 0 <= j < i ==> matches.ensures((&rows@[j],),false))
+            && #[trigger] decode.ensures((&rows@[i],),Ok((value,status))) && status.rank_spec() >= 2,
+        Ok(pair) => exists|i:int| 0 <= i < rows.len()
+            && matches.ensures((&rows@[i],),true)
+            && (forall|j:int| 0 <= j < i ==> matches.ensures((&rows@[j],),false))
+            && #[trigger] decode.ensures((&rows@[i],),Ok(pair)) && pair.1.rank_spec() < 2,
+    },
+{
+    let mut i = 0;
+    while i < rows.len()
+        invariant i <= rows.len(),
+            forall|j:int| 0 <= j < rows.len() ==> matches.requires((&rows@[j],)),
+            forall|j:int| 0 <= j < rows.len() && #[trigger] matches.ensures((&rows@[j],),true)
+                ==> decode.requires((&rows@[j],)),
+            forall|j:int| 0 <= j < i ==> matches.ensures((&rows@[j],),false),
+        decreases rows.len()-i,
+    {
+        if matches(&rows[i]) {
+            let decoded = decode(&rows[i]);
+            assert(decode.ensures((&rows@[i as int],),decoded));
+            match decoded {
+                Err(e) => { return Err(PredecessorError::Decode(e)); },
+                Ok((value,status)) => {
+                    if status.exit_code() != 0 {
+                        assert(status.rank_spec() >= 2);
+                        return Err(PredecessorError::Failed);
+                    }
+                    assert(status.rank_spec() < 2);
+                    assert(matches.ensures((&rows@[i as int],),true));
+                    let result = Ok((value,status));
+                    assert(result is Ok && result->Ok_0 == (value,status));
+                    assert(exists|j:int| 0 <= j < rows.len() && matches.ensures((&rows@[j],),true)
+                        && (forall|k:int| 0 <= k < j ==> matches.ensures((&rows@[k],),false))
+                        && #[trigger] decode.ensures((&rows@[j],),Ok(result->Ok_0)) && result->Ok_0.1.rank_spec() < 2);
+                    return result;
+                },
+            }
+        }
+        i += 1;
+    }
+    Err(PredecessorError::Missing)
+}
+
+/// Only a scoped request consults the unit outputs. History is published
+/// before selecting impact, and an absent unit output preserves the input.
+#[verifier::prophetic]
+pub(crate) open spec fn request_units_ready<R,V,U,W>(scoped:bool, input:R, units:U, write:W, ready:R) -> bool
+    where U:FnOnce(&R)->Result<Option<V>,&'static str>, W:FnOnce(R,V)->R,
+{
+    if !scoped { ready == input }
+    else { units.ensures((&input,),Ok(None)) && ready == input
+        || exists|v:V| #[trigger] units.ensures((&input,),Ok(Some(v))) && write.ensures((input,v),ready) }
+}
+
+pub(crate) fn request_outputs<R,V,U,W,H,I,A>(scoped:bool, input:R, units:U, write:W,
+    history:H, impact:I, assign:A) -> (out:Result<R,&'static str>)
+    where U:FnOnce(&R)->Result<Option<V>,&'static str>, W:FnOnce(R,V)->R,
+        H:FnOnce(R)->R, I:FnOnce(&R)->Result<Option<V>,&'static str>, A:FnOnce(R,Option<V>)->R,
+    requires scoped ==> units.requires((&input,)),
+        forall|v:V| scoped && #[trigger] units.ensures((&input,),Ok(Some(v))) ==> write.requires((input,v)),
+        forall|r:R| #[trigger] request_units_ready(scoped,input,units,write,r) ==> history.requires((r,)),
+        forall|r:R,h:R| request_units_ready(scoped,input,units,write,r) && #[trigger] history.ensures((r,),h)
+            ==> impact.requires((&h,)),
+        forall|r:R,h:R,v:Option<V>| #![trigger history.ensures((r,),h), impact.ensures((&h,),Ok(v))]
+            request_units_ready(scoped,input,units,write,r) && history.ensures((r,),h)
+            && impact.ensures((&h,),Ok(v)) ==> assign.requires((h,v)),
+    ensures scoped && out is Err && units.ensures((&input,),Err(out->Err_0))
+        || exists|r:R,h:R| #[trigger] history.ensures((r,),h) && request_units_ready(scoped,input,units,write,r)
+            && (out is Err && impact.ensures((&h,),Err(out->Err_0))
+                || out is Ok && exists|v:Option<V>| #[trigger] impact.ensures((&h,),Ok(v))
+                    && assign.ensures((h,v),out->Ok_0)),
+{
+    let ready = if scoped {
+        match units(&input)? {
+            Some(value) => write(input,value),
+            None => input,
+        }
+    } else { input };
+    assert(request_units_ready(scoped,input,units,write,ready));
+    let current = history(ready);
+    assert(history.ensures((ready,),current));
+    let selected = impact(&current)?;
+    Ok(assign(current,selected))
+}
+
 /// Read both groups in order before staging either. Only the second
 /// group carries receipts for settling local acquisitions.
 pub(crate) fn preparation_originals<T, E, O, R>(present: bool, originals: O, receipts: R)
@@ -1328,6 +1435,7 @@ fn agreed_output<'a>(
     select_output(units, first, |v| admitted.all(|other| other == v))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6caeeb33fc5d0046f6199aa4e2b52db5b8790029eb6b091764c3823f3819dd06 Bind the native history ID and response decoder to predecessor_result in the declared after order. request_outputs governs scope, unit assignment, history and impact; the adapters project and write serde fields.
 fn request_from_observations(
     template: &Request,
     binding: &Binding,
@@ -1336,34 +1444,58 @@ fn request_from_observations(
     let mut req = template.clone();
     req.judge_id = binding.id.clone();
     req.prior_results = facts::read_ordered(&binding.after, |id| {
-        let row = observations
-            .iter()
-            .find(|row| row["id"] == *id)
-            .ok_or_else(|| format!("missing predecessor {id}"))?;
-        let response = Response::deserialize(&row["response"]).map_err(|e| e.to_string())?;
-        if response.status >= Status::Fail {
-            return Err(format!("failed predecessor {id}"));
-        }
-        Ok(response)
+        predecessor_result(
+            observations,
+            |row| row["id"] == *id,
+            |row| {
+                let response =
+                    Response::deserialize(&row["response"]).map_err(|e| e.to_string())?;
+                let status = response.status.clone();
+                Ok((response, status))
+            },
+        )
+        .map(|(response, _)| response)
+        .map_err(|error| match error {
+            PredecessorError::Missing => format!("missing predecessor {id}"),
+            PredecessorError::Decode(error) => error,
+            PredecessorError::Failed => format!("failed predecessor {id}"),
+        })
     })?;
-    if req.scope.is_some() {
-        let projections = req
-            .prior_results
-            .iter()
-            .filter_map(|r| r.outputs.get("execution_units"));
-        if let Some(units) = agreed_output(true, projections)? {
-            req.observations["execution_units"] = units.clone();
-        }
-    }
-    req.observations["judges"] = Value::Array(observations.to_vec());
-    let impacts = req
-        .prior_results
-        .iter()
-        .filter_map(|r| r.outputs.get("impact"));
-    req.impact = agreed_output(false, impacts)?
-        .cloned()
-        .unwrap_or(Value::Null);
-    Ok(req)
+    request_outputs(
+        req.scope.is_some(),
+        req,
+        |req| {
+            agreed_output(
+                true,
+                req.prior_results
+                    .iter()
+                    .filter_map(|r| r.outputs.get("execution_units")),
+            )
+            .map(|value| value.cloned())
+        },
+        |mut req, units| {
+            req.observations["execution_units"] = units;
+            req
+        },
+        |mut req| {
+            req.observations["judges"] = Value::Array(observations.to_vec());
+            req
+        },
+        |req| {
+            agreed_output(
+                false,
+                req.prior_results
+                    .iter()
+                    .filter_map(|r| r.outputs.get("impact")),
+            )
+            .map(|value| value.cloned())
+        },
+        |mut req, impact| {
+            req.impact = impact.unwrap_or(Value::Null);
+            req
+        },
+    )
+    .map_err(str::to_string)
 }
 /// Read one v2 stream without materializing JSON byte arrays for an entire process.
 #[cfg(not(verus_keep_ghost))]
