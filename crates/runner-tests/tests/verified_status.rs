@@ -97,6 +97,13 @@ fn retained_replay_rejects_original_identity_before_later_decoding() {
     assert(matched == Ok(false));
     let result = streams::retained_accept(matched,"judge",
         || -> Result<(),String> requires false, { Err(String::new()) });
+    proof {
+        reveal_strlit("E_RETAINED_JUDGES: original request/process/response differs: ");
+        reveal_strlit("judge");
+        reveal_strlit("E_RETAINED_JUDGES: original request/process/response differs: judge");
+        assert("E_RETAINED_JUDGES: original request/process/response differs: "@ + "judge"@
+            =~= "E_RETAINED_JUDGES: original request/process/response differs: judge"@);
+    }
     assert(result is Err && result->Err_0@ == "E_RETAINED_JUDGES: original request/process/response differs: judge"@);
     let mismatch = streams::retained_initial(Ok(1u8),
         |_:&u8| -> (out:Result<bool,String>) ensures out == Ok(false), { Ok(false) },
@@ -111,6 +118,9 @@ fn retained_replay_rejects_original_identity_before_later_decoding() {
 fn retained_replay_consumes_only_the_initial_request_and_stops_at_first_error() {
     let records = [1u8,2,3];
     let bindings = vec![10u8,20,30];
+    let ghost ordered = bindings@;
+    assert(ordered =~= seq![10u8,20,30]);
+    assert(records@ =~= seq![1u8,2,3]);
     let visit = |state:u8,first:Option<u8>,row:&u8,binding:u8| -> (out:Result<u8,String>)
         ensures if *row == 1 && binding == 10 && first == Some(9u8) && state == 0 { out == Ok(5u8) }
             else if *row == 2 && binding == 20 && first is None && state == 5 { out is Err && out->Err_0@ == "second"@ }
@@ -123,22 +133,25 @@ fn retained_replay_consumes_only_the_initial_request_and_stops_at_first_error() 
     let replay = streams::replay_retained(&records,bindings,9u8,0u8,visit);
     proof {
         let states = choose|states:Seq<u8>| states[0] == 0
-            && streams::replay_steps(&records,bindings@,9u8,states,visit)
+            && streams::replay_steps(&records,ordered,9u8,states,visit)
             && match replay {
                 Ok(s) => states.len() == records.len()+1 && states.last() == s,
                 Err(e) => states.len() <= records.len() && visit.ensures((states.last(),
-                    streams::replay_first(9u8,states.len()-1),&records@[states.len()-1],bindings@[states.len()-1]),Err(e)),
+                    streams::replay_first(9u8,states.len()-1),&records@[states.len()-1],ordered[states.len()-1]),Err(e)),
             };
+        assert(streams::replay_steps(&records,ordered,9u8,states,visit));
         assert(states.len() >= 2) by {
             if states.len() == 1 {
                 assert(states.last() == 0);
                 assert(visit.ensures((0,Some(9),&records@[0],10),Err(replay->Err_0)));
             }
         }
+        assert(visit.ensures((states[0],streams::replay_first(9u8,0),&records@[0],ordered[0]),Ok(states[1])));
         assert(visit.ensures((0,Some(9),&records@[0],10),Ok(states[1])));
         assert(states[1] == 5);
         assert(states.len() == 2) by {
             if states.len() > 2 {
+                assert(visit.ensures((states[1],streams::replay_first(9u8,1),&records@[1],ordered[1]),Ok(states[2])));
                 assert(visit.ensures((5,None,&records@[1],20),Ok(states[2])));
             }
         }
