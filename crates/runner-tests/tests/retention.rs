@@ -142,6 +142,46 @@ fn deadline_host() -> tempfile::TempDir {
 }
 
 #[test]
+fn policy_open_preserves_the_disk_first_error_and_exact_fallback() {
+    if !isolated_capability_test("policy_open_preserves_the_disk_first_error_and_exact_fallback") {
+        return;
+    }
+    let h = host(256, 16);
+    let policy_path = h.path().join(POLICY_PATH);
+    let state = h.path().join(".chrono-harness/state/output-retention-v1");
+    let valid = fs::read(&policy_path).unwrap();
+    let mut invalid: Value = serde_json::from_slice(&valid).unwrap();
+    invalid["max_nodes_per_round"] = json!(0);
+    fs::write(&policy_path, invalid.to_string()).unwrap();
+    assert_eq!(
+        Inventory::with_standalone_policy(h.path(), &valid)
+            .err()
+            .as_deref(),
+        Some("invalid finite output retention policy")
+    );
+    assert!(!state.exists());
+    fs::write(&policy_path, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    assert_eq!(
+        Inventory::with_standalone_policy(h.path(), &valid)
+            .err()
+            .as_deref(),
+        Some("retention policy byte bound")
+    );
+    assert!(!state.exists());
+    fs::write(&policy_path, &valid).unwrap();
+    let selected = Inventory::with_standalone_policy(h.path(), b"invalid fallback").unwrap();
+    assert!(selected.accepts("fixture", ".chrono-harness/state/fixtures/value"));
+    assert_eq!(fs::read(&policy_path).unwrap(), valid);
+
+    let absent = host(256, 16);
+    fs::remove_file(absent.path().join(POLICY_PATH)).unwrap();
+    assert!(Inventory::adopted(absent.path()).unwrap().is_none());
+    let fallback = Inventory::with_standalone_policy(absent.path(), &valid).unwrap();
+    assert!(fallback.accepts("fixture", ".chrono-harness/state/fixtures/value"));
+    assert!(!absent.path().join(POLICY_PATH).exists());
+}
+
+#[test]
 fn creation_deadline_survives_diagnostics_completion_and_consumer_handoffs() {
     if !isolated_capability_test(
         "creation_deadline_survives_diagnostics_completion_and_consumer_handoffs",
