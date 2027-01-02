@@ -1712,10 +1712,6 @@ fn snapshot_multiple_files_case(middle_blob: bool, empty_first: bool, limit: u64
         else { (failure == 0 || failure == 11)
             && ((empty_first && limit == 4) || (!empty_first && (limit == 7 || limit == 8))) },
 {
-    hide(policy::acquired_blobs::snapshot_prefix);
-    hide(policy::acquired_blobs::snapshot_parsed);
-    hide(policy::acquired_blobs::snapshot_parse_witness);
-    hide(scope_text::ascii_split_records);
     hide(export_fx_regular_io);
     hide(scope_text::byte_lt);
     hide(export::file_result); hide(export::parent_result); hide(export::read_result);
