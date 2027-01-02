@@ -4,8 +4,15 @@
   "diagnostics_program": "chrono-diagnostics",
   "remote": "origin",
   "automatic_cleanup": ".chrono-harness/cleanup.json",
+  "preserve_ignored_in_place": [
+    {"path": "target/native-check-bootstrap", "kind": "symlink"},
+    {"path": ".chrono-harness/pr-reminders.sqlite3", "kind": "file"},
+    {"path": ".chrono-harness/pr-reminders.sqlite3-wal", "kind": "file"},
+    {"path": ".chrono-harness/pr-reminders.sqlite3-shm", "kind": "file"},
+    {"path": ".chrono-harness/pr-reminders.sqlite3-journal", "kind": "file"}
+  ],
   "linked_scratch_maintenance": {
-    "directory": ".chrono-harness",
+    "directory": ".chrono-harness/state",
     "program": ".chrono-harness/maintain-linked.sh",
     "args": ["--cargo-incremental"]
   },
