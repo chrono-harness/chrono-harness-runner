@@ -79,6 +79,75 @@ fn request_outputs_preserve_scope_and_first_failure() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn retained_replay_rejects_original_identity_before_later_decoding() {
+    let status = WireStatus::Pass;
+    let row = streams::RetainedIdentity {
+        state: Some("executed"), transport_failure: false, request_id: Some("request"),
+        request_digest: Some("digest"), exit: Some(0), stdin: "other", executable_digest: "unused",
+        process_exit: 0, actual_protocol: "protocol", actual_request: "request", actual_judge: "judge",
+        status: &status, protocol: "protocol", request: "request", digest: "digest", judge: "judge",
+    };
+    proof { reveal_strlit("other"); reveal_strlit("digest"); assert("other"@ != "digest"@); }
+    let matched = streams::retained_identity(&row,
+        || -> (out:Result<bool,String>) ensures out == Ok(true), { Ok(true) },
+        || -> bool requires false, { false },
+        || -> bool requires false, { false },
+        || -> Result<bool,String> requires false, { Err(String::new()) },
+        || -> bool requires false, { false });
+    assert(matched == Ok(false));
+    let result = streams::retained_accept(matched,"judge",
+        || -> Result<(),String> requires false, { Err(String::new()) });
+    assert(result is Err && result->Err_0@ == "E_RETAINED_JUDGES: original request/process/response differs: judge"@);
+    let mismatch = streams::retained_initial(Ok(1u8),
+        |_:&u8| -> (out:Result<bool,String>) ensures out == Ok(false), { Ok(false) },
+        || -> Result<u8,String> requires false, { Ok(0) });
+    assert(mismatch is Err && mismatch->Err_0@ == "E_RETAINED_JUDGES: template is not original first stdin"@);
+    let levels = streams::retained_process(&WireStatus::Warn,&[],
+        || -> Result<u8,String> requires false, { Ok(0) });
+    assert(levels is Err && levels->Err_0@ == "E_RETAINED_JUDGES: response status/findings differ"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn retained_replay_consumes_only_the_initial_request_and_stops_at_first_error() {
+    let records = [1u8,2,3];
+    let bindings = vec![10u8,20,30];
+    let visit = |state:u8,first:Option<u8>,row:&u8,binding:u8| -> (out:Result<u8,String>)
+        ensures if *row == 1 && binding == 10 && first == Some(9u8) && state == 0 { out == Ok(5u8) }
+            else if *row == 2 && binding == 20 && first is None && state == 5 { out is Err && out->Err_0@ == "second"@ }
+            else { out is Err && out->Err_0@ == "unexpected"@ },
+    {
+        if *row == 1 && binding == 10 && first == Some(9) && state == 0 { Ok(5) }
+        else if *row == 2 && binding == 20 && first.is_none() && state == 5 { Err("second".to_string()) }
+        else { Err("unexpected".to_string()) }
+    };
+    let replay = streams::replay_retained(&records,bindings,9u8,0u8,visit);
+    proof {
+        let states = choose|states:Seq<u8>| states[0] == 0
+            && streams::replay_steps(&records,bindings@,9u8,states,visit)
+            && match replay {
+                Ok(s) => states.len() == records.len()+1 && states.last() == s,
+                Err(e) => states.len() <= records.len() && visit.ensures((states.last(),
+                    streams::replay_first(9u8,states.len()-1),&records@[states.len()-1],bindings@[states.len()-1]),Err(e)),
+            };
+        assert(states.len() >= 2) by {
+            if states.len() == 1 {
+                assert(states.last() == 0);
+                assert(visit.ensures((0,Some(9),&records@[0],10),Err(replay->Err_0)));
+            }
+        }
+        assert(visit.ensures((0,Some(9),&records@[0],10),Ok(states[1])));
+        assert(states[1] == 5);
+        assert(states.len() == 2) by {
+            if states.len() > 2 {
+                assert(visit.ensures((5,None,&records@[1],20),Ok(states[2])));
+            }
+        }
+        assert(visit.ensures((5,None,&records@[1],20),Err(replay->Err_0)));
+    }
+    assert(replay is Err && replay->Err_0@ == "second"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn output_receipt_binds_both_streams() {
     let stdout = [11u8];
     let stderr = [23u8];

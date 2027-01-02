@@ -5,11 +5,17 @@ use super::judge_schedule::{
     referenced, schedule_result, walk,
 };
 #[cfg(verus_keep_ghost)]
-use super::{NamedOutput, WireStatus};
+use super::{
+    Finding, NamedOutput, WireStatus, identifiers, retained_finding_levels, wire_header_matches,
+};
+#[cfg(not(verus_keep_ghost))]
+use crate::verified_identifiers as identifiers;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_status::judge_schedule::{Declaration, Error, check_entry, first_parent, walk};
 #[cfg(not(verus_keep_ghost))]
-use crate::verified_status::{NamedOutput, WireStatus};
+use crate::verified_status::{
+    Finding, NamedOutput, WireStatus, retained_finding_levels, wire_header_matches,
+};
 use std::collections::BTreeMap;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
@@ -17,6 +23,10 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::cmp::OrdSpec;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
 /// A retained process has one representation. Unknown markers (including
@@ -1281,6 +1291,278 @@ pub(crate) fn request_outputs<R,V,U,W,H,I,A>(scoped:bool, input:R, units:U, writ
     Ok(assign(current,selected))
 }
 
+/// Coverage is decided before opening any original record.
+pub(crate) fn retained_coverage<R,B,F>(records:&[R], bindings:&[B], same:F) -> (accepted:bool)
+    where F:Fn(&R,&B)->bool,
+    requires forall|r:&R,b:&B| same.requires((r,b)),
+    ensures if accepted { records.len() == bindings.len()
+        && forall|i:int| 0 <= i < records.len() ==> same.ensures((&records@[i],&bindings@[i]),true) }
+        else { records.len() != bindings.len() || exists|i:int| 0 <= i < records.len()
+            && records.len() == bindings.len() && #[trigger] same.ensures((&records@[i],&bindings@[i]),false)
+            && forall|j:int| 0 <= j < i ==> same.ensures((&records@[j],&bindings@[j]),true) },
+{
+    if records.len() != bindings.len() { return false; }
+    let mut i = 0;
+    while i < records.len()
+        invariant records.len() == bindings.len(), i <= records.len(),
+            forall|r:&R,b:&B| same.requires((r,b)),
+            forall|j:int| 0 <= j < i ==> same.ensures((&records@[j],&bindings@[j]),true),
+        decreases records.len()-i,
+    {
+        if !same(&records[i],&bindings[i]) { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// A retained template must equal the first stdin before decoding its environment.
+pub(crate) fn retained_initial<T,E,F,G>(first:Result<T,String>, same:F, environment:G)
+    -> (out:Result<(T,E),String>)
+    where F:FnOnce(&T)->Result<bool,String>, G:FnOnce()->Result<E,String>,
+    requires first is Ok ==> same.requires((&first->Ok_0,)),
+        first is Ok && same.ensures((&first->Ok_0,),Ok(true)) ==> environment.requires(()),
+    ensures match first {
+        Err(e) => out == Err(e),
+        Ok(request) => (out is Err && same.ensures((&request,),Err(out->Err_0)))
+            || (same.ensures((&request,),Ok(false)) && out is Err
+                && out->Err_0@ == "E_RETAINED_JUDGES: template is not original first stdin"@)
+            || (same.ensures((&request,),Ok(true)) && match out {
+                Ok((r,e)) => r == request && environment.ensures((),Ok(e)),
+                Err(e) => environment.ensures((),Err(e)),
+            }),
+    },
+{
+    let request = first?;
+    if !same(&request)? { return Err("E_RETAINED_JUDGES: template is not original first stdin".to_string()); }
+    Ok((request,environment()?))
+}
+
+/// A cached first request is used exactly once; later requests use the admitted history.
+pub(crate) fn retained_request<T,F>(first:Option<T>, rebuild:F) -> (out:Result<T,String>)
+    where F:FnOnce()->Result<T,String>,
+    requires first is None ==> rebuild.requires(()),
+    ensures match first { Some(request) => out == Ok(request), None => rebuild.ensures((),out) },
+{
+    match first { Some(request) => Ok(request), None => rebuild() }
+}
+
+/// Response finding levels are checked before reading the process receipt.
+pub(crate) fn retained_process<P,F>(status:&WireStatus, findings:&[Finding], decode:F)
+    -> (out:Result<P,String>)
+    where F:FnOnce()->Result<P,String>,
+    requires super::finding_level_present(findings@,"error"@) == false
+        && (*status == WireStatus::Pass ==> !super::finding_level_present(findings@,"warning"@))
+        && (*status == WireStatus::Warn ==> super::finding_level_present(findings@,"warning"@)) ==> decode.requires(()),
+    ensures if !super::finding_level_present(findings@,"error"@)
+        && (*status == WireStatus::Pass ==> !super::finding_level_present(findings@,"warning"@))
+        && (*status == WireStatus::Warn ==> super::finding_level_present(findings@,"warning"@)) {
+        decode.ensures((),out)
+    } else { out is Err && out->Err_0@ == "E_RETAINED_JUDGES: response status/findings differ"@ },
+{
+    if !retained_finding_levels(status,findings) {
+        return Err("E_RETAINED_JUDGES: response status/findings differ".to_string());
+    }
+    decode()
+}
+
+pub(crate) struct RetainedIdentity<'a> {
+    pub(crate) state:Option<&'a str>,
+    pub(crate) transport_failure:bool,
+    pub(crate) request_id:Option<&'a str>,
+    pub(crate) request_digest:Option<&'a str>,
+    pub(crate) exit:Option<i64>,
+    pub(crate) stdin:&'a str,
+    pub(crate) executable_digest:&'a str,
+    pub(crate) process_exit:i32,
+    pub(crate) actual_protocol:&'a str,
+    pub(crate) actual_request:&'a str,
+    pub(crate) actual_judge:&'a str,
+    pub(crate) status:&'a WireStatus,
+    pub(crate) protocol:&'a str,
+    pub(crate) request:&'a str,
+    pub(crate) digest:&'a str,
+    pub(crate) judge:&'a str,
+}
+
+pub(crate) open spec fn retained_text_matches(observed:Option<&str>, expected:&str) -> bool {
+    match observed { Some(text) => text@ == expected@, None => false }
+}
+
+fn retained_text(observed:Option<&str>, expected:&str) -> (matches:bool)
+    ensures matches == retained_text_matches(observed,expected),
+{
+    match observed { Some(text) => identifiers::equal_text(text,expected), None => false }
+}
+
+pub(crate) open spec fn retained_metadata(row:&RetainedIdentity) -> bool {
+    retained_text_matches(row.state,"executed") && !row.transport_failure && retained_text_matches(row.request_id,row.request)
+        && retained_text_matches(row.request_digest,row.digest) && row.exit == Some(row.process_exit as i64)
+        && row.stdin@ == row.digest@
+}
+
+pub(crate) open spec fn retained_header(row:&RetainedIdentity) -> bool {
+    row.actual_protocol@ == row.protocol@ && row.actual_request@ == row.request@
+        && row.actual_judge@ == row.judge@ && row.process_exit == row.status.exit_spec()
+        && row.status.rank_spec() < 2
+}
+
+/// The observed argv begins with the bound image and then the substituted arguments.
+pub(crate) fn retained_argv(actual:&[String], image:&str, arguments:&[String]) -> (accepted:bool)
+    ensures accepted == (actual.len() == arguments.len()+1 && actual@[0]@ == image@
+        && forall|i:int| 0 <= i < arguments.len() ==> actual@[i+1]@ == arguments@[i]@),
+{
+    if actual.is_empty() || actual.len()-1 != arguments.len()
+        || !identifiers::equal_text(actual[0].as_str(),image) { return false; }
+    let mut i = 0;
+    while i < arguments.len()
+        invariant actual.len() == arguments.len()+1, actual@[0]@ == image@,
+            i <= arguments.len(), forall|j:int| 0 <= j < i ==> actual@[j+1]@ == arguments@[j]@,
+        decreases arguments.len()-i,
+    {
+        if !identifiers::equal_text(actual[i+1].as_str(),arguments[i].as_str()) { return false; }
+        i += 1;
+    }
+    true
+}
+
+/// Keep native equality and JSON decoding lazy, in the same order as replay.
+pub(crate) fn retained_identity<B,C,A,S,R>(row:&RetainedIdentity, binding:B, cwd:C, argv_environment:A,
+    stdout:S, embedded:R) -> (out:Result<bool,String>)
+    where B:FnOnce()->Result<bool,String>, C:FnOnce()->bool, A:FnOnce()->bool,
+        S:FnOnce()->Result<bool,String>, R:FnOnce()->bool,
+    requires binding.requires(()),
+        binding.ensures((),Ok(true)) && retained_metadata(row) ==> cwd.requires(()),
+        binding.ensures((),Ok(true)) && retained_metadata(row) && cwd.ensures((),true)
+            && identifiers::digest_format(row.executable_digest.spec_bytes()) ==> argv_environment.requires(()),
+        binding.ensures((),Ok(true)) && retained_metadata(row) && cwd.ensures((),true)
+            && identifiers::digest_format(row.executable_digest.spec_bytes()) && argv_environment.ensures((),true)
+            && retained_header(row) ==> stdout.requires(()),
+        binding.ensures((),Ok(true)) && retained_metadata(row) && cwd.ensures((),true)
+            && identifiers::digest_format(row.executable_digest.spec_bytes()) && argv_environment.ensures((),true)
+            && retained_header(row) && stdout.ensures((),Ok(true)) ==> embedded.requires(()),
+    ensures (out is Err && binding.ensures((),Err(out->Err_0))) ||
+        (binding.ensures((),Ok(false)) && out == Ok(false)) ||
+        (binding.ensures((),Ok(true)) && if !retained_metadata(row) { out == Ok(false) } else {
+            exists|c:bool| #[trigger] cwd.ensures((),c) &&
+                if !c || !identifiers::digest_format(row.executable_digest.spec_bytes()) { out == Ok(false) }
+                else { exists|a:bool| #[trigger] argv_environment.ensures((),a) &&
+                    if !a || !retained_header(row) { out == Ok(false) } else {
+                        (out is Err && stdout.ensures((),Err(out->Err_0))) ||
+                        (stdout.ensures((),Ok(false)) && out == Ok(false)) ||
+                        (stdout.ensures((),Ok(true)) && out is Ok && embedded.ensures((),out->Ok_0))
+                    }
+                }
+        }),
+{
+    if !binding()? { return Ok(false); }
+    assert(binding.ensures((),Ok(true)));
+    if !retained_text(row.state,"executed") || row.transport_failure
+        || !retained_text(row.request_id,row.request) || !retained_text(row.request_digest,row.digest)
+        || row.exit != Some(row.process_exit as i64) || !identifiers::equal_text(row.stdin,row.digest) {
+        return Ok(false);
+    }
+    assert(retained_metadata(row));
+    if !cwd() || !identifiers::valid_digest_text(row.executable_digest) { return Ok(false); }
+    assert(cwd.ensures((),true));
+    assert(identifiers::digest_format(row.executable_digest.spec_bytes()));
+    if !argv_environment() { return Ok(false); }
+    assert(argv_environment.ensures((),true));
+    if !wire_header_matches(row.actual_protocol,row.actual_request,row.actual_judge,row.status,row.process_exit,
+            row.protocol,row.request,row.judge) || row.status.exit_code() != 0 { return Ok(false); }
+    assert(retained_header(row));
+    if !stdout()? { return Ok(false); }
+    assert(stdout.ensures((),Ok(true)));
+    Ok(embedded())
+}
+
+/// Only a matched record may validate its findings against the admitted request.
+pub(crate) fn retained_accept<F>(matched:Result<bool,String>, judge:&str, validate:F) -> (out:Result<(),String>)
+    where F:FnOnce()->Result<(),String>,
+    requires matched == Ok(true) ==> validate.requires(()),
+    ensures match matched {
+        Err(e) => out == Err(e),
+        Ok(false) => out is Err && out->Err_0@ == "E_RETAINED_JUDGES: original request/process/response differs: "@ + judge@,
+        Ok(true) => validate.ensures((),out),
+    },
+{
+    if !matched? {
+        let mut message = "E_RETAINED_JUDGES: original request/process/response differs: ".to_string();
+        message.push_str(judge);
+        return Err(message);
+    }
+    validate()
+}
+
+pub(crate) open spec fn replay_first<T>(first:T,i:int) -> Option<T> {
+    if i == 0 { Some(first) } else { None }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn replay_steps<'a,R:'a,B,T,S,F:Fn(S,Option<T>,&'a R,B)->Result<S,String>>(
+    records:&'a [R], bindings:Seq<B>, first:T, states:Seq<S>, visit:F,
+) -> bool {
+    0 < states.len() <= records.len()+1 && records.len() == bindings.len()
+        && forall|i:int| 0 <= i < states.len()-1 ==> #[trigger] visit.ensures((states[i],
+            replay_first(first,i),&records@[i],bindings[i]),Ok(states[i+1]))
+}
+
+/// Consume the scheduled bindings once and stop at the first failed visit.
+pub(crate) fn replay_retained<'a,R:'a,B,T,S,F>(records:&'a [R], bindings:Vec<B>, first:T, initial:S, visit:F)
+    -> (out:Result<S,String>)
+    where F:Fn(S,Option<T>,&'a R,B)->Result<S,String>,
+    requires records.len() == bindings.len(),
+        forall|i:int,s:S| 0 <= i < records.len() ==> visit.requires((s,
+            replay_first(first,i),&records@[i],bindings@[i])),
+    ensures exists|states:Seq<S>| states[0] == initial && #[trigger] replay_steps(records,bindings@,first,states,visit)
+        && match out {
+            Ok(s) => states.len() == records.len()+1 && states.last() == s,
+            Err(e) => states.len() <= records.len() && visit.ensures((states.last(),
+                replay_first(first,states.len()-1),&records@[states.len()-1],bindings@[states.len()-1]),Err(e)),
+        },
+{
+    let ghost ordered = bindings@;
+    let ghost original = first;
+    let mut source = bindings.into_iter();
+    let mut pending = Some(first);
+    let mut state = initial;
+    let mut i = 0;
+    let ghost mut states = seq![initial];
+    while i < records.len()
+        invariant i <= records.len(), ordered == bindings@, ordered.len() == records.len(),
+            source.remaining() == ordered.skip(i as int), original == first,
+            pending == replay_first(original,i as int),
+            states.len() == i+1, states[0] == initial, states.last() == state,
+            replay_steps(records,ordered,original,states,visit),
+            forall|j:int,s:S| 0 <= j < records.len() ==> visit.requires((s,
+                replay_first(original,j),&records@[j],ordered[j])),
+        decreases records.len()-i,
+    {
+        let binding = source.next().unwrap();
+        let ghost before = state;
+        let next = visit(state,pending.take(),&records[i],binding);
+        match next {
+            Err(e) => return Err(e),
+            Ok(s) => {
+                state = s;
+                proof {
+                    let prior = states;
+                    states = states.push(s);
+                    assert forall|j:int| 0 <= j < states.len()-1 implies #[trigger] visit.ensures((states[j],
+                        replay_first(original,j),&records@[j],ordered[j]),Ok(states[j+1])) by {
+                        if j < i { assert(visit.ensures((prior[j],
+                            replay_first(original,j),&records@[j],ordered[j]),Ok(prior[j+1]))); }
+                        else { assert(j == i); assert(visit.ensures((before,
+                            replay_first(original,i as int),&records@[i as int],binding),Ok(s))); }
+                    }
+                    assert(replay_steps(records,ordered,original,states,visit));
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(state)
+}
+
 /// Read both groups in order before staging either. Only the second
 /// group carries receipts for settling local acquisitions.
 pub(crate) fn preparation_originals<T, E, O, R>(present: bool, originals: O, receipts: R)
@@ -1990,99 +2272,104 @@ pub fn check_report_bound(
 
 /// Pure original DAG/process validation, shared by unit admission and collected proof consumption.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1cd5ecfc64555bc1664fa570abcc3ca8ea62c9c829c284e4fdafcda40b11bb9e Supply the registered schedule, original JSON and native codecs to retained_coverage, retained_initial and replay_retained. Each visit uses the selected request, typed response, original process and image, substituted arguments and retained_identity before findings validation and native history/map insertion.
 pub fn retained_judges(
     template: &Request,
     bindings: &[Binding],
     records: &[Value],
 ) -> Result<BTreeMap<String, (Request, Binding, Response, crate::ProcessResult)>, String> {
     let ordered = schedule(bindings)?;
-    if records.len() != ordered.len()
-        || records
-            .iter()
-            .zip(&ordered)
-            .any(|(row, b)| row["id"] != b.id)
-    {
+    if !retained_coverage(records, &ordered, |row, binding| row["id"] == binding.id) {
         return Err("E_RETAINED_JUDGES: original scheduling/coverage".into());
     }
-    let first = judge_request(template, &ordered[0], &[])?;
-    if serde_json::to_value(&first).map_err(|e| e.to_string())?
-        != serde_json::to_value(template).map_err(|e| e.to_string())?
-    {
-        return Err("E_RETAINED_JUDGES: template is not original first stdin".into());
-    }
-    let mut first = Some(first);
-    let environment: BTreeMap<String, String> =
-        BTreeMap::deserialize(&template.observations["environment"]["effective"])
-            .map_err(|e| e.to_string())?;
-    let mut history = vec![];
-    let mut parsed = BTreeMap::new();
-    for (compact, binding) in records.iter().zip(ordered) {
-        let record = expand_record(compact)?;
-        let request = match first.take() {
-            Some(request) => request,
-            None => judge_request_from_observations(template, &binding, &history)?,
-        };
-        let digest = sha256(&request.canonical()?);
-        let response = Response::deserialize(&record["response"]).map_err(|e| e.to_string())?;
-        if !crate::verified_status::retained_finding_levels(&response.status, &response.findings) {
-            return Err("E_RETAINED_JUDGES: response status/findings differ".into());
-        }
-        let process =
-            crate::ProcessResult::deserialize(&record["process"]).map_err(|e| e.to_string())?;
-        crate::observation::process_success(&process)?;
-        let executable = binding.receipt_image(&template.candidate.root, &process)?;
-        let argv: Vec<String> = std::iter::once(
-            executable
-                .to_str()
-                .ok_or("judge executable path")?
-                .to_owned(),
-        )
-        .chain(binding.argv.iter().map(|arg| match arg.as_str() {
-            "{base}" => template.base.commit.clone(),
-            "{candidate}" => template.candidate.commit.clone(),
-            _ => arg.clone(),
-        }))
-        .collect();
-        if record["binding"] != serde_json::to_value(&binding).map_err(|e| e.to_string())?
-            || record["state"] != "executed"
-            || record.get("transport_failure").is_some()
-            || record["request_id"] != request.request_id
-            || record["request_digest"] != digest
-            || record["exit_code"] != process.exit_code
-            || process.stdin_sha256 != digest
-            || process.cwd != template.candidate.root
-            || !wire::is_digest(&process.sha256)
-            || process.argv != argv
-            || process.environment != environment
-            || !crate::verified_status::wire_header_matches(
-                &response.protocol,
-                &response.request_id,
-                &response.judge_id,
-                &response.status,
-                process.exit_code,
-                wire::PROTOCOL,
-                &request.request_id,
-                &binding.id,
+    let (first, environment) = retained_initial(
+        judge_request(template, &ordered[0], &[]),
+        |first| {
+            Ok(serde_json::to_value(first).map_err(|e| e.to_string())?
+                == serde_json::to_value(template).map_err(|e| e.to_string())?)
+        },
+        || {
+            BTreeMap::<String, String>::deserialize(
+                &template.observations["environment"]["effective"],
             )
-            || response.status >= Status::Fail
-            || json(&process.stdout_bytes)?
-                != serde_json::to_value(&response).map_err(|e| e.to_string())?
-            || record
-                .get("request")
-                .is_some_and(|v| *v != serde_json::to_value(&request).unwrap())
-        {
-            return Err(format!(
-                "E_RETAINED_JUDGES: original request/process/response differs: {}",
-                binding.id
-            ));
-        }
-        wire::validate_recorded_findings(&request, &response)
-            .map_err(|e| format!("E_RETAINED_JUDGES: {}: {e}", binding.id))?;
-        // The original first stdin declares the current codec; absent markers
-        // retain historical full-inline/scoped-v1 construction semantics.
-        history.push(predecessor_observation(&record, template)?);
-        parsed.insert(binding.id.clone(), (request, binding, response, process));
-    }
+            .map_err(|e| e.to_string())
+        },
+    )?;
+    let (_, parsed) = replay_retained(
+        records,
+        ordered,
+        first,
+        (vec![], BTreeMap::new()),
+        |(mut history, mut parsed), first, compact, binding| {
+            let record = expand_record(compact)?;
+            let request = retained_request(first, || {
+                judge_request_from_observations(template, &binding, &history)
+            })?;
+            let digest = sha256(&request.canonical()?);
+            let response = Response::deserialize(&record["response"]).map_err(|e| e.to_string())?;
+            let process = retained_process(&response.status, &response.findings, || {
+                crate::ProcessResult::deserialize(&record["process"]).map_err(|e| e.to_string())
+            })?;
+            crate::observation::process_success(&process)?;
+            let executable = binding
+                .receipt_image(&template.candidate.root, &process)?
+                .to_str()
+                .ok_or("judge executable path")?;
+            let arguments = wire::binding_args(
+                &binding.argv,
+                &template.base.commit,
+                &template.candidate.commit,
+            );
+            let identity = RetainedIdentity {
+                state: record["state"].as_str(),
+                transport_failure: record.get("transport_failure").is_some(),
+                request_id: record["request_id"].as_str(),
+                request_digest: record["request_digest"].as_str(),
+                exit: record["exit_code"].as_i64(),
+                stdin: &process.stdin_sha256,
+                executable_digest: &process.sha256,
+                process_exit: process.exit_code,
+                actual_protocol: &response.protocol,
+                actual_request: &response.request_id,
+                actual_judge: &response.judge_id,
+                status: &response.status,
+                protocol: wire::PROTOCOL,
+                request: &request.request_id,
+                digest: &digest,
+                judge: &binding.id,
+            };
+            let matched = retained_identity(
+                &identity,
+                || {
+                    Ok(record["binding"]
+                        == serde_json::to_value(&binding).map_err(|e| e.to_string())?)
+                },
+                || process.cwd == template.candidate.root,
+                || {
+                    retained_argv(&process.argv, executable, &arguments)
+                        && process.environment == environment
+                },
+                || {
+                    Ok(json(&process.stdout_bytes)?
+                        == serde_json::to_value(&response).map_err(|e| e.to_string())?)
+                },
+                || {
+                    record
+                        .get("request")
+                        .is_none_or(|v| *v == serde_json::to_value(&request).unwrap())
+                },
+            );
+            retained_accept(matched, &binding.id, || {
+                wire::validate_recorded_findings(&request, &response)
+                    .map_err(|e| format!("E_RETAINED_JUDGES: {}: {e}", binding.id))
+            })?;
+            // The original first stdin declares the current codec; absent markers
+            // retain historical full-inline/scoped-v1 construction semantics.
+            history.push(predecessor_observation(&record, template)?);
+            parsed.insert(binding.id.clone(), (request, binding, response, process));
+            Ok((history, parsed))
+        },
+    )?;
     Ok(parsed)
 }
 #[cfg(not(verus_keep_ghost))]
