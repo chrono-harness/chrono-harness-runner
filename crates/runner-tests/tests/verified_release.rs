@@ -55,7 +55,11 @@ fn collection_members_preserve_scope_original_address_and_failure() {
         reveal_strlit("new");
         reveal_strlit("collected original digest/length: ");
         reveal_strlit("collected original digest/length: member");
-        assert(policy::units::byte_prefix(vstd::utf8::encode_utf8("member"@), "".spec_bytes()));
+        let member_bytes = vstd::utf8::encode_utf8("member"@);
+        let empty = "".spec_bytes();
+        assert(empty =~= Seq::<u8>::empty());
+        assert(member_bytes.take(0) =~= empty);
+        assert(policy::units::byte_prefix(member_bytes, empty));
         assert("old"@ != "new"@);
         assert("collected original digest/length: "@ + "member"@ =~= "collected original digest/length: member"@);
     }
