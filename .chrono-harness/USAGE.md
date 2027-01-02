@@ -39,11 +39,13 @@ Running `mise run harness-setup` from the main checkout installs the [pinned wor
 
 CI and linked checkouts skip installation. `CHRONO_WORKTREE_TIMER=off mise run harness-setup` skips installation for this invocation only. To disable an installed service, run `mise exec -- chrono-worktree host-maintenance-uninstall --host-root . --label-prefix chrono.worktree` from the main checkout.
 
+During idle cleanup, the worker keeps the offline `target/native-check-bootstrap` symlink, the PR reminder database and its SQLite sidecars in place. A match protects the checkout from removal. Other undeclared files still block preservation. Independent caches keep their existing release and age checks. Remove the in-place rules before downgrading below Worktree 0.6.0.
+
 ### Clean native scratch in linked checkouts
 
 After setup in the primary checkout, run `mise run harness-bind-scratch`. Repeat after changing the selected Host Bootstrap version or installation path. This records only the verified absolute executable path in `.chrono-harness/state/linked-scratch-producer`. The scheduled worker needs no mise lookup. Missing bindings and digest mismatches preserve the scratch directory. Rerun setup and binding in the primary checkout to recover.
 
-Worktree 0.5.0 or later reads the [linked maintenance selection](worktree.json) and runs the [adapter](maintain-linked.sh) on handed-off checkouts with a populated `.chrono-harness` while holding the machine and checkout leases. Host Bootstrap checks legacy scratch in `target/native-checks` first, then current scratch after success. Each requires 86400 seconds after the last write or failure and the producer's ownership, reader and diagnostic checks.
+Worktree 0.6.0 or later reads the [linked maintenance selection](worktree.json) and runs the [adapter](maintain-linked.sh) on handed-off checkouts with a populated `.chrono-harness/state` while holding the machine and checkout leases. Host Bootstrap checks legacy scratch in `target/native-checks` first, then current scratch after success. Each requires 86400 seconds after the last write or failure and the producer's ownership, reader and diagnostic checks.
 
 This host also selects `--cargo-incremental`. The adapter checks `target`, `target/native-cargo`, `target/<number>-<task>` and `.chrono-harness/state/<number>-<task>/target` for Cargo's cache tag and debug lock file. It uses Git and lsof to check tracking and readers. Only single-link rustc objects, pre-LTO bitcode and cache tables in `debug/incremental` qualify after a full day without changes. Links, another checkout, recent writes or an inconclusive reader check prevent cleanup. Build scripts, failure binaries, reports, lock files, shared metadata and other outputs stay in place. Cargo rebuilds missing incremental data on demand. Remove the argument to stop this selection.
 

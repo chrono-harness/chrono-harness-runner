@@ -32,11 +32,13 @@
 
 CI 和关联检出跳过安装。`CHRONO_WORKTREE_TIMER=off mise run harness-setup` 只跳过本次安装。停用已有服务请从主检出执行 `mise exec -- chrono-worktree host-maintenance-uninstall --host-root . --label-prefix chrono.worktree`。
 
+空闲清理会原址保留离线链接 `target/native-check-bootstrap`、PR 提醒库及其 SQLite 伴件。命中时保留整棵工作树。其他未声明的文件仍会阻止保全。独立缓存沿用原有交接和期限条件。降级到 Worktree 0.6.0 之前的版本前，先移除原址保护声明。
+
 ### 清理关联工作树的原生检查暂存
 
 主检出完成安装后，运行 `mise run harness-bind-scratch`。Host Bootstrap 选版或安装位置变化时重新运行。该操作只将核实过的程序绝对路径写入 `.chrono-harness/state/linked-scratch-producer`，定时服务无须调用 mise。缺少绑定或摘要不符时保留原目录。在主检出重新安装并绑定即可恢复。
 
-Worktree 0.5.0 及以上版本读取[维护配置](worktree.json)，持有机器与检出租约时运行[适配脚本](maintain-linked.sh)。仅对已交接且 `.chrono-harness` 非空的检出派发。Host Bootstrap 先处理 `target/native-checks` 的旧格式，成功后处理当前格式。两者都要求距最后写入或失败已满 86400 秒，且通过生产者的归属、读者和诊断交接检查。
+Worktree 0.6.0 及以上版本读取[维护配置](worktree.json)，持有机器与检出租约时运行[适配脚本](maintain-linked.sh)。仅对已交接且 `.chrono-harness/state` 非空的检出派发。Host Bootstrap 先处理 `target/native-checks` 的旧格式，成功后处理当前格式。两者都要求距最后写入或失败已满 86400 秒，且通过生产者的归属、读者和诊断交接检查。
 
 本仓另选 `--cargo-incremental`。适配脚本在 `target`、`target/native-cargo`、`target/<编号>-<任务>` 和 `.chrono-harness/state/<编号>-<任务>/target` 下核对 Cargo 缓存标记和调试构建锁文件，用 Git 与 lsof 核实跟踪及占用情况。仅在 `debug/incremental` 已满一天无改动后回收 rustc 的单链接对象、预链接位码和增量缓存表。遇到符号链接、其他检出、近期写入或占用不明时保留。构建脚本、故障程序、报告、锁文件、共享元数据及其他产物保留原位。Cargo 可按需重建缺失的增量数据。移除该参数即可停止这项选择。
 
