@@ -10,6 +10,8 @@ use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
+#[cfg(verus_keep_ghost)]
 use vstd::vpanic as panic;
 
 #[cfg(not(verus_keep_ghost))]
@@ -46,6 +48,17 @@ fn collection_members_preserve_scope_original_address_and_failure() {
     let complete = |_: &str| -> (out: Result<Option<(String,u64)>,String>)
         ensures out is Ok && out->Ok_0 is Some && out->Ok_0->Some_0.0@ == "new"@ && out->Ok_0->Some_0.1 == 3,
     { Ok(Some(("new".to_string(),3))) };
+    proof {
+        reveal_strlit("");
+        reveal_strlit("member");
+        reveal_strlit("old");
+        reveal_strlit("new");
+        reveal_strlit("collected original digest/length: ");
+        reveal_strlit("collected original digest/length: member");
+        assert(policy::units::byte_prefix(vstd::utf8::encode_utf8("member"@), "".spec_bytes()));
+        assert("old"@ != "new"@);
+        assert("collected original digest/length: "@ + "member"@ =~= "collected original digest/length: member"@);
+    }
     let mismatch = include_member(stored, Ok("member".to_string()), "", complete);
     assert(mismatch is Err && mismatch->Err_0@ == "collected original digest/length: member"@);
 
@@ -74,6 +87,13 @@ fn staging_prefers_the_original_and_observes_collisions_before_enrollment() {
     let reuse = stage_content("upload/", ("old".to_string(),3), Some(imported), no_publish, no_copy);
     assert(reuse is Ok && reuse->Ok_0.storage@ == "import"@);
     let publish = |_: &str, _: &str, _: u64| -> (out: Result<bool,String>) ensures out == Ok::<bool,String>(true), { Ok(true) };
+    proof {
+        reveal_strlit("upload/");
+        reveal_strlit("blobs/");
+        reveal_strlit("old");
+        reveal_strlit("upload/blobs/old");
+        assert("upload/"@ + "blobs/"@ + "old"@ =~= "upload/blobs/old"@);
+    }
     let original = stage_content("upload/", ("old".to_string(),3), None, publish, no_copy);
     assert(original is Ok && original->Ok_0.storage@ == "upload/blobs/old"@ && original->Ok_0.sha256@ == "old"@);
 
