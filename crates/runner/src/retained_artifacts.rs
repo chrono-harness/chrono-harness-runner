@@ -3,6 +3,8 @@
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 #[cfg(verus_keep_ghost)]
 use super::{commands as retention_command, identifiers, units};
@@ -46,7 +48,7 @@ pub mod session;
 verus! {
 pub const SCHEMA: &'static str = "chrono-retained-blob/v1";
 
-#[cfg_attr(not(verus_keep_ghost), derive(Serialize, Deserialize), serde(deny_unknown_fields))]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Serialize, Deserialize), serde(deny_unknown_fields))]
 pub(crate) struct Blob {
     pub schema: String,
     pub storage: String,
@@ -59,7 +61,7 @@ pub(crate) struct Blob {
 pub(crate) fn select_blob<V, D>(entry: Option<(V, bool)>, address: Option<&str>,
     materialize: bool, decode: D) -> (out: Result<Option<Blob>, String>)
     where D: FnOnce(V) -> Result<Blob, String>,
-    requires forall|v: V| entry == Some((v, true)) ==> decode.requires((v,)),
+    requires match entry { Some((v, true)) => decode.requires((v,)), _ => true },
     ensures match entry {
         None => out is Err && out->Err_0@ == "missing original artifact"@ +
             match address { None => Seq::empty(), Some(a) => " "@ + a@ },
@@ -230,6 +232,257 @@ pub(crate) fn resolve_entry<'a, V, D, L>(
     }
     Ok(mapped)
 }
+
+/// Directory admission precedes acquisition, and an existing scope is kept.
+pub(crate) fn include_scope<S, A>(scope: &mut Option<S>, admitted: Result<(), String>, acquire: A)
+    -> (out: Result<(), String>)
+    where A: FnOnce() -> Result<S, String>,
+    requires admitted is Ok && old(scope).is_none() ==> acquire.requires(()),
+    ensures match admitted {
+        Err(error) => out == Err::<(), String>(error) && *final(scope) == *old(scope),
+        Ok(()) => match *old(scope) {
+            Some(_) => out is Ok && *final(scope) == *old(scope),
+            None => match out {
+                Ok(()) => (*final(scope)) is Some && acquire.ensures((), Ok((*final(scope))->Some_0)),
+                Err(error) => (*final(scope)) is None && acquire.ensures((), Err(error)),
+            },
+        },
+    },
+{
+    admitted?;
+    if scope.is_none() {
+        let acquired = acquire();
+        assert(acquire.ensures((), acquired));
+        *scope = Some(acquired?);
+    }
+    Ok(())
+}
+
+/// A reusable member is a completed original in this upload directory with
+/// the exact declared byte identity. Keep its actual address and identity.
+pub(crate) fn include_member<C>(mut stored: Blob, member: Result<String, String>, directory: &str,
+    completed: C) -> (out: Result<Option<((String, u64), Blob)>, String>)
+    where C: FnOnce(&str) -> Result<Option<(String, u64)>, String>,
+    requires forall|path: &str| member is Ok && path@ == member->Ok_0@
+        && units::byte_prefix(path.spec_bytes(), directory.spec_bytes()) ==> #[trigger] completed.requires((path,)),
+    ensures match member {
+        Err(error) => out == Err::<Option<((String, u64), Blob)>, String>(error),
+        Ok(name) => if !units::byte_prefix(vstd::utf8::encode_utf8(name@), directory.spec_bytes()) {
+            out is Ok && out->Ok_0 is None
+        } else {
+            exists|path: &str, observed: Result<Option<(String,u64)>,String>|
+                path@ == name@ && #[trigger] completed.ensures((path,), observed)
+                && match observed {
+                    Err(error) => out is Err && out->Err_0 == error,
+                    Ok(None) => out is Ok && out->Ok_0 is None,
+                    Ok(Some(actual)) => if actual.0@ == stored.sha256@ && actual.1 == stored.length {
+                        out is Ok && out->Ok_0 is Some && out->Ok_0->Some_0.0 == actual
+                            && out->Ok_0->Some_0.1.schema == stored.schema
+                            && out->Ok_0->Some_0.1.storage == name
+                            && out->Ok_0->Some_0.1.sha256 == stored.sha256
+                            && out->Ok_0->Some_0.1.length == stored.length
+                    } else {
+                        out is Err && out->Err_0@ == "collected original digest/length: "@ + name@
+                    },
+                }
+        },
+    },
+{
+    let member = member?;
+    let path = member.as_str();
+    if !units::literal_prefix(path.as_bytes(), directory.as_bytes()) { return Ok(None); }
+    let observed = completed(path);
+    assert(completed.ensures((path,), observed));
+    let Some(actual) = observed? else { return Ok(None); };
+    if !blob_matches(&stored.sha256, stored.length, &actual.0, actual.1) {
+        let mut error = "collected original digest/length: ".to_string();
+        error.push_str(path);
+        return Err(error);
+    }
+    stored.storage = member;
+    Ok(Some((actual, stored)))
+}
+
+pub(crate) fn stage_address(directory: &str, digest: &str) -> (out: String)
+    ensures out@ == directory@ + "blobs/"@ + digest@,
+{
+    let mut storage = directory.to_string();
+    storage.push_str("blobs/");
+    storage.push_str(digest);
+    storage
+}
+
+fn staged_blob(storage: String, sha256: String, length: u64) -> (out: Blob)
+    ensures out.schema@ == "chrono-retained-blob/v1"@ && out.storage == storage
+        && out.sha256 == sha256 && out.length == length,
+{
+    Blob { schema: SCHEMA.to_string(), storage, sha256, length }
+}
+
+pub(crate) fn regular_stage(regular: bool) -> (out: Result<(), String>)
+    ensures if regular { out is Ok } else {
+        out is Err && out->Err_0@ == "original artifact must be a regular file"@
+    },
+{
+    if regular { Ok(()) } else { Err("original artifact must be a regular file".to_string()) }
+}
+
+/// Prefer the completed imported member, then the registered publication.
+/// Only a declined publication may proceed to the native copy.
+pub(crate) fn stage_content<P, F>(directory: &str, identity: (String, u64), existing: Option<Blob>,
+    pending: P, fallback: F) -> (out: Result<Blob, String>)
+    where P: FnOnce(&str, &str, u64) -> Result<bool, String>, F: FnOnce() -> Result<Blob, String>,
+    requires forall|storage: &str, digest: &str| existing is None
+        && storage@ == directory@ + "blobs/"@ + identity.0@ && digest@ == identity.0@
+        ==> #[trigger] pending.requires((storage, digest, identity.1)),
+        forall|storage: &str, digest: &str| existing is None
+        && #[trigger] pending.ensures((storage, digest, identity.1), Ok(false))
+        && storage@ == directory@ + "blobs/"@ + identity.0@ && digest@ == identity.0@
+        ==> fallback.requires(()),
+    ensures match existing {
+        Some(original) => out == Ok::<Blob,String>(original),
+        None => exists|storage: &str, digest: &str, observed: Result<bool,String>|
+            storage@ == directory@ + "blobs/"@ + identity.0@ && digest@ == identity.0@
+            && #[trigger] pending.ensures((storage,digest,identity.1),observed)
+            && match observed {
+                Err(error) => out is Err && out->Err_0 == error,
+                Ok(false) => fallback.ensures((),out),
+                Ok(true) => out is Ok && out->Ok_0.schema@ == "chrono-retained-blob/v1"@
+                    && out->Ok_0.storage@ == storage@ && out->Ok_0.sha256 == identity.0
+                    && out->Ok_0.length == identity.1,
+            },
+    },
+{
+    if let Some(original) = existing { return Ok(original); }
+    let (digest, length) = identity;
+    let storage = stage_address(directory, digest.as_str());
+    let path = storage.as_str();
+    let hash = digest.as_str();
+    let published = pending(path, hash, length);
+    assert(pending.ensures((path, hash, length), published));
+    if published? { Ok(staged_blob(storage, digest, length)) } else { fallback() }
+}
+
+/// The already-present target and a concurrent no-clobber race have distinct
+/// original diagnostics. Only an actual installation creates a new member.
+pub(crate) fn stage_placement<R, I, E, M>(exists: bool, hash: &str, length: u64,
+    read: R, install: I, message: M) -> (out: Result<bool, String>)
+    where R: FnOnce() -> Result<(String,u64), String>, I: FnOnce() -> Result<Option<E>, E>,
+        M: FnOnce(E) -> String,
+    requires exists ==> read.requires(()), !exists ==> install.requires(()),
+        forall|error:E| !exists && #[trigger] install.ensures((),Ok(Some(error))) ==> read.requires(()),
+        forall|error:E| !exists && #[trigger] install.ensures((),Err(error))
+            ==> message.requires((error,)),
+        forall|error:E, actual:(String,u64)| !exists
+            && #[trigger] install.ensures((),Ok(Some(error))) && #[trigger] read.ensures((),Ok(actual))
+            && (actual.0@ != hash@ || actual.1 != length) ==> message.requires((error,)),
+    ensures if exists {
+        exists|observed:Result<(String,u64),String>| #[trigger] read.ensures((),observed)
+            && match observed {
+                Err(error) => out == Err::<bool,String>(error),
+                Ok(actual) => if actual.0@ == hash@ && actual.1 == length { out == Ok::<bool,String>(false) }
+                    else { out is Err && out->Err_0@ == "retained artifact address collision"@ },
+            }
+    } else {
+        exists|attempt:Result<Option<E>,E>| #[trigger] install.ensures((),attempt)
+            && match attempt {
+                Ok(None) => out == Ok::<bool,String>(true),
+                Err(error) => out is Err && message.ensures((error,),out->Err_0),
+                Ok(Some(error)) => exists|observed:Result<(String,u64),String>| #[trigger] read.ensures((),observed)
+                    && match observed {
+                        Err(read_error) => out == Err::<bool,String>(read_error),
+                        Ok(actual) => if actual.0@ == hash@ && actual.1 == length { out == Ok::<bool,String>(false) }
+                            else { out is Err && message.ensures((error,),out->Err_0) },
+                    },
+            }
+    },
+{
+    if exists {
+        let observed = read();
+        assert(read.ensures((),observed));
+        let actual = observed?;
+        if !blob_matches(hash,length,&actual.0,actual.1) {
+            return Err("retained artifact address collision".to_string());
+        }
+        return Ok(false);
+    }
+    let attempt = install();
+    assert(install.ensures((),attempt));
+    match attempt {
+        Ok(None) => Ok(true),
+        Err(error) => {
+            assert(message.requires((error,)));
+            Err(message(error))
+        },
+        Ok(Some(error)) => {
+            let observed = read();
+            assert(read.ensures((),observed));
+            let actual = observed?;
+            if blob_matches(hash,length,&actual.0,actual.1) { Ok(false) }
+            else {
+                assert(message.requires((error,)));
+                Err(message(error))
+            }
+        },
+    }
+}
+
+pub(crate) fn stage_enrollment<A, E>(created: bool, accepts: A, enrolled: E) -> (out: Result<bool,String>)
+    where A: FnOnce() -> bool, E: FnOnce() -> Result<bool,String>,
+    requires created ==> accepts.requires(()), created && accepts.ensures((),true) ==> enrolled.requires(()),
+    ensures if !created { out == Ok::<bool,String>(false) }
+        else { exists|accepted:bool| #[trigger] accepts.ensures((),accepted) && if !accepted {
+            out == Ok::<bool,String>(false)
+        } else { exists|registered:Result<bool,String>| #[trigger] enrolled.ensures((),registered)
+            && match registered { Ok(value) => out == Ok::<bool,String>(!value), Err(error) => out is Err && out->Err_0 == error }
+        } },
+{
+    if !created { return Ok(false); }
+    let accepted = accepts();
+    assert(accepts.ensures((),accepted));
+    if !accepted { return Ok(false); }
+    let registered = enrolled();
+    assert(enrolled.ensures((),registered));
+    Ok(!registered?)
+}
+
+/// Return the original storage key, never the enclosing logical key or the
+/// new staging address. Inline entries do not invoke the staging adapter.
+pub(crate) fn restage_member<S>(decoded: Result<Option<Blob>,String>, stage: S)
+    -> (out: Result<Option<(String,Blob)>,String>)
+    where S: FnOnce(&Blob) -> Result<Blob,String>,
+    requires forall|b:&Blob| decoded is Ok && decoded->Ok_0 is Some && *b == decoded->Ok_0->Some_0
+        ==> #[trigger] stage.requires((b,)),
+    ensures match decoded {
+        Err(error) => out is Err && out->Err_0 == error,
+        Ok(None) => out == Ok::<Option<(String,Blob)>,String>(None),
+        Ok(Some(original)) => exists|b:&Blob, staged:Result<Blob,String>| *b == original
+            && #[trigger] stage.ensures((b,),staged) && match staged {
+                Err(error) => out is Err && out->Err_0 == error,
+                Ok(blob) => if blob.sha256@ == original.sha256@ && blob.length == original.length {
+                    out == Ok::<Option<(String,Blob)>,String>(Some((original.storage,blob)))
+                } else { out is Err && out->Err_0@ == "restaged original artifact identity differs"@ },
+            },
+    },
+{
+    let Some(original) = decoded? else { return Ok(None); };
+    let staged = stage(&original);
+    assert(stage.ensures((&original,),staged));
+    let blob = staged?;
+    if !blob_matches(&original.sha256,original.length,&blob.sha256,blob.length) {
+        return Err("restaged original artifact identity differs".to_string());
+    }
+    Ok(Some((original.storage,blob)))
+}
+
+pub(crate) fn restage_conflict(previous: Option<bool>) -> (out: Result<(),String>)
+    ensures if previous == Some(false) {
+        out is Err && out->Err_0@ == "nested artifact storage conflict"@
+    } else { out is Ok },
+{
+    if previous == Some(false) { Err("nested artifact storage conflict".to_string()) }
+    else { Ok(()) }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -280,7 +533,7 @@ fn leased_target(
 pub struct ArtifactCollection<'a> {
     root: &'a Path,
     directory: &'a str,
-    originals: std::collections::BTreeMap<(String, u64), Value>,
+    originals: std::collections::BTreeMap<(String, u64), Blob>,
     collection_scope: Option<retention::ReadScope>,
 }
 
@@ -304,111 +557,119 @@ impl<'a> ArtifactCollection<'a> {
         )
     }
 
+    // verus-boundary 5b8b265c0a8ee2385a47e3b0af5dfff078c0dd7141a2b1781f01aa3bbf00a35b Bind the held read scope, original JSON rows and completed physical member to include_scope and include_member. Keep the first admitted descriptor for each byte identity.
     pub fn include(
         &mut self,
         imported: &Value,
         transport: &ArtifactTransport,
     ) -> Result<(), String> {
-        self.check_directory()?;
-        if self.collection_scope.is_none() {
-            self.collection_scope = Some(retention::read_scope(self.root)?);
-        }
+        let admitted = self.check_directory();
+        let root = self.root;
+        include_scope(&mut self.collection_scope, admitted, || {
+            retention::read_scope(root)
+        })?;
         let originals = imported
             .as_object()
             .ok_or("original artifact map missing")?;
         for (source, value) in originals {
             let stored = descriptor(value)?;
-            let member = storage_path(source, Some(transport))?;
-            if !member.starts_with(self.directory) {
-                continue;
+            if let Some((identity, original)) = include_member(
+                stored,
+                storage_path(source, Some(transport)),
+                self.directory,
+                |path| retention::completed_member_identity(root, path),
+            )? {
+                self.originals.entry(identity).or_insert(original);
             }
-            let Some(actual) = retention::completed_member_identity(self.root, &member)? else {
-                continue;
-            };
-            if !blob_matches(&stored.sha256, stored.length, &actual.0, actual.1) {
-                return Err(format!("collected original digest/length: {member}"));
-            }
-            self.originals.entry(actual).or_insert_with(||
-                json!({"schema":SCHEMA,"storage":member,"sha256":stored.sha256,"length":stored.length}));
         }
         Ok(())
     }
     /// Stream into the declared upload root, retaining content identity and deduplicating original bytes.
+    // verus-boundary aa9eceebbd28142dee1713a17b2d320cdda01b48c6ddbe8f5a349ed6555ca901 Serialize the typed descriptor returned for the exact supplied input.
     pub fn stage(&self, input: &Path) -> Result<Value, String> {
+        self.stage_blob(input).map(|blob| json!(blob))
+    }
+
+    // verus-boundary c0b1616454e18c2d41c46f65660d232ad183095174ba2cc00e262d449ac0fa97 Hold the read scope and source guard through stage_content. Bind the native no-clobber observation and enrollment to stage_placement and stage_enrollment.
+    fn stage_blob(&self, input: &Path) -> Result<Blob, String> {
         self.check_directory()?;
         let root = self.root;
         let _activity = retention::read_scope(root)?;
         let directory = self.directory;
         let dir = no_symlink_parents(root, &format!("{directory}blobs"))?;
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        if !fs::symlink_metadata(input)
-            .map_err(|e| e.to_string())?
-            .is_file()
-        {
-            return Err("original artifact must be a regular file".into());
-        }
+        regular_stage(
+            fs::symlink_metadata(input)
+                .map_err(|e| e.to_string())?
+                .is_file(),
+        )?;
         let relative = input.strip_prefix(root).ok().and_then(|p| p.to_str());
         let _input = relative
             .map(|p| retention::read_guard(root, p))
             .transpose()?
             .flatten();
         let identity = file_identity(input)?;
-        if let Some(original) = self.originals.get(&identity) {
-            return Ok(original.clone());
-        }
-        let (expected, length) = identity;
-        let storage = format!("{directory}blobs/{expected}");
-        if retention::publish_pending_file(
-            root,
-            "check-original",
-            &storage,
-            input,
-            &expected,
-            length,
-            json!({"kind":"retained-blob","sha256":expected,"length":length}),
-        )? {
-            return Ok(
-                json!({"schema":SCHEMA,"storage":storage,"sha256":expected,"length":length}),
-            );
-        }
-        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
-        let (sha256, length) =
-            copy_hashed(fs::File::open(input).map_err(|e| e.to_string())?, &mut tmp)?;
-        let storage = format!("{directory}blobs/{sha256}");
-        let output = no_symlink_parents(root, &storage)?;
-        let mut created = false;
-        if output.exists() {
-            if file_identity(&output)? != (sha256.clone(), length) {
-                return Err("retained artifact address collision".into());
-            }
-        } else if let Err(e) = tmp.persist_noclobber(&output) {
-            if e.error.kind() != std::io::ErrorKind::AlreadyExists
-                || file_identity(&output)? != (sha256.clone(), length)
-            {
-                return Err(e.to_string());
-            }
-        } else {
-            created = true;
-        }
-        if let Some(inventory) = retention::Inventory::adopted(root)? {
-            if created
-                && inventory.accepts("check-original", &storage)
-                && !inventory.enrolled(&storage)?
-            {
-                let publication = inventory.begin(
+        let original = self.originals.get(&identity).cloned();
+        stage_content(
+            directory,
+            identity,
+            original,
+            |storage, expected, length| {
+                retention::publish_pending_file(
+                    root,
                     "check-original",
-                    &storage,
-                    json!({"publication":"staged","original_sha256":sha256,"length":length}),
+                    storage,
+                    input,
+                    expected,
+                    length,
+                    json!({"kind":"retained-blob","sha256":expected,"length":length}),
+                )
+            },
+            || {
+                let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+                let (sha256, length) =
+                    copy_hashed(fs::File::open(input).map_err(|e| e.to_string())?, &mut tmp)?;
+                let storage = stage_address(directory, &sha256);
+                let output = no_symlink_parents(root, &storage)?;
+                let exists = output.exists();
+                let created = stage_placement(
+                    exists,
+                    &sha256,
+                    length,
+                    || file_identity(&output),
+                    || match tmp.persist_noclobber(&output) {
+                        Ok(_) => Ok(None),
+                        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                            Ok(Some(error))
+                        }
+                        Err(error) => Err(error),
+                    },
+                    |error| error.to_string(),
                 )?;
-                publication
-                    .complete(json!({"kind":"retained-blob","sha256":sha256,"length":length}))?;
-            }
-        }
-        Ok(json!({"schema":SCHEMA,"storage":storage,"sha256":sha256,"length":length}))
+                if let Some(inventory) = retention::Inventory::adopted(root)? {
+                    if stage_enrollment(
+                        created,
+                        || inventory.accepts("check-original", &storage),
+                        || inventory.enrolled(&storage),
+                    )? {
+                        let publication = inventory.begin(
+                            "check-original",
+                            &storage,
+                            json!({"publication":"staged","original_sha256":sha256,"length":length}),
+                        )?;
+                        publication.complete(
+                            json!({"kind":"retained-blob","sha256":sha256,"length":length}),
+                        )?;
+                    }
+                }
+                Ok(staged_blob(storage, sha256, length))
+            },
+        )
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b2f95c0e68814ca4dd088e484ed4c1be93b53fa2bf2590f95b6174207a205287 Stage the exact input in a fresh collection for the supplied root and directory.
 pub fn stage(root: &Path, input: &Path, directory: &str) -> Result<Value, String> {
     ArtifactCollection::new(root, directory).stage(input)
 }
@@ -473,6 +734,7 @@ pub fn bytes(
 }
 /// Retain every external reference under a new upload root, keyed by its original storage address.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary fcf0b9001b6e3091d6253e69d2fecbe203e2c35d0aa3dc9db2c9a4b16ee54766 Restage the supplied original map and transport in a fresh collection for the supplied root and directory.
 pub fn restage(
     root: &Path,
     artifacts: &Value,
@@ -484,6 +746,7 @@ pub fn restage(
 
 #[cfg(not(verus_keep_ghost))]
 impl ArtifactCollection<'_> {
+    // verus-boundary 2ef35ee423fd89bb7fd1eac7e48448fa28e731cba2c65263eb7843943d4c5600 Walk original JSON rows in map order. Bind each descriptor to the staged source selected by target, then insert restage_member's original storage key and reject conflicts.
     pub fn restage(
         &self,
         artifacts: &Value,
@@ -495,19 +758,16 @@ impl ArtifactCollection<'_> {
             .ok_or("original artifact map missing")?
             .values()
         {
-            let Some(b) = blob_entry(Some(a), None, false)? else {
+            let Some((storage, staged)) =
+                restage_member(blob_entry(Some(a), None, false), |blob| {
+                    self.stage_blob(&target(self.root, blob, transport)?)
+                })?
+            else {
                 continue;
             };
-            let staged = self.stage(&target(self.root, &b, transport)?)?;
-            if staged["sha256"] != b.sha256 || staged["length"] != b.length {
-                return Err("restaged original artifact identity differs".into());
-            }
-            if closure
-                .insert(b.storage, staged.clone())
-                .is_some_and(|v| v != staged)
-            {
-                return Err("nested artifact storage conflict".into());
-            }
+            let staged = json!(staged);
+            let previous = closure.insert(storage, staged.clone());
+            restage_conflict(previous.map(|value| value == staged))?;
         }
         Ok(Value::Object(closure))
     }
