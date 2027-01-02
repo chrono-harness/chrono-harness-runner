@@ -402,12 +402,24 @@ fn facts_use_the_bound_version_for_selected_features_and_preserve_command_failur
     assert_eq!(observed["processes"][1]["stderr"], "mock Git error");
     let failed = h.open().err().unwrap();
     assert!(!failed.message.contains("minimum"));
+    let opening = &failed.observation;
+    assert_eq!(
+        opening["binding"]["sha256"],
+        sha256(&fs::read(&h.tool).unwrap())
+    );
+    let records = opening["processes"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    let process = chrono_harness::full::expand_process(&records[0]).unwrap();
+    assert_eq!(process["exit_code"], 17);
+    assert_eq!(process["stderr"], "mock Git error");
+    assert_eq!(process["stdout_bytes"], json!([]));
     respond(0, "git version 2.39.5 (Apple Git-154)\n");
     h.config["tools"][0]["version_requirements"][0]["minimum"] = json!("2.40.0");
     let failed = h.open().err().unwrap();
     for field in ["facts_git", "batch", "2.40.0", "2.39.5"] {
         assert!(failed.message.contains(field), "{}", failed.message);
     }
+    assert_eq!(failed.observation["processes"][0]["exit_code"], 0);
     h.config["tools"][0]["expected_version"] = json!("git version 2.39.5 (Apple Git-154)");
     assert!(h.open().is_err());
 }
@@ -2384,6 +2396,61 @@ fn removed_large_object_keeps_fixed_bytes_out_of_request_and_checks_the_material
     let failed = observation["processes"].as_array().unwrap().last().unwrap();
     assert_eq!(failed["stderr_sha256"], sha256(b"original unpack error"));
     assert_eq!(failed["stdout_sha256"], sha256(b"original partial"));
+}
+
+#[test]
+fn snapshot_metadata_parses_before_count_and_retains_its_failed_read() {
+    if !git_fixture::isolated("snapshot_metadata_parses_before_count_and_retains_its_failed_read") {
+        return;
+    }
+    let h = Host::new(json!({"mode":"batch-response","phase":"--batch-check"}));
+    h.save();
+    fs::write(h.root.join("payload"), b"original").unwrap();
+    let commit = commit(&h);
+    let reader = h.open().unwrap();
+    reader.verify_oid(&h.root, &commit).unwrap();
+    let tree = reader.tree(&h.root, &commit).unwrap();
+    let entry = &tree[&chrono_harness::facts::TreePath::from_text("payload")];
+    let row = format!("{} blob 8\n", entry.oid);
+    fs::remove_file(h.root.join("payload")).unwrap();
+    let cases = [
+        (format!("bad\n{row}{row}"), "expected exact blob metadata"),
+        (
+            format!("{row}{row}"),
+            "invalid snapshot object metadata count",
+        ),
+        (format!("{row}{row}bad\n"), "expected exact blob metadata"),
+    ];
+    for (input, expected) in cases {
+        fs::write(h.root.join("response"), &input).unwrap();
+        let before = processes(&reader);
+        let dest = tempfile::tempdir().unwrap();
+        let error = reader
+            .export_limited(&h.root, &commit, &tree, dest.path(), u64::MAX)
+            .unwrap_err();
+        let report: Value =
+            serde_json::from_str(error.strip_prefix("E_GIT_FACTS: ").unwrap()).unwrap();
+        assert_eq!(report["message"], expected);
+        let originals = expanded_observation(&reader);
+        let calls = &originals["processes"].as_array().unwrap()[before..];
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]["argv"].as_array().unwrap().last(),
+            Some(&json!("--batch-check"))
+        );
+        assert_eq!(calls[0]["stdout_bytes"], json!(input.as_bytes()));
+        assert_eq!(
+            calls[0]["stdin_sha256"],
+            sha256(format!("{}\n", entry.oid).as_bytes())
+        );
+        assert!(!dest.path().join("payload").exists());
+    }
+    fs::remove_file(h.root.join("response")).unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    reader
+        .export_limited(&h.root, &commit, &tree, dest.path(), u64::MAX)
+        .unwrap();
+    assert_eq!(fs::read(dest.path().join("payload")).unwrap(), b"original");
 }
 
 #[test]

@@ -5356,6 +5356,102 @@ fn offline_consumers_resolve_findings_against_the_recorded_request() {
 
 #[test]
 #[cfg(not(verus_keep_ghost))]
+fn offline_consumers_bind_both_git_references_and_keep_the_first_error() {
+    use chrono_harness::full::{
+        REQUEST_GIT_PROCESS, compact_process, retained_judges, validate_execution,
+    };
+
+    let (root, mut request, binding) = fixture(value!({}));
+    request.base.root = fs::canonicalize(root.path()).unwrap();
+    request.candidate.root = request.base.root.clone();
+    let spec = chrono_harness::CommandSpec {
+        program: PROCESS_FIXTURE.into(),
+        args: vec!["retained".into(), "normal".into()],
+        env: [("PATH".into(), "fixture".into())].into_iter().collect(),
+        timeout_seconds: FIXTURE_TIMEOUT_SECONDS,
+        output_limit_bytes: 4096,
+    };
+    let observed = chrono_harness::run_process(&request.candidate.root, &spec, &[]).unwrap();
+    assert_eq!(observed.exit_code, 0);
+    let original = compact_process(&value!(observed)).unwrap();
+    let mut process = original.clone();
+    let row = process.as_object_mut().unwrap();
+    row.remove("environment");
+    row.remove("stdout_zlib_hex");
+    process["environment_from_request"] = value!(0);
+    process["stdout_from_request"] = value!(0);
+    process["encoding"] = value!(REQUEST_GIT_PROCESS);
+
+    let bindings = std::slice::from_ref(&binding);
+    let run = |environment_allowed: bool, process: serde_json::Value| {
+        let mut request = request.clone();
+        request.observations = value!({
+            "environment":{"effective":{}},
+            "git_process_encoding":REQUEST_GIT_PROCESS,
+            "git_environment_from_request":environment_allowed,
+            "git_facts":{"processes":[original]}
+        });
+        fs::write(
+            root.path().join("judge-case.json"),
+            value!({
+                "fields":{"outputs":{"git_facts":{"processes":[process]}}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let template = chrono_harness::full::judge_request(&request, &binding, &[]).unwrap();
+        let (status, records) = chrono_harness::full::execute(
+            &template,
+            bindings,
+            &Default::default(),
+            FIXTURE_TIMEOUT_SECONDS,
+            16384,
+        )
+        .unwrap();
+        assert_eq!(status, wire::Status::Pass);
+        assert_eq!(
+            records[0]["response"]["outputs"]["git_facts"]["processes"][0],
+            process
+        );
+        [
+            validate_execution(&template, bindings, &status, &records),
+            retained_judges(&template, bindings, &records).map(|_| ()),
+        ]
+    };
+    for result in run(true, process.clone()) {
+        result.unwrap();
+    }
+    let mut bad = process.clone();
+    bad["stdout_from_request"] = value!(1);
+    for result in run(false, bad.clone()) {
+        assert!(
+            result
+                .unwrap_err()
+                .ends_with("Git process refers outside the admitted request")
+        );
+    }
+    for result in run(true, bad.clone()) {
+        assert!(
+            result
+                .unwrap_err()
+                .ends_with("unknown request Git stdout source")
+        );
+    }
+    bad["environment"] = serde_json::Value::Null;
+    for result in run(true, bad) {
+        assert!(
+            result
+                .unwrap_err()
+                .ends_with("conflicting request Git environment source")
+        );
+    }
+    for result in run(true, process) {
+        result.unwrap();
+    }
+}
+
+#[test]
+#[cfg(not(verus_keep_ghost))]
 fn registry_finding_uses_the_selected_fixed_git_blob_and_its_recorded_bytes() {
     use sha1::{Digest, Sha1};
     let (_root, mut request, binding) = pointer_fixture();
