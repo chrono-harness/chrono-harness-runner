@@ -402,12 +402,24 @@ fn facts_use_the_bound_version_for_selected_features_and_preserve_command_failur
     assert_eq!(observed["processes"][1]["stderr"], "mock Git error");
     let failed = h.open().err().unwrap();
     assert!(!failed.message.contains("minimum"));
+    let opening = &failed.observation;
+    assert_eq!(
+        opening["binding"]["sha256"],
+        sha256(&fs::read(&h.tool).unwrap())
+    );
+    let records = opening["processes"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    let process = chrono_harness::full::expand_process(&records[0]).unwrap();
+    assert_eq!(process["exit_code"], 17);
+    assert_eq!(process["stderr"], "mock Git error");
+    assert_eq!(process["stdout_bytes"], json!([]));
     respond(0, "git version 2.39.5 (Apple Git-154)\n");
     h.config["tools"][0]["version_requirements"][0]["minimum"] = json!("2.40.0");
     let failed = h.open().err().unwrap();
     for field in ["facts_git", "batch", "2.40.0", "2.39.5"] {
         assert!(failed.message.contains(field), "{}", failed.message);
     }
+    assert_eq!(failed.observation["processes"][0]["exit_code"], 0);
     h.config["tools"][0]["expected_version"] = json!("git version 2.39.5 (Apple Git-154)");
     assert!(h.open().is_err());
 }

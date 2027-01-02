@@ -253,6 +253,51 @@ fn sharing_requires_the_complete_retained_observation() {
     expect_status_true(streams::retained_response(Some("warn"), None).is_none());
 }
 
+#[cfg(verus_keep_ghost)]
+fn request_reference_preserves_first_source_and_first_error() {
+    let mut entries = std::collections::BTreeMap::new();
+    let key = "digest".to_string();
+    streams::retain_first(&mut entries,key.clone(),|| -> (out:usize) ensures out==7, {7});
+    streams::retain_first(&mut entries,key.clone(),|| -> usize requires false, {panic!();});
+    assert(entries@.contains_key(key) && entries@[key]==7);
+
+    let invalid = streams::reference_index(true,false,Some(None));
+    assert(invalid is Err && invalid->Err_0@ == "invalid request Git environment source"@);
+    let no_digest = |_: &u8| -> Result<bool,String> requires false, {panic!();};
+    let conflict = streams::restore_environment(Some(Some((&7u8,false))),true,no_digest);
+    assert(conflict is Err && conflict->Err_0@ == "conflicting request Git environment source"@);
+    let no_read = |_: &u8| -> Result<(),String> requires false, {panic!();};
+    let denied = streams::validate_reference(true,true,true,true,false,&7u8,no_read);
+    assert(denied is Err && denied->Err_0@ == "Git process refers outside the admitted request"@);
+    let original = streams::restore_references(7u8,
+        |_:u8| -> (out:Result<u8,String>) ensures out is Err && out->Err_0@=="original environment"@,
+        {Err("original environment".to_string())},
+        |_:u8| -> Result<u8,String> requires false, {panic!();});
+    assert(original is Err && original->Err_0@=="original environment"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn opening_and_snapshot_preserve_actual_observation_before_the_first_error() {
+    use policy::acquired_blobs::{complete_opening,snapshot_parse,snapshot_external};
+    let invoked = |s:u8, _:Vec<String>| -> (r:(u8,Result<u8,String>)) requires s==7,
+        ensures r.0==8 && r.1 is Err && r.1->Err_0@=="original command error"@,
+        {(8,Err("original command error".to_string()))};
+    let observe = |s:u8| -> (out:u8) requires s==8, ensures out==9, {9};
+    let check = |s:u8,_:u8| -> (out:Result<u8,String>) requires false,
+        ensures out is Ok ==> out->Ok_0==s, {panic!();};
+    let refused = complete_opening(7u8,vec![],invoked,observe,check);
+    assert(refused is Err && refused->Err_0@=="original command error"@);
+    let parse = |_:&str| -> (out:Result<u8,String>) ensures out is Err && out->Err_0@=="bad original row"@,
+        {Err("bad original row".to_string())};
+    let parsed = snapshot_parse(&["bad"],2,parse);
+    assert(parsed is Err && parsed->Err_0@=="bad original row"@);
+    let no_scratch = |_:u8| -> Result<u8,String> requires false, {panic!();};
+    let fail = snapshot_external(7u8,
+        |_:u8| -> (out:Result<u8,String>) ensures out is Err && out->Err_0@=="inline failure"@,
+        {Err("inline failure".to_string())},1,no_scratch);
+    assert(fail is Err && fail->Err_0@=="inline failure"@);
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn judge_delivery_keeps_admitted_outputs_and_the_first_error() {
     let evaluator = |limits: u8, input: u8, outputs: &u8| -> (out: Result<u8, String>)

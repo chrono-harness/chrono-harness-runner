@@ -1,5 +1,5 @@
 //! Candidate-owned Git binding. Does not infer Git's delegated input closure.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
@@ -8,6 +8,735 @@ use vstd::prelude::*;
 use vstd::std_specs::{btree::btree_map_inv, iter::IteratorSpec};
 
 verus! {
+struct ReaderSeed<B,P,R,T> {
+    bound: Option<B>,
+    processes: Vec<P>,
+    verify_registry_batches: bool,
+    blobs: BTreeMap<(String,String),R>,
+    trees: BTreeMap<String,T>,
+    verified_oids: BTreeSet<String>,
+}
+
+fn reader_seed<B,P,R,T>(bound: Option<B>) -> (out:ReaderSeed<B,P,R,T>)
+    ensures out.bound == bound, out.processes@.len() == 0, !out.verify_registry_batches,
+        out.blobs@.dom() == Set::<(String,String)>::empty(),
+        out.trees@.dom() == Set::<String>::empty(), out.verified_oids@ == Set::<String>::empty(),
+{
+    ReaderSeed {
+        bound,
+        processes: Vec::new(),
+        verify_registry_batches: false,
+        blobs: BTreeMap::new(),
+        trees: BTreeMap::new(),
+        verified_oids: BTreeSet::new(),
+    }
+}
+pub(crate) fn observe_bound<'a, B, V, F>(bound: Option<&'a B>, absent: V, observe: F) -> (out: V)
+    where F: FnOnce(&'a B)->V,
+    requires bound is Some ==> observe.requires((bound->Some_0,)),
+    ensures match bound { None => out == absent, Some(value) => observe.ensures((value,),out) },
+{
+    match bound { None => absent, Some(value) => observe(value) }
+}
+
+pub(crate) fn record_bound<V, S, Observe, Put>(bound: bool, response: S, observe: Observe, put: Put)
+    -> (out: S)
+    where Observe: FnOnce()->V, Put: FnOnce(S,&'static str,V)->S,
+    requires bound ==> observe.requires(()),
+        forall|value:V| bound && #[trigger] observe.ensures((),value) ==> put.requires((response,"git_facts",value)),
+    ensures if !bound { out == response } else {
+        exists|value:V| #[trigger] observe.ensures((),value) && put.ensures((response,"git_facts",value),out)
+    },
+{
+    if !bound { return response; }
+    let value = observe();
+    put(response,"git_facts",value)
+}
+
+pub(crate) fn map_observations<'a, R:'a, V, F>(rows: &'a [R], observe: F) -> (out: Vec<V>)
+    where F: Fn(&'a R)->V,
+    requires forall|i:int| 0 <= i < rows.len() ==> observe.requires((&rows@[i],)),
+    ensures out@.len() == rows@.len(), forall|i:int| 0 <= i < rows.len()
+        ==> #[trigger] observe.ensures((&rows@[i],),out@[i]),
+{
+    let mut result = Vec::with_capacity(rows.len());
+    while result.len() < rows.len()
+        invariant result.len() <= rows.len(),
+            forall|i:int| 0 <= i < rows.len() ==> observe.requires((&rows@[i],)),
+            forall|i:int| 0 <= i < result.len() ==> #[trigger] observe.ensures((&rows@[i],),result@[i]),
+        decreases rows.len()-result.len(),
+    {
+        let index = result.len();
+        let value = observe(&rows[index]);
+        result.push(value);
+    }
+    result
+}
+
+pub(crate) fn optional_observation<S,V,F>(state: S, key: &'static str, value: Option<V>, write: F)
+    -> (out: S)
+    where F: FnOnce(S,&'static str,V)->S,
+    requires value is Some ==> write.requires((state,key,value->Some_0)),
+    ensures match value { None => out == state, Some(v) => write.ensures((state,key,v),out) },
+{
+    match value { None => state, Some(v) => write(state,key,v) }
+}
+
+pub(crate) fn observed_error<'a,V,F,G>(message: &'a str, observe:F, render:G) -> (out:String)
+    where F:FnOnce()->V, G:FnOnce(&'a str,V)->String,
+    requires observe.requires(()),
+        forall|value:V| #[trigger] observe.ensures((),value) ==> render.requires((message,value)),
+    ensures exists|value:V| #[trigger] observe.ensures((),value) && render.ensures((message,value),out),
+{
+    let value = observe();
+    render(message,value)
+}
+
+pub(crate) fn open_config<'a,R,S,F>(root: R, config: &'a str, protection: bool, open:F)
+    -> (out:Result<S,String>)
+    where F:FnOnce(R,&'a str,bool)->Result<S,String>,
+    requires open.requires((root,config,protection)),
+    ensures open.ensures((root,config,protection),out),
+{
+    open(root,config,protection)
+}
+
+pub(crate) fn opening_result<S,V,F>(initial:V, open:F) -> (out:Result<S,(String,V)>)
+    where F:FnOnce(V)->(V,Result<S,String>),
+    requires open.requires((initial,)),
+    ensures exists|observed:V,result:Result<S,String>| #[trigger] open.ensures((initial,),(observed,result))
+        && match result { Ok(reader) => out == Ok::<S,(String,V)>(reader),
+            Err(e) => out == Err::<S,(String,V)>((e,observed)) },
+{
+    let (observed,result) = open(initial);
+    match result { Ok(reader) => Ok(reader), Err(e) => Err((e,observed)) }
+}
+
+/// An opening may record the process result even when its command failed.
+/// The version decoder is reachable only after that observation.
+pub(crate) fn complete_opening<S, B, Invoke, Observe, Check>(
+    reader: S, argv: Vec<String>, invoke: Invoke, observe: Observe, check: Check
+) -> (out: Result<S,String>)
+    where Invoke: FnOnce(S,Vec<String>)->(S,Result<B,String>),
+        Observe: FnOnce(S)->S, Check: FnOnce(S,B)->Result<S,String>,
+    requires invoke.requires((reader,argv)),
+        forall|invoked:S, result:Result<B,String>| #[trigger] invoke.ensures((reader,argv),(invoked,result))
+            ==> observe.requires((invoked,)),
+        forall|invoked:S, after:S, bytes:B| #[trigger] observe.ensures((invoked,),after)
+            && #[trigger] invoke.ensures((reader,argv),(invoked,Ok::<B,String>(bytes)))
+            ==> check.requires((after,bytes)),
+        forall|s:S,b:B,checked:S| #[trigger] check.ensures((s,b),Ok::<S,String>(checked))
+            ==> checked == s,
+    ensures exists|invoked:S, after:S, original:Result<B,String>|
+        #[trigger] observe.ensures((invoked,),after) && #[trigger] invoke.ensures((reader,argv),(invoked,original))
+        && opening_outcome(after,original,check,out),
+{
+    let (invoked,result) = invoke(reader,argv);
+    let after = observe(invoked);
+    assert(observe.ensures((invoked,),after));
+    assert(invoke.ensures((reader,argv),(invoked,result)));
+    let ghost original = result;
+    let ghost observed = after;
+    let out = match result {
+        Err(error) => {
+            let out = Err(error);
+            assert(original == Err::<B,String>(error));
+            assert(opening_outcome(observed,original,check,out));
+            out
+        },
+        Ok(bytes) => {
+            assert(original == Ok::<B,String>(bytes));
+            let out = check(after,bytes);
+            assert(check.ensures((after,bytes),out));
+            assert(out is Ok ==> out->Ok_0==after);
+            assert(opening_outcome(observed,original,check,out));
+            out
+        },
+    };
+    assert(opening_outcome(observed,original,check,out));
+    assert(exists|i:S,a:S,original:Result<B,String>|
+        #[trigger] observe.ensures((i,),a) && #[trigger] invoke.ensures((reader,argv),(i,original))
+        && opening_outcome(a,original,check,out)) by {
+        assert(observe.ensures((invoked,),after));
+        assert(invoke.ensures((reader,argv),(invoked,result)));
+    }
+    out
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn opening_outcome<S,B,F:FnOnce(S,B)->Result<S,String>>(
+    after: S, original:Result<B,String>, check:F, out:Result<S,String>,
+) -> bool {
+    match original {
+        Err(error) => out == Err::<S,String>(error),
+        Ok(bytes) => check.ensures((after,bytes),out) && (out is Ok ==> out->Ok_0==after),
+    }
+}
+
+pub(crate) fn choose_open<T, E, Read, Historic, Current>(
+    read: Read, historic: Historic, current: Current
+) -> (out: Result<T,String>)
+    where Read: FnOnce()->Result<(E,bool),String>, Historic:FnOnce()->T,
+        Current: FnOnce(E)->Result<T,String>,
+    requires read.requires(()),
+        forall|config:E,legacy:bool|
+            #[trigger] read.ensures((),Ok::<(E,bool),String>((config,legacy))) ==>
+                if legacy { historic.requires(()) }
+                else { current.requires((config,)) },
+    ensures (out is Err && read.ensures((),Err::<(E,bool),String>(out->Err_0)))
+        || exists|config:E,legacy:bool|
+            #[trigger] read.ensures((),Ok::<(E,bool),String>((config,legacy)))
+            && if legacy {
+                out is Ok && historic.ensures((),out->Ok_0)
+            } else { current.ensures((config,),out) },
+{
+    let original = read();
+    let (config, legacy) = original?;
+    assert(read.ensures((),Ok::<(E,bool),String>((config,legacy))));
+    if legacy {
+        Ok(historic())
+    } else {
+        current(config)
+    }
+}
+
+pub(crate) fn inherited_value<F,G>(credential:bool, observed:bool, original:F, ambient:G)
+    -> (out:Result<Option<String>,String>)
+    where F:FnOnce()->Result<Option<String>,String>, G:FnOnce()->Result<Option<String>,String>,
+    requires !credential && observed ==> original.requires(()),
+        !credential && !observed ==> ambient.requires(()),
+    ensures if credential {out==Ok::<Option<String>,String>(None)}
+        else if observed {original.ensures((),out)} else {ambient.ensures((),out)},
+{
+    if credential {Ok(None)} else if observed {original()} else {ambient()}
+}
+
+pub(crate) fn selected_value<T,F,D>(selected:bool, read:F, absent:D) -> (out:Result<T,String>)
+    where F:FnOnce()->Result<T,String>, D:FnOnce()->T,
+    requires if selected {read.requires(())} else {absent.requires(())},
+    ensures if selected {read.ensures((),out)} else {out is Ok && absent.ensures((),out->Ok_0)},
+{
+    if selected {read()} else {Ok(absent())}
+}
+
+pub(crate) fn prefix_open_error<F>(error:String,prefixed:bool,render:F) -> (out:String)
+    where F:FnOnce(String)->String,
+    requires !prefixed ==> render.requires((error,)),
+    ensures if prefixed {out==error} else {render.ensures((error,),out)},
+{
+    if prefixed {error} else {render(error)}
+}
+
+pub(crate) fn inherited_row<S,F,G>(state:S,key:&str,value:Option<String>,insert:F,effective:G)
+    -> (out:Result<S,String>)
+    where F:FnOnce(S,&str,&Option<String>)->(S,bool), G:FnOnce(S,&str,String)->S,
+    requires insert.requires((state,key,&value)),
+        forall|next:S| value is Some && #[trigger] insert.ensures((state,key,&value),(next,false))
+            ==> effective.requires((next,key,value->Some_0)),
+    ensures exists|s:S,duplicate:bool| #[trigger] insert.ensures((state,key,&value),(s,duplicate))
+        && if duplicate {out is Err && out->Err_0@=="duplicate inherited variable"@}
+            else {
+                match value {None=>out==Ok::<S,String>(s),
+                    Some(v)=>out is Ok && effective.ensures((s,key,v),out->Ok_0)}
+            },
+{
+    let (state,duplicate)=insert(state,key,&value);
+    if duplicate {return Err("duplicate inherited variable".to_string());}
+    match value {None=>Ok(state),Some(value)=>Ok(effective(state,key,value))}
+}
+
+pub(crate) fn admitted_environment<F>(mismatched:bool, redirected:F)
+    -> (out:Result<(),Option<&'static str>>)
+    where F:Fn(&'static str)->bool,
+    requires !mismatched ==> redirected.requires(("GIT_DIR",))
+        && (redirected.ensures(("GIT_DIR",),false) ==> redirected.requires(("GIT_WORK_TREE",)))
+        && (redirected.ensures(("GIT_DIR",),false) && redirected.ensures(("GIT_WORK_TREE",),false)
+            ==> redirected.requires(("GIT_INDEX_FILE",))),
+    ensures if mismatched {out==Err::<(),Option<&str>>(None)} else {
+        (redirected.ensures(("GIT_DIR",),true) && out==Err::<(),Option<&str>>(Some("GIT_DIR")))
+        || (redirected.ensures(("GIT_DIR",),false) && (
+            (redirected.ensures(("GIT_WORK_TREE",),true) && out==Err::<(),Option<&str>>(Some("GIT_WORK_TREE")))
+            || (redirected.ensures(("GIT_WORK_TREE",),false) && (
+                (redirected.ensures(("GIT_INDEX_FILE",),true) && out==Err::<(),Option<&str>>(Some("GIT_INDEX_FILE")))
+                || (redirected.ensures(("GIT_INDEX_FILE",),false) && out==Ok::<(),Option<&str>>(()))
+            ))
+        ))
+    },
+{
+    if mismatched {return Err(None);}
+    if redirected("GIT_DIR") {return Err(Some("GIT_DIR"));}
+    if redirected("GIT_WORK_TREE") {return Err(Some("GIT_WORK_TREE"));}
+    if redirected("GIT_INDEX_FILE") {return Err(Some("GIT_INDEX_FILE"));}
+    Ok(())
+}
+
+pub(crate) fn fact_program(path_program:bool,path_present:bool)->(out:Result<(),&'static str>)
+    ensures out==if !path_program && !path_present {Err("facts_git requires declared PATH for tool resolution")} else {Ok(())},
+{
+    if !path_program && !path_present {Err("facts_git requires declared PATH for tool resolution")} else {Ok(())}
+}
+
+pub(crate) fn fact_limits(timeout:Option<u64>,limit:Option<u64>)->(out:Result<(u64,usize),&'static str>)
+    ensures match timeout {
+        Some(t) if t>0 => match limit {
+            Some(n) if 0<n<=67108864 => out==Ok::<(u64,usize),&str>((t,n as usize)),
+            _=>out==Err::<(u64,usize),&str>("invalid facts output bound"),
+        },
+        _=>out==Err::<(u64,usize),&str>("invalid facts timeout"),
+    },
+{
+    let timeout=match timeout {Some(t) if t>0=>t,_=>return Err("invalid facts timeout")};
+    match limit {Some(n) if n>0 && n<=64*1024*1024=>Ok((timeout,n as usize)),_=>Err("invalid facts output bound")}
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn location_selected<'a,P,F:FnOnce(&'a str)->Result<P,String>,D:FnOnce(&'a P)->P>(
+    input:Option<&'a str>,selected:&'a P,locate:F,fallback:D,p:P,
+) -> bool {
+    if input is Some {locate.ensures((input->Some_0,),Ok::<P,String>(p))}
+        else {fallback.ensures((selected,),p) && p==*selected}
+}
+
+pub(crate) fn git_location<'a,P,R,F,G,H,D>(selected: &'a P, input: Option<&'a str>,
+    locate:F, fallback:D, canonical:G, same:H) -> (out:Result<P,String>)
+    where F:FnOnce(&'a str)->Result<P,String>, D:FnOnce(&'a P)->P,
+        G:Fn(&P)->Result<R,String>, H:FnOnce(R,R)->bool,
+    requires input is Some ==> locate.requires((input->Some_0,)),
+        input is None ==> fallback.requires((selected,)),
+        forall|p:P| input is None && #[trigger] fallback.ensures((selected,),p) ==> p==*selected && canonical.requires((&p,)),
+        canonical.requires((selected,)),
+        forall|p:P| input is Some && #[trigger] locate.ensures((input->Some_0,),Ok::<P,String>(p))
+            ==> canonical.requires((&p,)),
+        forall|a:R,b:R| same.requires((a,b)),
+    ensures (input is Some && out is Err && locate.ensures((input->Some_0,),Err::<P,String>(out->Err_0)))
+        || exists|p:P| #[trigger] location_selected(input,selected,locate,fallback,p)
+            && ((out is Err && canonical.ensures((&p,),Err::<R,String>(out->Err_0)))
+                || exists|a:R| #[trigger] canonical.ensures((&p,),Ok::<R,String>(a))
+                    && ((out is Err && canonical.ensures((selected,),Err::<R,String>(out->Err_0)))
+                        || exists|b:R| #[trigger] canonical.ensures((selected,),Ok::<R,String>(b))
+                            && ((same.ensures((a,b),true) && out==Ok::<P,String>(p))
+                                || (same.ensures((a,b),false) && out is Err
+                                    && out->Err_0@=="facts_git input location does not identify selected executable"@)))),
+{
+    let p = match input { Some(input)=>locate(input)?, None=>fallback(selected) };
+    assert(location_selected(input,selected,locate,fallback,p));
+    let a=canonical(&p)?;
+    let b=canonical(selected)?;
+    if !same(a,b) {return Err("facts_git input location does not identify selected executable".to_string());}
+    Ok(p)
+}
+
+pub(crate) fn bound_git_argv(root: &str, args: &[&str]) -> (out: Vec<String>)
+    ensures out@.len() == args@.len()+4, out@[0]@ == "--no-optional-locks"@,
+        out@[1]@ == "--no-replace-objects"@, out@[2]@ == "-C"@, out@[3]@ == root@,
+        forall|i:int| 0 <= i < args.len() ==> #[trigger] out@[i+4]@ == args@[i]@,
+{
+    let mut out = vec!["--no-optional-locks".to_string(),"--no-replace-objects".to_string(),
+        "-C".to_string(),root.to_string()];
+    let mut index = 0;
+    while index < args.len()
+        invariant index <= args.len(), out@.len() == index+4,
+            out@[0]@ == "--no-optional-locks"@, out@[1]@ == "--no-replace-objects"@,
+            out@[2]@ == "-C"@, out@[3]@ == root@,
+            forall|i:int| 0 <= i < index ==> #[trigger] out@[i+4]@ == args@[i]@,
+        decreases args.len()-index,
+    {
+        out.push(args[index].to_string());
+        index += 1;
+    }
+    out
+}
+
+pub(crate) fn invoke_bound_git<'a,R,T,F>(command_root:Result<&str,&'static str>,
+    caller_root:R,args:&[&str],stdin:&'a [u8],literal:bool,invoke:F) -> (out:Result<T,String>)
+    where F:FnOnce(R,Vec<String>,&'a [u8],bool)->Result<T,String>,
+    requires forall|v:Vec<String>| command_root is Ok ==> invoke.requires((caller_root,v,stdin,literal)),
+    ensures match command_root {
+        Err(error)=>out is Err && out->Err_0@==error@,
+        Ok(root)=>exists|v:Vec<String>| v.len()==args.len()+4 && v@[0]@=="--no-optional-locks"@
+            && v@[1]@=="--no-replace-objects"@ && v@[2]@=="-C"@ && v@[3]@==root@
+            && (forall|i:int| 0<=i<args.len() ==> #[trigger] v@[i+4]@==args@[i]@)
+            && #[trigger] invoke.ensures((caller_root,v,stdin,literal),out),
+    },
+{
+    let root=match command_root {Ok(root)=>root,Err(error)=>return Err(error.to_string())};
+    let argv=bound_git_argv(root,args);
+    invoke(caller_root,argv,stdin,literal)
+}
+
+pub(crate) fn snapshot_route<S, L, F, G>(pending: usize, limit: L, fallback: F, batch: G)
+    -> (out:Result<S,String>)
+    where L:FnOnce()->Result<usize,String>, F:FnOnce()->Result<S,String>,
+        G:FnOnce(usize)->Result<S,String>,
+    requires pending == 0 ==> fallback.requires(()),
+        pending > 0 ==> limit.requires(()),
+        forall|n:usize| pending > 0 && #[trigger] limit.ensures((),Ok::<usize,String>(n))
+            ==> if n < 91 { fallback.requires(()) } else { batch.requires((n,)) },
+    ensures if pending == 0 { fallback.ensures((),out) } else {
+        (out is Err && limit.ensures((),Err::<usize,String>(out->Err_0)))
+            || exists|n:usize| #[trigger] limit.ensures((),Ok::<usize,String>(n))
+                && if n < 91 { fallback.ensures((),out) } else { batch.ensures((n,),out) }
+    },
+{
+    if pending == 0 { return fallback(); }
+    let maximum = limit()?;
+    if maximum < 91 { fallback() } else { batch(maximum) }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn missing_prefix<'a,F:Fn(&'a String)->bool>(
+    paths: &'a [String], end:int, missing:Seq<&'a String>, cached:F,
+) -> bool
+    decreases end,
+{
+    if end <= 0 { missing == Seq::<&String>::empty() }
+    else {
+        (cached.ensures((&paths@[end-1],),true) && missing_prefix(paths,end-1,missing,cached))
+        || (cached.ensures((&paths@[end-1],),false) && missing.len()>0 && missing.last()==&paths@[end-1]
+            && missing_prefix(paths,end-1,missing.drop_last(),cached))
+    }
+}
+
+pub(crate) fn snapshot_pending<'a,F>(paths: &'a [String], cached:F) -> (out:Vec<&'a String>)
+    where F:Fn(&'a String)->bool,
+    requires forall|i:int| 0 <= i < paths.len() ==> cached.requires((&paths@[i],)),
+    ensures missing_prefix(paths,paths.len() as int,out@,cached),
+{
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < paths.len()
+        invariant index <= paths.len(), missing_prefix(paths,index as int,out@,cached),
+            forall|i:int| 0 <= i < paths.len() ==> cached.requires((&paths@[i],)),
+        decreases paths.len()-index,
+    {
+        let ghost before = out@;
+        let present = cached(&paths[index]);
+        if !present { out.push(&paths[index]); }
+        proof {
+            reveal_with_fuel(missing_prefix,2);
+            if !present { assert(out@.drop_last() =~= before); }
+            assert(missing_prefix(paths,index+1,out@,cached));
+        }
+        index += 1;
+    }
+    out
+}
+
+/// Snapshot parsing intentionally diagnoses a malformed row before comparing
+/// its count. Registry metadata has a different existing precedence.
+#[verifier::prophetic]
+pub(crate) open spec fn snapshot_prefix<'a,T,F:Fn(&'a str)->Result<T,String>>(
+    rows:&'a [&'a str], parsed:Seq<T>, parse:F,
+) -> bool {
+    parsed.len() <= rows.len() && forall|i:int| 0 <= i < parsed.len()
+        ==> #[trigger] parse.ensures((rows@[i],),Ok::<T,String>(parsed[i]))
+}
+
+pub(crate) fn snapshot_parse<'a,T,F>(rows:&'a [&'a str], count:usize, parse:F)
+    -> (out:Result<Vec<T>,String>)
+    where F:Fn(&'a str)->Result<T,String>,
+    requires forall|i:int| 0 <= i < rows.len() ==> parse.requires((rows@[i],)),
+    ensures match out {
+        Ok(objects) => objects.len()==rows.len() && rows.len()==count && snapshot_prefix(rows,objects@,parse),
+        Err(error) => exists|parsed:Seq<T>| #[trigger] snapshot_prefix(rows,parsed,parse)
+            && if parsed.len()==rows.len() { rows.len()!=count && error@ == "invalid snapshot object metadata count"@ }
+                else { parse.ensures((rows@[parsed.len() as int],),Err::<T,String>(error)) },
+    },
+{
+    let mut objects = Vec::new();
+    while objects.len() < rows.len()
+        invariant objects.len() <= rows.len(),
+            forall|i:int| 0 <= i < rows.len() ==> parse.requires((rows@[i],)),
+            snapshot_prefix(rows,objects@,parse),
+        decreases rows.len()-objects.len(),
+    {
+        let index = objects.len();
+        let parsed = parse(rows[index]);
+        match parsed {
+            Err(error) => {
+                assert(snapshot_prefix(rows,objects@,parse));
+                assert(parse.ensures((rows@[index as int],),Err::<T,String>(error)));
+                return Err(error);
+            },
+            Ok(object) => {
+                let ghost prior = objects@;
+                objects.push(object);
+                assert forall|j:int| 0 <= j < objects.len() implies
+                    #[trigger] parse.ensures((rows@[j],),Ok::<T,String>(objects@[j])) by {
+                    if j < index { assert(parse.ensures((rows@[j],),Ok::<T,String>(prior[j]))); }
+                }
+            },
+        }
+    }
+    if objects.len()!=count {
+        assert(snapshot_prefix(rows,objects@,parse));
+        Err("invalid snapshot object metadata count".to_string())
+    } else { Ok(objects) }
+}
+
+pub(crate) fn snapshot_external<S,F,G>(source:S, inline:F, count:usize, external:G)
+    -> (out:Result<S,String>)
+    where F:FnOnce(S)->Result<S,String>, G:FnOnce(S)->Result<S,String>,
+    requires inline.requires((source,)),
+        forall|state:S| count>0 && #[trigger] inline.ensures((source,),Ok::<S,String>(state))
+            ==> external.requires((state,)),
+    ensures (out is Err && inline.ensures((source,),Err::<S,String>(out->Err_0)))
+        || exists|state:S| #[trigger] inline.ensures((source,),Ok::<S,String>(state))
+            && if count==0 { out==Ok::<S,String>(state) } else { external.ensures((state,),out) },
+{
+    let state = inline(source)?;
+    if count==0 { Ok(state) } else { external(state) }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn snapshot_groups_result<S,F:Fn(S,usize,usize)->Result<S,String>>(
+    count:usize, width:usize, first:usize, state:S, group:F, out:Result<S,String>,
+) -> bool
+    decreases count-first,
+{
+    if first>=count { out==Ok::<S,String>(state) } else {
+        let end = snapshot_group_end(count,width,first);
+        exists|reply:Result<S,String>| first<end<=count && #[trigger] group.ensures((state,first,end),reply)
+            && match reply {
+                Err(error) => out==Err::<S,String>(error),
+                Ok(next) => snapshot_groups_result(count,width,end,next,group,out),
+            }
+    }
+}
+
+pub(crate) open spec fn snapshot_group_end(count:usize,width:usize,first:usize) -> usize {
+    if count-first <= width { count } else { (first+width) as usize }
+}
+
+proof fn snapshot_group_step<S,F:Fn(S,usize,usize)->Result<S,String>>(
+    count:usize,width:usize,first:usize,end:usize,state:S,group:F,reply:Result<S,String>,out:Result<S,String>,
+)
+    requires first<end<=count, snapshot_group_end(count,width,first)==end,
+        group.ensures((state,first,end),reply),
+        match reply { Err(e)=>out==Err::<S,String>(e),
+            Ok(next)=>snapshot_groups_result(count,width,end,next,group,out) },
+    ensures snapshot_groups_result(count,width,first,state,group,out),
+{
+    reveal(snapshot_groups_result);
+}
+
+pub(crate) fn snapshot_groups<S,F>(count:usize, limit:usize, initial:S, group:F) -> (out:Result<S,String>)
+    where F:Fn(S,usize,usize)->Result<S,String>,
+    requires limit>=91, forall|s:S,a:usize,b:usize| a<b<=count ==> group.requires((s,a,b)),
+    ensures snapshot_groups_result(count,limit/91,0,initial,group,out),
+{
+    let width = limit/91;
+    let mut first = 0;
+    let mut state = initial;
+    while first<count
+        invariant first<=count, width>0, width==limit/91,
+            forall|s:S,a:usize,b:usize| a<b<=count ==> group.requires((s,a,b)),
+            forall|res:Result<S,String>| #[trigger] snapshot_groups_result(count,width,first,state,group,res)
+                ==> snapshot_groups_result(count,width,0,initial,group,res),
+        decreases count-first,
+    {
+        let end = if count-first<=width {count} else {first+width};
+        assert(end == snapshot_group_end(count,width,first));
+        assert(first<end<=count);
+        let response = group(state,first,end);
+        assert(group.ensures((state,first,end),response));
+        let next = match response {
+            Err(error) => {
+                let out = Err(error);
+                proof { snapshot_group_step(count,width,first,end,state,group,response,out); }
+                return out;
+            },
+            Ok(next) => next,
+        };
+        assert forall|res:Result<S,String>|
+            #[trigger] snapshot_groups_result(count,width,end,next,group,res)
+            implies snapshot_groups_result(count,width,0,initial,group,res) by {
+                snapshot_group_step(count,width,first,end,state,group,response,res);
+            }
+        first=end;
+        state=next;
+    }
+    let out=Ok(state);
+    assert(snapshot_groups_result(count,width,first,state,group,out));
+    out
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn snapshot_partition_step<'a,O,T,F:Fn(&'a String,&O,u64,usize)->Result<(T,u64,Option<usize>),String>>(
+    path:&'a String, object:&O, before:(u64,usize,Seq<String>,Seq<T>),
+    after:(u64,usize,Seq<String>,Seq<T>), allocate:F,
+) -> bool {
+    exists|item:T,next:u64,room:Option<usize>|
+        #[trigger] allocate.ensures((path,object,before.0,before.1),Ok::<(T,u64,Option<usize>),String>((item,next,room)))
+        && match room {
+            Some(left) => after==(next,left,before.2.push(*path),before.3),
+            None => after==(next,before.1,before.2,before.3.push(item)),
+        }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn snapshot_partition_prefix<'a,O,T,F:Fn(&'a String,&O,u64,usize)->Result<(T,u64,Option<usize>),String>>(
+    paths:Seq<&'a String>, objects:Seq<O>, remaining:u64, states:Seq<(u64,usize,Seq<String>,Seq<T>)>, allocate:F,
+) -> bool {
+    0<states.len()<=paths.len()+1 && paths.len()==objects.len()
+        && states[0]==(remaining,65536,Seq::<String>::empty(),Seq::<T>::empty())
+        && forall|i:int| 0<=i<states.len()-1 ==> #[trigger]
+            snapshot_partition_step(paths[i],&objects[i],states[i],states[i+1],allocate)
+}
+
+pub(crate) fn partition_snapshot<'a,O,T,F>(paths:&[&'a String], objects:&[O], remaining:u64,
+    allocate:F) -> (out:Result<(Vec<String>,Vec<T>),String>)
+    where F:Fn(&'a String,&O,u64,usize)->Result<(T,u64,Option<usize>),String>,
+    requires paths.len()==objects.len(),
+        forall|i:int,n:u64,b:usize| 0<=i<paths.len() ==> allocate.requires((paths@[i],&objects@[i],n,b)),
+    ensures exists|states:Seq<(u64,usize,Seq<String>,Seq<T>)>|
+        #[trigger] snapshot_partition_prefix(paths@,objects@,remaining,states,allocate)
+        && match out {
+            Ok((inline,external)) => states.len()==paths.len()+1
+                && states.last().2==inline@ && states.last().3==external@,
+            Err(error) => states.len()<=paths.len()
+                && allocate.ensures((paths@[states.len()-1],&objects@[states.len()-1],
+                    states.last().0,states.last().1),Err::<(T,u64,Option<usize>),String>(error)),
+        },
+{
+    let mut remaining_now = remaining;
+    let mut inline_bytes = 65536usize;
+    let mut inline = Vec::new();
+    let mut external = Vec::new();
+    let mut index = 0;
+    let ghost mut states = seq![(remaining,65536usize,inline@,external@)];
+    while index<paths.len()
+        invariant index<=paths.len(), paths.len()==objects.len(), states.len()==index+1,
+            states.last()==(remaining_now,inline_bytes,inline@,external@),
+            snapshot_partition_prefix(paths@,objects@,remaining,states,allocate),
+            forall|i:int,n:u64,b:usize| 0<=i<paths.len() ==> allocate.requires((paths@[i],&objects@[i],n,b)),
+        decreases paths.len()-index,
+    {
+        let response = allocate(paths[index],&objects[index],remaining_now,inline_bytes);
+        let (entry,next,room) = match response {
+            Err(error) => {
+                assert(snapshot_partition_prefix(paths@,objects@,remaining,states,allocate));
+                return Err(error);
+            },
+            Ok(row) => row,
+        };
+        remaining_now=next;
+        if let Some(left) = room {
+            inline_bytes=left;
+            inline.push(paths[index].clone());
+        } else {
+            external.push(entry);
+        }
+        proof {
+            let next_state = (remaining_now,inline_bytes,inline@,external@);
+            assert(snapshot_partition_step(paths@[index as int],&objects@[index as int],states.last(),next_state,allocate));
+            let extended = states.push(next_state);
+            assert forall|i:int| 0<=i<extended.len()-1 implies #[trigger]
+                snapshot_partition_step(paths@[i],&objects@[i],extended[i],extended[i+1],allocate) by {
+                    if i<index {
+                        assert(snapshot_partition_step(paths@[i],&objects@[i],states[i],states[i+1],allocate));
+                    }
+                }
+            states=extended;
+            assert(snapshot_partition_prefix(paths@,objects@,remaining,states,allocate));
+        }
+        index+=1;
+    }
+    Ok((inline,external))
+}
+
+pub(crate) fn unpack_suffix(suffix:Option<&[u8]>) -> (out:bool)
+    ensures out == (suffix is Some && suffix->Some_0.len()>0
+        && forall|i:int| 0<=i<suffix->Some_0.len() ==> {
+            let b = #[trigger] suffix->Some_0@[i];
+            ((b'0'<=b<=b'9') || (b'a'<=b<=b'z') || (b'A'<=b<=b'Z'))
+        }),
+{
+    let bytes = match suffix { Some(bytes) if bytes.len()>0 => bytes, _ => return false };
+    let mut index = 0;
+    while index<bytes.len()
+        invariant index<=bytes.len(), suffix==Some(bytes), bytes.len()>0,
+            forall|i:int| 0<=i<index ==> {
+                let b = #[trigger] bytes@[i];
+                ((b'0'<=b<=b'9') || (b'a'<=b<=b'z') || (b'A'<=b<=b'Z'))
+            },
+        decreases bytes.len()-index,
+    {
+        let b=bytes[index];
+        if !((b'0'<=b && b<=b'9') || (b'a'<=b && b<=b'z') || (b'A'<=b && b<=b'Z')) { return false; }
+        index+=1;
+    }
+    true
+}
+
+pub(crate) fn unpack_original<'a,S,V,Read,Remove,Store>(state:S,name:&'a str,read:Read,
+    remove:Remove,store:Store) -> (out:Result<S,String>)
+    where Read:FnOnce(&'a str)->Result<V,String>, Remove:FnOnce(&'a str)->Result<(),String>,
+        Store:FnOnce(S,V)->S,
+    requires read.requires((name,)),
+        forall|value:V| #[trigger] read.ensures((name,),Ok::<V,String>(value)) ==> remove.requires((name,)),
+        forall|value:V| #[trigger] read.ensures((name,),Ok::<V,String>(value))
+            && remove.ensures((name,),Ok::<(),String>(())) ==> store.requires((state,value)),
+    ensures (out is Err && read.ensures((name,),Err::<V,String>(out->Err_0)))
+        || exists|value:V| #[trigger] read.ensures((name,),Ok::<V,String>(value))
+            && ((out is Err && remove.ensures((name,),Err::<(),String>(out->Err_0)))
+                || (out is Ok && remove.ensures((name,),Ok::<(),String>(()))
+                    && store.ensures((state,value),out->Ok_0))),
+{
+    let value=read(name)?;
+    remove(name)?;
+    Ok(store(state,value))
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn observation_steps<'a,S,T,F:Fn(S,&'a T)->Result<S,String>>(
+    entries:&'a [T], first:usize, state:S, work:F, out:Result<S,String>,
+) -> bool
+    decreases entries.len()-first,
+{
+    if first>=entries.len() { out==Ok::<S,String>(state) } else {
+        exists|next:Result<S,String>| #[trigger] work.ensures((state,&entries@[first as int]),next)
+            && match next { Err(e)=>out==Err::<S,String>(e),
+                Ok(next)=>observation_steps(entries,(first+1) as usize,next,work,out) }
+    }
+}
+
+pub(crate) fn apply_observations<'a,S,T:'a,F>(entries:&'a [T],initial:S,work:F)
+    -> (out:Result<S,String>)
+    where F:Fn(S,&'a T)->Result<S,String>,
+    requires forall|s:S,i:int| 0<=i<entries.len() ==> work.requires((s,&entries@[i])),
+    ensures observation_steps(entries,0,initial,work,out),
+{
+    let mut index=0;
+    let mut state=initial;
+    while index<entries.len()
+        invariant index<=entries.len(),
+            forall|s:S,i:int| 0<=i<entries.len() ==> work.requires((s,&entries@[i])),
+            forall|res:Result<S,String>| #[trigger] observation_steps(entries,index,state,work,res)
+                ==> observation_steps(entries,0,initial,work,res),
+        decreases entries.len()-index,
+    {
+        let result=work(state,&entries[index]);
+        let next=match result {
+            Err(e)=>{
+                let out=Err(e);
+                assert(observation_steps(entries,index,state,work,out));
+                return out;
+            },
+            Ok(next)=>next,
+        };
+        assert forall|res:Result<S,String>| #[trigger] observation_steps(entries,(index+1) as usize,next,work,res)
+            implies observation_steps(entries,0,initial,work,res) by {
+                assert(observation_steps(entries,index,state,work,res));
+            }
+        state=next;
+        index+=1;
+    }
+    let out=Ok(state);
+    assert(observation_steps(entries,index,state,work,out));
+    out
+}
+
 pub open spec fn acquired_rows_prefix(
     paths: Seq<String>, bytes: Map<Seq<char>, Seq<u8>>, rows: Seq<(String, Vec<u8>)>, count: int,
 ) -> bool {
@@ -415,7 +1144,6 @@ use serde_json::{Value, json as value};
 #[cfg(not(verus_keep_ghost))]
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -651,31 +1379,44 @@ pub fn declaration(config: &Value) -> Result<BindingDeclaration<'_>, String> {
 
 #[cfg(not(verus_keep_ghost))]
 impl Reader {
+    // verus-boundary 6c9a4182f57c2b16118a85f775f529f5c80627e420588174f39dc94ee056dd88 Use reader_seed with no binding and move the resulting empty state into the native reader.
     pub fn legacy() -> Self {
+        Self::from_seed(reader_seed(None))
+    }
+    // verus-boundary d3bfcd0ae4ea80ecd57a52716b17df47364941d39e19e39dc01cd748d66589b6 Move the seed's binding, processes, caches and batch flag into native RefCell storage and create the empty serde reference index.
+    fn from_seed(seed: ReaderSeed<Bound, ProcessResult, BlobReceipt, usize>) -> Self {
         Self {
-            bound: None,
-            processes: RefCell::new(vec![]),
+            bound: seed.bound,
+            processes: RefCell::new(seed.processes),
             request_sources: RequestGitSources::default(),
-            verify_registry_batches: false,
-            blobs: RefCell::new(BTreeMap::new()),
-            trees: RefCell::new(BTreeMap::new()),
-            verified_oids: RefCell::new(BTreeSet::new()),
+            verify_registry_batches: seed.verify_registry_batches,
+            blobs: RefCell::new(seed.blobs),
+            trees: RefCell::new(seed.trees),
+            verified_oids: RefCell::new(seed.verified_oids),
         }
     }
+    // verus-boundary 0a1b6f5a14982aa62a975f806b2530973be9ebdbde363f3ef331db5d75b57397 Project native paths into open_config with source protection disabled and no prior observation.
     pub fn for_config(root: &Path, config: &str) -> Result<Self, String> {
-        Self::open(root, config, None, None, None, false)
+        open_config(root, config, false, |root, config, protection| {
+            Self::open(root, config, None, None, None, protection)
+        })
     }
     /// Only source protection can observe a historical coordinator's local index.
+    // verus-boundary ec8f505f4548ed7e5fdb894c189fe29ff0fdbb7d3476e0e948125ee79b68d3f4 Project native paths into open_config with source protection enabled and no prior observation.
     pub(crate) fn for_source_protection(root: &Path, config: &str) -> Result<Self, String> {
-        Self::open(root, config, None, None, None, true)
+        open_config(root, config, true, |root, config, protection| {
+            Self::open(root, config, None, None, None, protection)
+        })
     }
+    // verus-boundary 01194a2305122373f0dc2954e98f822dc83b542270c2ae55721ea9c3749f9c5b Provide the null serde projection to opening_result and return the actual observation from the same open on failure.
     pub fn for_config_observed(root: &Path, config: &str) -> Result<Self, OpenFailure> {
-        let mut observation = Value::Null;
-        Self::open(root, config, None, None, Some(&mut observation), false).map_err(|message| {
-            OpenFailure {
-                message,
-                observation,
-            }
+        opening_result(Value::Null, |mut observation| {
+            let result = Self::open(root, config, None, None, Some(&mut observation), false);
+            (observation, result)
+        })
+        .map_err(|(message, observation)| OpenFailure {
+            message,
+            observation,
         })
     }
     // verus-boundary 59e47961ddae362f868ded512a30753b1c1a399a403d952b09bedeb63e9eb0fe Supply wire validation and the same request's fields to validated_request.
@@ -723,6 +1464,7 @@ impl Reader {
             |reader| reader.verify_config(root, candidate),
         )
     }
+    // verus-boundary 8078d0aa7eceaeac594b725adabc0348c40f2be768364b9d40748b2929b88695 Project config, environment, filesystem and recorded process observations into choose_open, admitted_environment, git_location and complete_opening. Use the same reader for the original version invocation, its observation and the version check.
     fn open(
         root: &Path,
         config: &str,
@@ -731,124 +1473,140 @@ impl Reader {
         opening_observation: Option<&mut Value>,
         source_protection: bool,
     ) -> Result<Self, String> {
-        let result = (|| {
-            let (config_path, bytes, cfg, selection) =
-                crate::facts_configs::read_local(root, config)?;
-            if verified_git_binding::historical_source_root(
-                source_protection,
-                cfg["schema_version"].as_u64(),
-                cfg.get("schema").is_some(),
-            ) {
-                return Ok(Self::legacy());
-            }
-            crate::facts_configs::validate_local(config, &config_path, &cfg)?;
-            let BindingDeclaration { tool, input, guard } = declaration(&cfg)?;
-            let credentials = if cfg["schema_version"] == 5 {
-                crate::prepared::credential_environment(&cfg)?
-            } else {
-                Default::default()
-            };
-            let mut inherited = BTreeMap::<String, Option<String>>::new();
-            let mut effective = BTreeMap::<String, String>::new();
-            for key in cfg["environment"]["inherit"]
-                .as_array()
-                .ok_or("environment.inherit")?
-            {
-                let key = key.as_str().ok_or("environment key")?;
-                let val = if credentials.contains(key) {
-                    None
-                } else if let Some(env) = observed_env {
-                    serde_json::from_value(
-                        env["inherited"]
-                            .get(key)
-                            .ok_or("missing inherited observation")?
-                            .clone(),
-                    )
-                    .map_err(|e| e.to_string())?
-                } else {
-                    match std::env::var(key) {
-                        Ok(v) => Some(v),
-                        Err(std::env::VarError::NotPresent) => None,
-                        Err(_) => return Err(format!("non UTF-8 inherited variable {key}")),
-                    }
-                };
-                if inherited.insert(key.into(), val.clone()).is_some() {
-                    return Err("duplicate inherited variable".into());
-                }
-                if let Some(v) = val {
-                    effective.insert(key.into(), v);
-                }
-            }
-            for (k, v) in cfg["environment"]["values"]
-                .as_object()
-                .ok_or("environment.values")?
-            {
-                effective.insert(k.clone(), v.as_str().ok_or("environment value")?.into());
-            }
-            let mut environment = value!({"inherited":inherited,"effective":effective});
-            if cfg["schema_version"] == 5 {
-                environment["omitted_credentials"] = value!(credentials);
-            }
-            if observed_env.is_some_and(|v| *v != environment) {
-                return Err("Git facts environment observation mismatch".into());
-            }
-            // These variables redirect the selected checkout. Reject rather than silently discard declarations.
-            for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
-                if effective.contains_key(key) {
-                    return Err(format!("Git facts environment redirects checkout: {key}"));
-                }
-            }
-            let program = text(tool, "program")?;
-            if !program.contains('/') && !effective.contains_key("PATH") {
-                return Err("facts_git requires declared PATH for tool resolution".into());
-            }
-            let path = resolve_program(
-                root,
-                program,
-                Some(effective.get("PATH").map(String::as_str).unwrap_or("")),
-            )?;
-            let location = match input {
-                Some(input) => {
-                    let location = Path::new(text(input, "location")?);
-                    if location.is_absolute() {
-                        location.to_path_buf()
-                    } else {
-                        no_symlink_parents(root, location.to_str().ok_or("input UTF-8")?)?
-                    }
-                }
-                None => path.clone(),
-            };
-            if fs::canonicalize(&location).map_err(|e| e.to_string())?
-                != fs::canonicalize(&path).map_err(|e| e.to_string())?
-            {
-                return Err(
-                    "facts_git input location does not identify selected executable".into(),
+        let result = choose_open(
+            || {
+                let material = crate::facts_configs::read_local(root, config)?;
+                let historical = verified_git_binding::historical_source_root(
+                    source_protection,
+                    material.2["schema_version"].as_u64(),
+                    material.2.get("schema").is_some(),
                 );
-            }
-            let hash = verified_git_binding::prior_digest(
-                prior.map(|original| original["binding"]["sha256"].as_str()),
-            )?;
-            let timeout = cfg["protocol"]["timeout_seconds"]
-                .as_u64()
-                .filter(|n| *n > 0)
-                .ok_or("invalid facts timeout")?;
-            let limit = cfg["protocol"]["stdout_limit_bytes"]
-                .as_u64()
-                .filter(|n| *n > 0 && *n <= 64 * 1024 * 1024)
-                .ok_or("invalid facts output bound")? as usize;
-            let binding = value!({"tool":tool["id"],"input":input.map(|v| &v["id"]),"location":location,
+                Ok((material, historical))
+            },
+            Self::legacy,
+            |(config_path, bytes, cfg, selection)| {
+                crate::facts_configs::validate_local(config, &config_path, &cfg)?;
+                let BindingDeclaration { tool, input, guard } = declaration(&cfg)?;
+                let current = cfg["schema_version"] == 5;
+                let credentials = selected_value(
+                    current,
+                    || crate::prepared::credential_environment(&cfg),
+                    Default::default,
+                )?;
+                let (inherited, effective) = apply_observations(
+                    cfg["environment"]["inherit"]
+                        .as_array()
+                        .ok_or("environment.inherit")?,
+                    (
+                        BTreeMap::<String, Option<String>>::new(),
+                        BTreeMap::<String, String>::new(),
+                    ),
+                    |(inherited, effective), key| {
+                        let key = key.as_str().ok_or("environment key")?;
+                        let val = inherited_value(
+                            credentials.contains(key),
+                            observed_env.is_some(),
+                            || {
+                                let env = observed_env.expect("observed environment selected");
+                                serde_json::from_value(
+                                    env["inherited"]
+                                        .get(key)
+                                        .ok_or("missing inherited observation")?
+                                        .clone(),
+                                )
+                                .map_err(|e| e.to_string())
+                            },
+                            || match std::env::var(key) {
+                                Ok(v) => Ok(Some(v)),
+                                Err(std::env::VarError::NotPresent) => Ok(None),
+                                Err(_) => Err(format!("non UTF-8 inherited variable {key}")),
+                            },
+                        )?;
+                        inherited_row(
+                            (inherited, effective),
+                            key,
+                            val,
+                            |(mut inherited, effective), key, value| {
+                                let duplicate =
+                                    inherited.insert(key.into(), value.clone()).is_some();
+                                ((inherited, effective), duplicate)
+                            },
+                            |(inherited, mut effective), key, value| {
+                                effective.insert(key.into(), value);
+                                (inherited, effective)
+                            },
+                        )
+                    },
+                )?;
+                let values: Vec<_> = cfg["environment"]["values"]
+                    .as_object()
+                    .ok_or("environment.values")?
+                    .iter()
+                    .collect();
+                let effective = apply_observations(&values, effective, |mut effective, (k, v)| {
+                    effective.insert((*k).clone(), v.as_str().ok_or("environment value")?.into());
+                    Ok(effective)
+                })?;
+                let environment = optional_observation(
+                    value!({"inherited":inherited,"effective":effective}),
+                    "omitted_credentials",
+                    current.then_some(credentials),
+                    |mut environment, key, credentials| {
+                        environment[key] = value!(credentials);
+                        environment
+                    },
+                );
+                admitted_environment(observed_env.is_some_and(|v| *v != environment), |key| {
+                    effective.contains_key(key)
+                })
+                .map_err(|key| match key {
+                    None => "Git facts environment observation mismatch".to_string(),
+                    Some(key) => format!("Git facts environment redirects checkout: {key}"),
+                })?;
+                let program = text(tool, "program")?;
+                fact_program(program.contains('/'), effective.contains_key("PATH"))?;
+                let path = resolve_program(
+                    root,
+                    program,
+                    Some(effective.get("PATH").map(String::as_str).unwrap_or("")),
+                )?;
+                let location = git_location(
+                    &path,
+                    input.map(|input| text(input, "location")).transpose()?,
+                    |location| {
+                        let location = Path::new(location);
+                        facts::select_fixed_source_read(
+                            location.is_absolute(),
+                            location,
+                            |location| {
+                                no_symlink_parents(root, location.to_str().ok_or("input UTF-8")?)
+                            },
+                            |location| Ok(location.to_path_buf()),
+                        )
+                    },
+                    |path| path.clone(),
+                    |path| fs::canonicalize(path).map_err(|e| e.to_string()),
+                    |location, selected| location == selected,
+                )?;
+                let hash = verified_git_binding::prior_digest(
+                    prior.map(|original| original["binding"]["sha256"].as_str()),
+                )?;
+                let (timeout, limit) = fact_limits(
+                    cfg["protocol"]["timeout_seconds"].as_u64(),
+                    cfg["protocol"]["stdout_limit_bytes"].as_u64(),
+                )?;
+                let binding = value!({"tool":tool["id"],"input":input.map(|v| &v["id"]),"location":location,
                 "program":program,"path":path,"sha256":hash,"version_argv":tool["version_argv"]});
-            let spec = CommandSpec {
-                program: path.to_str().ok_or("tool UTF-8")?.into(),
-                args: vec![],
-                env: effective,
-                timeout_seconds: timeout,
-                output_limit_bytes: limit,
-            };
-            let canonical_root = fs::canonicalize(root).map_err(|e| e.to_string())?;
-            let guard = crate::facts_inputs::Guard::from_declaration(&canonical_root, guard)?;
-            let mut reader = Self {
-                bound: Some(Bound {
+                let spec = CommandSpec {
+                    program: path.to_str().ok_or("tool UTF-8")?.into(),
+                    args: vec![],
+                    env: effective,
+                    timeout_seconds: timeout,
+                    output_limit_bytes: limit,
+                };
+                let canonical_root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+                let guard = crate::facts_inputs::Guard::from_declaration(&canonical_root, guard)?;
+                let reader = Self::from_seed(reader_seed(Some(Bound {
                     root: canonical_root,
                     config_path,
                     config_bytes: bytes,
@@ -857,97 +1615,118 @@ impl Reader {
                     environment,
                     guard,
                     selection,
-                }),
-                processes: RefCell::new(vec![]),
-                request_sources: RequestGitSources::default(),
-                verify_registry_batches: false,
-                blobs: RefCell::new(BTreeMap::new()),
-                trees: RefCell::new(BTreeMap::new()),
-                verified_oids: RefCell::new(BTreeSet::new()),
-            };
-            if let Some(prior) = prior {
-                verified_git_binding::prior_schema(prior["schema"] == OBSERVATION_SCHEMA)
-                    .map_err(|error| reader.error(error))?;
-                let current = reader.observation();
-                if let Some(key) = verified_git_binding::first_prior_identity_mismatch(|key| {
-                    prior.get(key) == current.get(key)
-                }) {
-                    return Err(
-                        reader.error(&format!("missing/mismatched request Git facts {key}"))
-                    );
-                }
-            }
-            let argv: Vec<String> =
-                serde_json::from_value(tool["version_argv"].clone()).map_err(|e| e.to_string())?;
-            let result = reader.invoke(root, argv, &[], false);
-            if let Some(first) = reader.processes.borrow().first() {
-                reader.bound.as_mut().expect("bound Git reader").binding["sha256"] =
-                    value!(first.sha256);
-            }
-            if let Some(observation) = opening_observation {
-                *observation = reader.observation();
-            }
-            let bytes = result?;
-            let version = std::str::from_utf8(&bytes)
-                .map_err(|_| reader.error("non UTF-8 version"))?
-                .trim_end();
-            crate::tool_version::check(tool, "facts_git", version)
-                .map_err(|error| reader.error(&error))?;
-            Ok(reader)
-        })();
+                })));
+                observe_bound(prior, Ok(()), |prior| {
+                    verified_git_binding::prior_schema(prior["schema"] == OBSERVATION_SCHEMA)
+                        .map_err(|error| reader.error(error))?;
+                    let current = reader.observation();
+                    if let Some(key) = verified_git_binding::first_prior_identity_mismatch(|key| {
+                        prior.get(key) == current.get(key)
+                    }) {
+                        return Err(
+                            reader.error(&format!("missing/mismatched request Git facts {key}"))
+                        );
+                    }
+                    Ok(())
+                })?;
+                let argv: Vec<String> = serde_json::from_value(tool["version_argv"].clone())
+                    .map_err(|e| e.to_string())?;
+                complete_opening(
+                    reader,
+                    argv,
+                    |reader, argv| {
+                        let result = reader.invoke(root, argv, &[], false);
+                        (reader, result)
+                    },
+                    |mut reader| {
+                        if let Some(first) = reader.processes.borrow().first() {
+                            reader.bound.as_mut().expect("bound Git reader").binding["sha256"] =
+                                value!(first.sha256);
+                        }
+                        if let Some(observation) = opening_observation {
+                            *observation = reader.observation();
+                        }
+                        reader
+                    },
+                    |reader, bytes| {
+                        let result = (|| {
+                            let version = std::str::from_utf8(&bytes)
+                                .map_err(|_| reader.error("non UTF-8 version"))?
+                                .trim_end();
+                            crate::tool_version::check(tool, "facts_git", version)
+                                .map_err(|error| reader.error(&error))
+                        })();
+                        result.map(|()| reader)
+                    },
+                )
+            },
+        );
         result.map_err(|e: String| {
-            if e.starts_with("E_GIT_FACTS:") {
-                e
-            } else {
-                format!("E_GIT_FACTS: {e}")
-            }
+            let prefixed = e.starts_with("E_GIT_FACTS:");
+            prefix_open_error(e, prefixed, |e| format!("E_GIT_FACTS: {e}"))
         })
     }
     /// V2 uses explicitly encoded lossless process streams. Request-bound readers
     /// require v2 before invoking Git; v1 inline observations are historical data.
+    // verus-boundary b2a9808b1e0da3f47db68aec10c39d0de2cc338e71b729bcb5276d318c3c17be Project native binding, guard and selection into observe_bound and optional_observation. Compact and share each actual process at the index supplied by map_observations.
     pub fn observation(&self) -> Value {
-        match &self.bound {
-            None => Value::Null,
-            Some(b) => {
-                let processes: Vec<_> = self
-                    .processes
-                    .borrow()
-                    .iter()
-                    .map(|process| {
-                        let mut receipt = crate::full::compact_process(&value!(process))
-                            .expect("process engine preserves original stream identities");
-                        self.request_sources.share(&mut receipt);
-                        receipt
-                    })
-                    .collect();
-                let mut observed = value!({"schema":OBSERVATION_SCHEMA,"config_path":b.config_path,
+        observe_bound(self.bound.as_ref(), Value::Null, |b| {
+            let processes = map_observations(self.processes.borrow().as_slice(), |process| {
+                let mut receipt = crate::full::compact_process(&value!(process))
+                    .expect("process engine preserves original stream identities");
+                self.request_sources.share(&mut receipt);
+                receipt
+            });
+            let observed = value!({"schema":OBSERVATION_SCHEMA,"config_path":b.config_path,
                 "config_sha256":sha256(&b.config_bytes),"binding":b.binding,"environment":b.environment,
                 "processes":processes,"input_closure_complete":false});
-                if let Some(guard) = &b.guard {
-                    observed["inputs"] = guard.observation.clone();
-                }
-                if let Some(selection) = &b.selection {
-                    observed["selection"] = selection.observation.clone();
-                }
-                observed
-            }
-        }
+            let observed = optional_observation(
+                observed,
+                "inputs",
+                b.guard.as_ref(),
+                |mut observed, key, guard| {
+                    observed[key] = guard.observation.clone();
+                    observed
+                },
+            );
+            optional_observation(
+                observed,
+                "selection",
+                b.selection.as_ref(),
+                |mut observed, key, selection| {
+                    observed[key] = selection.observation.clone();
+                    observed
+                },
+            )
+        })
     }
     // verus-boundary b3a2b3fc784901388961f71161a4d0830acbf6a447e3711cc08e789518804010 Expose only the presence of the native Git binding to request_sources and bound_read.
     pub fn is_bound(&self) -> bool {
         self.bound.is_some()
     }
+    // verus-boundary 62100ca4537adfa616c3c90ff6b44e142af59349f775fba067977f5c22401f63 Supply native binding presence and the same reader's observation to record_bound for insertion into serde outputs.
     pub fn record(&self, response: &mut wire::Response) {
-        if self.bound.is_some() {
-            response
-                .outputs
-                .insert("git_facts".into(), self.observation());
-        }
+        record_bound(
+            self.bound.is_some(),
+            response,
+            || self.observation(),
+            |response, key, value| {
+                response.outputs.insert(key.into(), value);
+                response
+            },
+        );
     }
+    // verus-boundary 013abe729aed8bdda9d643864cd93f8b48aca90839caaa8c86d078eb8f82c28e Render the original message and the same reader's observation selected by observed_error as serde diagnostics.
     fn error(&self, message: &str) -> String {
-        format!(
-            "E_GIT_FACTS: {}",
-            value!({"message":message,"observation":self.observation()})
+        observed_error(
+            message,
+            || self.observation(),
+            |message, observation| {
+                format!(
+                    "E_GIT_FACTS: {}",
+                    value!({"message":message,"observation":observation})
+                )
+            },
         )
     }
     // verus-boundary 69123996d4474f1d1a6cac3be8d87f6eb52cfd43c6f2d1ac8cfbb240f3cb7ac8 Bind the native files, executable_unchanged observations and input guard to verify_live_binding.
@@ -1092,142 +1871,165 @@ impl Reader {
     /// Keep source bytes out of the judge request when the checkout cannot
     /// supply a large fixed blob. Git writes its unfiltered object into a
     /// private directory, and the normal snapshot writer checks and owns it.
+    // verus-boundary c19c8da2ec607d6cc12aab8fea12fbd17baddf76acdba42e8cd290e5e00f4a9e Supply the exact cache keys, tree entries, native Git streams and file operations to snapshot_pending, snapshot_route, snapshot_groups, snapshot_parse, partition_snapshot, snapshot_external and unpack_original.
     pub(crate) fn acquire_snapshot_blobs(
         &self,
         root: &Path,
         commit: &str,
         tree: &facts::Tree,
         missing: &[String],
-        mut remaining: u64,
+        remaining: u64,
         bytes: &mut BTreeMap<String, Vec<u8>>,
     ) -> Result<(), String> {
-        let pending: Vec<_> = missing
-            .iter()
-            .filter(|path| {
-                !self
-                    .blobs
-                    .borrow()
-                    .contains_key(&(commit.into(), (*path).clone()))
-            })
-            .collect();
-        if pending.is_empty() {
-            return self
-                .acquire_missing_blobs(root, commit, missing)
-                .map(|_| ());
-        }
+        let pending = snapshot_pending(missing, |path| {
+            self.blobs
+                .borrow()
+                .contains_key(&(commit.into(), path.clone()))
+        });
         let object_for = |path: &String| {
             tree.get(&facts::TreePath::from_text(path))
                 .ok_or_else(|| self.error("missing fixed snapshot tree entry"))
         };
-        let limit = self
-            .bound
-            .as_ref()
-            .ok_or("missing binding")?
-            .spec
-            .output_limit_bytes;
-        // Tiny Git limits can still read small objects directly with show.
-        // The longest supported batch metadata row is 91 bytes.
-        if limit < 91 {
-            return self
-                .acquire_missing_blobs(root, commit, missing)
-                .map(|_| ());
-        }
-        let mut objects = Vec::new();
-        for group in pending.chunks(limit / 91) {
-            let mut input = String::new();
-            for path in group {
-                input.push_str(&object_for(path)?.oid);
-                input.push('\n');
-            }
-            let raw = self.git_input(
-                root,
-                &["cat-file", "--batch-check"],
-                input.as_bytes(),
-                false,
-            )?;
-            let metadata = std::str::from_utf8(&raw).map_err(|e| self.error(&e.to_string()))?;
-            let metadata = metadata
-                .strip_suffix('\n')
-                .ok_or_else(|| self.error("invalid snapshot object metadata terminator"))?;
-            let previous = objects.len();
-            for row in metadata.split('\n') {
-                objects.push(BlobObject::parse(row, commit.len()).map_err(|e| self.error(&e))?);
-            }
-            if objects.len() - previous != group.len() {
-                return Err(self.error("invalid snapshot object metadata count"));
-            }
-        }
-        // Small objects share one Git batch. Cap their aggregate source data
-        // so a large deletion of many small files stays bounded as well.
-        let mut inline_bytes = 64 * 1024;
-        let mut inline = Vec::new();
-        let mut external = Vec::new();
-        for (path, object) in pending.into_iter().zip(objects) {
-            let entry = object_for(path)?;
-            let (next, budget) = git_objects::snapshot_allocation(
-                object.length,
-                limit,
-                &object.oid,
-                &entry.oid,
-                remaining,
-                inline_bytes,
-            )
-            .map_err(|e| self.error(e))?;
-            remaining = next;
-            if let Some(left) = budget {
-                inline_bytes = left;
-                inline.push(path.clone());
-            } else {
-                external.push((path, entry, object.length));
-            }
-        }
-        self.acquire_missing_blobs(root, commit, &inline)?;
-        if external.is_empty() {
-            return Ok(());
-        }
-        let scratch = tempfile::tempdir().map_err(|e| self.error(&e.to_string()))?;
-        let directory = scratch
-            .path()
-            .to_str()
-            .ok_or("snapshot scratch path UTF-8")?;
-        let git_dir = self.git(root, &["rev-parse", "--absolute-git-dir"])?;
-        let git_dir = std::str::from_utf8(&git_dir)
-            .map_err(|e| self.error(&e.to_string()))?
-            .strip_suffix('\n')
-            .ok_or("invalid absolute Git directory")?;
-        if !Path::new(git_dir).is_absolute() {
-            return Err(self.error("invalid absolute Git directory"));
-        }
-        for (path, entry, length) in external {
-            let name = self.git(
-                root,
-                &[
-                    "-C",
-                    directory,
-                    "--git-dir",
-                    git_dir,
-                    "unpack-file",
-                    &entry.oid,
-                ],
-            )?;
-            let name = std::str::from_utf8(&name)
-                .ok()
-                .and_then(|s| s.strip_suffix('\n'))
-                .filter(|s| {
-                    s.strip_prefix(".merge_file_").is_some_and(|suffix| {
-                        !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
-                    })
-                })
-                .ok_or_else(|| self.error("invalid Git unpack-file output"))?;
-            let raw = facts::file_blob(scratch.path(), name, &entry.oid, length as u64)
-                .filter(|raw| raw.len() == length)
-                .ok_or_else(|| {
-                    self.error("unpacked snapshot blob differs from fixed tree or length")
-                })?;
-            fs::remove_file(scratch.path().join(name)).map_err(|e| self.error(&e.to_string()))?;
-            bytes.insert(path.clone(), raw);
-        }
-        Ok(())
+        snapshot_route(
+            pending.len(),
+            || {
+                self.bound
+                    .as_ref()
+                    .map(|bound| bound.spec.output_limit_bytes)
+                    .ok_or("missing binding".to_string())
+            },
+            || {
+                self.acquire_missing_blobs(root, commit, missing)
+                    .map(|_| ())
+            },
+            |limit| {
+                let objects = snapshot_groups(
+                    pending.len(),
+                    limit,
+                    Vec::new(),
+                    |mut objects, first, end| {
+                        let group = &pending[first..end];
+                        let mut input = String::new();
+                        for oid in facts::read_ordered(group, |path| {
+                            object_for(path).map(|entry| entry.oid.as_str())
+                        })? {
+                            input.push_str(oid);
+                            input.push('\n');
+                        }
+                        let raw = self.git_input(
+                            root,
+                            &["cat-file", "--batch-check"],
+                            input.as_bytes(),
+                            false,
+                        )?;
+                        let metadata =
+                            std::str::from_utf8(&raw).map_err(|e| self.error(&e.to_string()))?;
+                        let metadata = metadata.strip_suffix('\n').ok_or_else(|| {
+                            self.error("invalid snapshot object metadata terminator")
+                        })?;
+                        let rows: Vec<_> = metadata.split('\n').collect();
+                        objects.extend(
+                            snapshot_parse(&rows, group.len(), |row| {
+                                BlobObject::parse(row, commit.len())
+                            })
+                            .map_err(|e| self.error(&e))?,
+                        );
+                        Ok(objects)
+                    },
+                )?;
+                // Small objects share one Git batch. Cap their aggregate source data
+                // so a large deletion of many small files stays bounded as well.
+                let (inline, external) = partition_snapshot(
+                    &pending,
+                    &objects,
+                    remaining,
+                    |path, object, remaining, inline_bytes| {
+                        let entry = object_for(path)?;
+                        let (next, budget) = git_objects::snapshot_allocation(
+                            object.length,
+                            limit,
+                            &object.oid,
+                            &entry.oid,
+                            remaining,
+                            inline_bytes,
+                        )
+                        .map_err(|e| self.error(e))?;
+                        Ok(((path, entry, object.length), next, budget))
+                    },
+                )?;
+                snapshot_external(
+                    bytes,
+                    |bytes| {
+                        self.acquire_missing_blobs(root, commit, &inline)?;
+                        Ok(bytes)
+                    },
+                    external.len(),
+                    |bytes| {
+                        let scratch =
+                            tempfile::tempdir().map_err(|e| self.error(&e.to_string()))?;
+                        let directory = scratch
+                            .path()
+                            .to_str()
+                            .ok_or("snapshot scratch path UTF-8")?;
+                        let git_dir = self.git(root, &["rev-parse", "--absolute-git-dir"])?;
+                        let git_dir = std::str::from_utf8(&git_dir)
+                            .map_err(|e| self.error(&e.to_string()))?
+                            .strip_suffix('\n')
+                            .ok_or("invalid absolute Git directory")?;
+                        if !Path::new(git_dir).is_absolute() {
+                            return Err(self.error("invalid absolute Git directory"));
+                        }
+                        apply_observations(&external, bytes, |bytes, (path, entry, length)| {
+                            let name = self.git(
+                                root,
+                                &[
+                                    "-C",
+                                    directory,
+                                    "--git-dir",
+                                    git_dir,
+                                    "unpack-file",
+                                    &entry.oid,
+                                ],
+                            )?;
+                            let name = std::str::from_utf8(&name)
+                                .ok()
+                                .and_then(|s| s.strip_suffix('\n'))
+                                .filter(|s| {
+                                    unpack_suffix(s.strip_prefix(".merge_file_").map(str::as_bytes))
+                                })
+                                .ok_or_else(|| self.error("invalid Git unpack-file output"))?;
+                            unpack_original(
+                                bytes,
+                                name,
+                                |name| {
+                                    facts::file_blob(
+                                        scratch.path(),
+                                        name,
+                                        &entry.oid,
+                                        *length as u64,
+                                    )
+                                    .filter(|raw| raw.len() == *length)
+                                    .ok_or_else(|| {
+                                        self.error(
+                                    "unpacked snapshot blob differs from fixed tree or length",
+                                )
+                                    })
+                                },
+                                |name| {
+                                    fs::remove_file(scratch.path().join(name))
+                                        .map_err(|e| self.error(&e.to_string()))
+                                },
+                                |bytes, raw| {
+                                    bytes.insert((*path).clone(), raw);
+                                    bytes
+                                },
+                            )
+                        })
+                    },
+                )
+                .map(|_| ())
+            },
+        )
     }
     // verus-boundary 23611cdf3ea1f779c53ec9ba0c8cd91d08859e8680ca50b33b96f3bf6d25ed5f Project bound paths and bytes into verify_fixed_config and supply native Git reads and diagnostic observations.
     pub fn verify_config(&self, root: &Path, candidate: &str) -> Result<(), String> {
@@ -1297,6 +2099,7 @@ impl Reader {
         )
         .map_err(|e| self.error(e))
     }
+    // verus-boundary d9ecea913747be35f6c8a19c8d40791be85d7ce0ed187164a028acea7f72f830 Supply the native bound root, actual invocation root, arguments, stdin and literal inventory flag to invoke_bound_git.
     fn git_input(
         &self,
         root: &Path,
@@ -1304,17 +2107,18 @@ impl Reader {
         input: &[u8],
         literal_inventory: bool,
     ) -> Result<Vec<u8>, String> {
-        let bound = self.bound.as_ref().ok_or("missing binding")?;
-        let argv = [
-            "--no-optional-locks",
-            "--no-replace-objects",
-            "-C",
-            bound.root.to_str().ok_or("root UTF-8")?,
-        ]
-        .into_iter()
-        .chain(args.iter().copied())
-        .map(str::to_string)
-        .collect();
-        self.invoke(root, argv, input, literal_inventory)
+        let command_root = self
+            .bound
+            .as_ref()
+            .ok_or("missing binding")
+            .and_then(|bound| bound.root.to_str().ok_or("root UTF-8"));
+        invoke_bound_git(
+            command_root,
+            root,
+            args,
+            input,
+            literal_inventory,
+            |root, argv, input, literal| self.invoke(root, argv, input, literal),
+        )
     }
 }

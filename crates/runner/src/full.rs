@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::cmp::OrdSpec;
 
 verus! {
 /// A retained process has one representation. Unknown markers (including
@@ -521,6 +523,233 @@ pub fn shared_stream(index: usize, length: u64, packed: &str, observed: Option<u
         if n == length && p == packed { return Some(index); }
     }
     None
+}
+
+pub(crate) fn reference_index(environment: bool, encoded: bool, source: Option<Option<usize>>)
+    -> (out: Result<Option<usize>, String>)
+    ensures if environment {
+        match source {
+            None => out == Ok::<Option<usize>,String>(None),
+            Some(Some(i)) => out == Ok::<Option<usize>,String>(Some(i)),
+            Some(None) => out is Err && out->Err_0@ == "invalid request Git environment source"@,
+        }
+    } else if !encoded {
+        if source is None { out == Ok::<Option<usize>,String>(None) }
+        else { out is Err && out->Err_0@ == "unexpected Git stdout source"@ }
+    } else {
+        match source {
+            Some(Some(i)) => out == Ok::<Option<usize>,String>(Some(i)),
+            _ => out is Err && out->Err_0@ == "missing request Git stdout source"@,
+        }
+    },
+{
+    if environment {
+        return match source {
+            None => Ok(None),
+            Some(Some(i)) => Ok(Some(i)),
+            Some(None) => Err("invalid request Git environment source".to_string()),
+        };
+    }
+    if !encoded {
+        return if source.is_none() { Ok(None) } else { Err("unexpected Git stdout source".to_string()) };
+    }
+    match source {
+        Some(Some(i)) => Ok(Some(i)),
+        _ => Err("missing request Git stdout source".to_string()),
+    }
+}
+
+/// A source must exist and contain an original environment before the
+/// reference conflicts or digest are checked.
+pub(crate) fn restore_environment<'a, V, F>(source: Option<Option<(&'a V,bool)>>,
+    inline: bool, digest: F) -> (out: Result<&'a V,String>)
+    where F: FnOnce(&'a V) -> Result<bool,String>,
+    requires match source {
+        Some(Some((value, conflict))) => !inline && !conflict ==> digest.requires((value,)),
+        _ => true,
+    },
+    ensures match source {
+        None => out is Err && out->Err_0@ == "unknown request Git environment source"@,
+        Some(None) => out is Err && out->Err_0@ == "missing request Git environment"@,
+        Some(Some((value, conflict))) => if inline || conflict {
+            out is Err && out->Err_0@ == "conflicting request Git environment source"@
+        } else {
+            (digest.ensures((value,),Ok::<bool,String>(true)) && out == Ok::<&V,String>(value))
+            || (digest.ensures((value,),Ok::<bool,String>(false))
+                && out is Err && out->Err_0@ == "conflicting request Git environment source"@)
+            || (out is Err && digest.ensures((value,),Err::<bool,String>(out->Err_0)))
+        },
+    },
+{
+    let row = source.ok_or("unknown request Git environment source".to_string())?;
+    let (value, conflict) = row.ok_or("missing request Git environment".to_string())?;
+    if inline || conflict || !digest(value)? {
+        return Err("conflicting request Git environment source".to_string());
+    }
+    Ok(value)
+}
+
+pub(crate) fn restore_stdout<'a, V, F>(source: Option<(&'a V,bool)>, inline: bool,
+    validate: F) -> (out: Result<&'a V,String>)
+    where F: FnOnce(&'a V) -> Result<(),String>,
+    requires match source {
+        Some((value, conflict)) => !inline && !conflict ==> validate.requires((value,)),
+        _ => true,
+    },
+    ensures match source {
+        None => out is Err && out->Err_0@ == "unknown request Git stdout source"@,
+        Some((value,conflict)) => if inline || conflict {
+            out is Err && out->Err_0@ == "conflicting request Git stdout source"@
+        } else {
+            (validate.ensures((value,),Ok::<(),String>(())) && out == Ok::<&V,String>(value))
+                || (out is Err && validate.ensures((value,),Err::<(),String>(out->Err_0)))
+        },
+    },
+{
+    let (value, conflict) = source.ok_or("unknown request Git stdout source".to_string())?;
+    if inline || conflict { return Err("conflicting request Git stdout source".to_string()); }
+    validate(value)?;
+    Ok(value)
+}
+
+/// Restore environment first and pass its exact successful state to stdout.
+pub(crate) fn restore_references<T,F,G>(process: T, environment: F, stdout: G)
+    -> (out: Result<T,String>)
+    where F: FnOnce(T)->Result<T,String>, G: FnOnce(T)->Result<T,String>,
+    requires environment.requires((process,)),
+        forall|next:T| #[trigger] environment.ensures((process,),Ok::<T,String>(next)) ==> stdout.requires((next,)),
+    ensures out is Err && environment.ensures((process,),Err::<T,String>(out->Err_0))
+        || exists|next:T| #[trigger] environment.ensures((process,),Ok::<T,String>(next))
+            && stdout.ensures((next,),out),
+{
+    let next = environment(process)?;
+    stdout(next)
+}
+
+pub(crate) fn validate_reference<T,F>(stdout: bool, environment: bool, marker: bool,
+    encoding: bool, share_environment: bool, process: T, validate: F) -> (out: Result<(),String>)
+    where F: FnOnce(T)->Result<(),String>,
+    requires (stdout || environment || marker) && encoding && (!environment || share_environment) ==> validate.requires((process,)),
+    ensures if !stdout && !environment && !marker { out == Ok::<(),String>(()) }
+        else if !encoding || (environment && !share_environment) {
+            out is Err && out->Err_0@ == "Git process refers outside the admitted request"@
+        } else { validate.ensures((process,),out) },
+{
+    if !stdout && !environment && !marker { return Ok(()); }
+    if !encoding || (environment && !share_environment) {
+        return Err("Git process refers outside the admitted request".to_string());
+    }
+    validate(process)
+}
+
+/// Update a process only when this exact original index was selected.
+fn share_reference<T,F>(process: T, selected: Option<usize>, write: F) -> (out: T)
+    where F: FnOnce(T,usize)->T,
+    requires selected is Some ==> write.requires((process,selected->Some_0)),
+    ensures match selected {
+        Some(index) => write.ensures((process,index),out),
+        None => out == process,
+    },
+{
+    match selected {
+        Some(index) => write(process,index),
+        None => process,
+    }
+}
+
+/// Preserve the existing key and value on a repeated digest. The payload
+/// is read only for the first occurrence, so a duplicate need not be cloned.
+pub(crate) fn retain_first<V,F>(entries: &mut BTreeMap<String,V>, key: String, payload: F)
+    where F: FnOnce()->V,
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+        vstd::std_specs::btree::btree_map_inv(old(entries)),
+        !(exists|k:String| #[trigger] old(entries)@.contains_key(k) && k@ == key@)
+            ==> payload.requires(()),
+    ensures vstd::std_specs::btree::btree_map_inv(final(entries)),
+        if exists|k:String| #[trigger] old(entries)@.contains_key(k) && k@ == key@ {
+            final(entries)@ == old(entries)@
+        } else {
+            exists|value:V| #[trigger] payload.ensures((),value)
+                && final(entries)@ == old(entries)@.insert(key,value)
+        },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::laws_cmp::lemma_ref_obeys_cmp_spec;
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    let occupied = entries.contains_key::<String>(&key);
+    assert(vstd::std_specs::btree::btree_map_contains_key_ensures(entries,&key,occupied));
+    assert(occupied == (exists|k:String| #[trigger] entries@.contains_key(k) && k@ == key@)) by {
+        if occupied {
+            let stored = choose|k:String| #[trigger] entries@.contains_key(k) && key.cmp_spec(&k) is Equal;
+            assert(stored@ == key@);
+        } else {
+            assert forall|k:String| #[trigger] entries@.contains_key(k) implies k@ != key@ by {
+                assert(!(key.cmp_spec(&k) is Equal));
+            }
+        }
+    }
+    if !occupied {
+        let value = payload();
+        let ghost before = *entries;
+        let previous = entries.insert(key,value);
+        proof {
+            assert(vstd::std_specs::btree::btree_map_insert_ensures(&before,entries,key,value,previous));
+            if previous is Some {
+                let stored = choose|k:String| #[trigger] before@.contains_key(k) && key.cmp_spec(&k) is Equal;
+                assert(stored@ == key@);
+                assert(false);
+            }
+        }
+    }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn source_steps<'a,R:'a,S,F:Fn(S,usize,&'a R)->S>(
+    rows: &'a [R], states: Seq<S>, visit: F,
+) -> bool {
+    0 < states.len() <= rows.len() + 1
+        && forall|i:int| 0 <= i < states.len() - 1 ==>
+            #[trigger] visit.ensures((states[i],i as usize,&rows@[i]),states[i+1])
+}
+
+fn scan_sources<'a,R:'a,S,F>(rows: &'a [R], initial: S, visit: F) -> (out: S)
+    where F: Fn(S,usize,&'a R)->S,
+    requires forall|i:usize,state:S| i < rows.len() ==> visit.requires((state,i,&rows@[i as int])),
+    ensures exists|states:Seq<S>| states.len() == rows.len() + 1 && states[0] == initial
+        && states.last() == out && #[trigger] source_steps(rows,states,visit),
+{
+    let mut state = initial;
+    let mut index = 0;
+    let ghost mut states = seq![initial];
+    while index < rows.len()
+        invariant index <= rows.len(), states.len() == index + 1, states[0] == initial,
+            states.last() == state, source_steps(rows,states,visit),
+            forall|i:usize,s:S| i < rows.len() ==> visit.requires((s,i,&rows@[i as int])),
+        decreases rows.len()-index,
+    {
+        let ghost before = state;
+        state = visit(state,index,&rows[index]);
+        proof {
+            let prior = states;
+            states = states.push(state);
+            assert forall|i:int| 0 <= i < states.len()-1 implies
+                #[trigger] visit.ensures((states[i],i as usize,&rows@[i]),states[i+1]) by {
+                if i < index {
+                    assert(visit.ensures((prior[i],i as usize,&rows@[i]),prior[i+1]));
+                } else {
+                    assert(i == index);
+                    assert(visit.ensures((before,index,&rows@[index as int]),state));
+                }
+            }
+            assert(source_steps(rows,states,visit));
+        }
+        index += 1;
+    }
+    state
 }
 
 pub fn retained_response<'a>(status: Option<&'a str>, encoding: Option<&str>) -> (out: Option<&'a str>)
@@ -1176,50 +1405,52 @@ pub struct RequestGitSources {
 
 #[cfg(not(verus_keep_ghost))]
 impl RequestGitSources {
+    // verus-boundary 1e10b1dea817b72c7a1337a8d1e24886aa79de6cdc5cd2d53e13145138b4fef9 Project each serde row at the index given by scan_sources. Apply stream_source and environment_source and retain the first exact source in both native maps.
     pub fn new(facts: &Value, share_environments: bool) -> Self {
-        let mut sources = Self::default();
-        for (index, process) in facts["processes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            if let Some((digest, length, packed)) = stream_source(
-                process["encoding"].as_str(),
-                process["stdout_length"].as_u64(),
-                process["stdout_sha256"].as_str(),
-                process["stdout_zlib_hex"].as_str(),
-            ) {
+        scan_sources(
+            facts["processes"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+            Self::default(),
+            |mut sources, index, process| {
+                if let Some((digest, length, packed)) = stream_source(
+                    process["encoding"].as_str(),
+                    process["stdout_length"].as_u64(),
+                    process["stdout_sha256"].as_str(),
+                    process["stdout_zlib_hex"].as_str(),
+                ) {
+                    retain_first(&mut sources.streams, digest.to_owned(), || {
+                        (index, length, packed.to_owned())
+                    });
+                }
+                if let Some(digest) = environment_source(
+                    share_environments,
+                    process["environment"].is_object(),
+                    process["environment_digest"].as_str(),
+                ) {
+                    retain_first(&mut sources.environments, digest.to_owned(), || {
+                        (index, process["environment"].clone())
+                    });
+                }
                 sources
-                    .streams
-                    .entry(digest.to_owned())
-                    .or_insert_with(|| (index, length, packed.to_owned()));
-            }
-            if let Some(digest) = environment_source(
-                share_environments,
-                process["environment"].is_object(),
-                process["environment_digest"].as_str(),
-            ) {
-                sources
-                    .environments
-                    .entry(digest.to_owned())
-                    .or_insert_with(|| (index, process["environment"].clone()));
-            }
-        }
-        sources
+            },
+        )
     }
+    // verus-boundary f493a14537f245ad36ef07a9efce8bbf86f828b2bc2e5e75936f67488d1483a7 Supply original serde lookups and full native equality to shared_environment and shared_stream. Apply share_reference to the same process and write the selected indexes.
     pub fn share(&self, process: &mut Value) {
-        if let Some(index) = process["environment_digest"]
+        let environment = process["environment_digest"]
             .as_str()
             .and_then(|digest| self.environments.get(digest))
             .and_then(|(index, environment)| {
                 shared_environment(*index, process.get("environment").map(|v| v == environment))
-            })
-        {
+            });
+        share_reference(&mut *process, environment, |process, index| {
             process.as_object_mut().unwrap().remove("environment");
             process["environment_from_request"] = value!(index);
-        }
-        if let Some(index) = process["stdout_sha256"]
+            process
+        });
+        let stdout = process["stdout_sha256"]
             .as_str()
             .and_then(|digest| self.streams.get(digest))
             .and_then(|(index, length, packed)| {
@@ -1230,12 +1461,13 @@ impl RequestGitSources {
                     process["stdout_length"].as_u64(),
                     process["stdout_zlib_hex"].as_str(),
                 )
-            })
-        {
+            });
+        share_reference(&mut *process, stdout, |process, index| {
             process.as_object_mut().unwrap().remove("stdout_zlib_hex");
             process["stdout_from_request"] = value!(index);
             process["encoding"] = value!(crate::full::REQUEST_GIT_PROCESS);
-        }
+            process
+        });
     }
 }
 #[cfg(not(verus_keep_ghost))]
@@ -1243,68 +1475,73 @@ pub const REQUEST_GIT_PROCESS: &str = "chrono-request-git-process/v1";
 
 /// Restore only data whose identity agrees with this independently recorded process.
 #[cfg(not(verus_keep_ghost))]
-pub fn resolve_git_process(mut process: Value, facts: &Value) -> Result<Value, String> {
-    if let Some(index) = process
-        .as_object_mut()
-        .and_then(|p| p.remove("environment_from_request"))
-    {
-        let index = index
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or("invalid request Git environment source")?;
-        let source = facts["processes"]
-            .get(index)
-            .ok_or("unknown request Git environment source")?;
-        let environment = source
-            .get("environment")
-            .filter(|v| v.is_object())
-            .ok_or("missing request Git environment")?;
-        if process.get("environment").is_some()
-            || source.get("environment_from_request").is_some()
-            || source["environment_digest"] != process["environment_digest"]
-            || Some(wire::digest(environment)?.as_str()) != process["environment_digest"].as_str()
-        {
-            return Err("conflicting request Git environment source".into());
-        }
-        process["environment"] = environment.clone();
-    }
-    let source = process
-        .as_object_mut()
-        .and_then(|object| object.remove("stdout_from_request"));
-    if process["encoding"] != REQUEST_GIT_PROCESS {
-        return if source.is_none() {
+// verus-boundary bf53585c10a868c99a63d3e6e4423385a834807ded31f6d62737422f38fc9bab Supply original serde references and exact equality, digest and inflate observations to reference_index, restore_environment and restore_stdout. restore_references orders the two writes and propagates the first error.
+pub fn resolve_git_process(process: Value, facts: &Value) -> Result<Value, String> {
+    let index = |source: Value| source.as_u64().and_then(|n| usize::try_from(n).ok());
+    restore_references(
+        process,
+        |mut process| {
+            let source = process
+                .as_object_mut()
+                .and_then(|p| p.remove("environment_from_request"));
+            if let Some(index) = reference_index(true, false, source.map(index))? {
+                let original = facts["processes"].get(index).map(|row| {
+                    row.get("environment")
+                        .filter(|v| v.is_object())
+                        .map(|environment| {
+                            (
+                                environment,
+                                row.get("environment_from_request").is_some()
+                                    || row["environment_digest"] != process["environment_digest"],
+                            )
+                        })
+                });
+                let environment = restore_environment(
+                    original,
+                    process.get("environment").is_some(),
+                    |environment| {
+                        Ok(Some(wire::digest(environment)?.as_str())
+                            == process["environment_digest"].as_str())
+                    },
+                )?;
+                process["environment"] = environment.clone();
+            }
             Ok(process)
-        } else {
-            Err("unexpected Git stdout source".into())
-        };
-    }
-    let index = source
-        .and_then(|source| source.as_u64())
-        .and_then(|index| usize::try_from(index).ok())
-        .ok_or("missing request Git stdout source")?;
-    let original = facts["processes"]
-        .get(index)
-        .ok_or("unknown request Git stdout source")?;
-    if process.get("stdout_zlib_hex").is_some()
-        || original["encoding"] != "chrono-retained-process/v2"
-        || original.get("stdout_from_request").is_some()
-        || original["stdout_sha256"] != process["stdout_sha256"]
-        || original["stdout_length"] != process["stdout_length"]
-        || ["stdout", "stdout_bytes", "stdout_hex"]
-            .iter()
-            .any(|key| process.get(*key).is_some())
-    {
-        return Err("conflicting request Git stdout source".into());
-    }
-    // Verify the bound bytes before admitting a reference, including strict
-    // digest, length, stream end and compressed-input consumption.
-    original_stream(original, "stdout")?;
-    process["stdout_zlib_hex"] = original["stdout_zlib_hex"].clone();
-    process["encoding"] = value!("chrono-retained-process/v2");
-    Ok(process)
+        },
+        |mut process| {
+            let source = process
+                .as_object_mut()
+                .and_then(|p| p.remove("stdout_from_request"));
+            if let Some(index) = reference_index(
+                false,
+                process["encoding"] == REQUEST_GIT_PROCESS,
+                source.map(index),
+            )? {
+                let original = facts["processes"].get(index).map(|row| {
+                    (
+                        row,
+                        row["encoding"] != "chrono-retained-process/v2"
+                            || row.get("stdout_from_request").is_some()
+                            || row["stdout_sha256"] != process["stdout_sha256"]
+                            || row["stdout_length"] != process["stdout_length"],
+                    )
+                });
+                let inline = ["stdout_zlib_hex", "stdout", "stdout_bytes", "stdout_hex"]
+                    .iter()
+                    .any(|key| process.get(*key).is_some());
+                let original = restore_stdout(original, inline, |row| {
+                    original_stream(row, "stdout").map(|_| ())
+                })?;
+                process["stdout_zlib_hex"] = original["stdout_zlib_hex"].clone();
+                process["encoding"] = value!("chrono-retained-process/v2");
+            }
+            Ok(process)
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 130d362373e2fcf11958c7fbabe9e2601af855fde09c409a5f6c91094ec71e20 Project response rows in read_ordered order and both opt-ins from the original request into validate_reference. Resolve with that same request's Git facts.
 pub(crate) fn validate_git_stream_sources(
     req: &Request,
     response: &Response,
@@ -1314,19 +1551,19 @@ pub(crate) fn validate_git_stream_sources(
         .get("git_facts")
         .and_then(|facts| facts["processes"].as_array())
     {
-        for process in processes.iter().filter(|p| {
-            p.get("stdout_from_request").is_some()
-                || p.get("environment_from_request").is_some()
-                || p["encoding"] == REQUEST_GIT_PROCESS
-        }) {
-            if req.observations["git_process_encoding"] != REQUEST_GIT_PROCESS
-                || (process.get("environment_from_request").is_some()
-                    && req.observations["git_environment_from_request"] != true)
-            {
-                return Err("Git process refers outside the admitted request".into());
-            }
-            resolve_git_process(process.clone(), &req.observations["git_facts"])?;
-        }
+        facts::read_ordered(processes, |process| {
+            validate_reference(
+                process.get("stdout_from_request").is_some(),
+                process.get("environment_from_request").is_some(),
+                process["encoding"] == REQUEST_GIT_PROCESS,
+                req.observations["git_process_encoding"] == REQUEST_GIT_PROCESS,
+                req.observations["git_environment_from_request"] == true,
+                process,
+                |process| {
+                    resolve_git_process(process.clone(), &req.observations["git_facts"]).map(|_| ())
+                },
+            )
+        })?;
     }
     Ok(())
 }
