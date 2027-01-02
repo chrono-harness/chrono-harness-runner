@@ -29,6 +29,87 @@ mod retention_frontier;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn retention_policy_first_observation_and_original_fallback() {
+    use accounting::{policy_source, open_policy, admit_policy_scope, inventory_attachment};
+    let no_read = |_: u8| -> Result<Vec<u8>, String> requires false, { panic!(); };
+    let failed = policy_source(Err::<Option<u8>, String>("original read refused".to_owned()), Some(&[8u8]), no_read);
+    assert(failed is Err && failed->Err_0@ == "original read refused"@);
+    let fallback = policy_source(Ok::<_, String>(None::<u8>), Some(&[8u8]), no_read);
+    assert(fallback is Ok && fallback->Ok_0 is Some && !fallback->Ok_0->Some_0.1);
+    assert(fallback->Ok_0->Some_0.0@ == seq![8u8]);
+    let no_install = |_: Vec<u8>, _: bool| -> Result<u8, String> requires false, { panic!(); };
+    let absent = open_policy(Ok(None), no_install);
+    assert(absent == Ok::<Option<u8>, String>(None));
+    let relative = admit_policy_scope(&[0u8], &[], Err("original relative error".to_owned()));
+    assert(relative is Err && relative->Err_0@ == "original relative error"@);
+    let legacy = || -> (out: bool) ensures out, { true };
+    let no_namespace = || -> Result<(), String> requires false, { panic!(); };
+    let protected = inventory_attachment(Ok::<u8, String>(17), legacy, no_namespace);
+    assert(protected is Err && protected->Err_0@ == "aggregate output retention requires explicit owner cutover; originals preserved"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn retention_transaction_custody_keeps_the_exact_owner_and_first_error() {
+    use accounting::{prepare_transaction, activate_transaction, retire_declared};
+    let no_birth = || -> Result<u8, String> requires false, { panic!(); };
+    let no_save = |_: &u8| -> Result<(), String> requires false, { panic!(); };
+    let original = prepare_transaction(Some(12u8), no_birth, no_save);
+    assert(original == Ok::<u8, String>(12));
+    let acquire = |record: &u8| -> (out: Result<u16, String>) requires *record == 12,
+        ensures out == Ok::<u16, String>(27), { Ok(27) };
+    // The active record and lease are different types in production too. A
+    // failed durable save must prevent returning that exact lease.
+    let bind = |record: u8, lease: &u16| -> (out: u8) requires record == 12 && *lease == 27,
+        ensures out == 31, { 31 };
+    let refused = |record: &u8| -> (out: Result<(), String>) requires *record == 31,
+        ensures out is Err && out->Err_0@ == "durable attachment refused"@,
+    { Err("durable attachment refused".to_owned()) };
+    let activated = activate_transaction(12u8, acquire, bind, refused);
+    assert(activated is Err && activated->Err_0@ == "durable attachment refused"@);
+    let busy = |record: &u8| -> (out: Result<Option<u16>, String>) requires *record == 12,
+        ensures out == Ok::<Option<u16>, String>(None), { Ok(None) };
+    let no_dispose = |_: u8, _: u16| -> Result<(), String> requires false, { panic!(); };
+    let no_finish = || -> Result<bool, String> requires false, { panic!(); };
+    let retired = retire_declared(12u8, Ok(true), busy, no_dispose, no_finish);
+    assert(retired == Ok::<bool, String>(false));
+}
+
+#[cfg(verus_keep_ghost)]
+fn retention_metadata_visit_and_materialization_respect_selected_edges() {
+    use accounting::partition::{metadata_member, role_visit, round_original};
+    use accounting::{stage_creation, diagnostic_identity, reservation_birth};
+    let no_regular = || -> Result<bool, String> requires false, { panic!(); };
+    let no_identity = || -> Result<String, String> requires false, { panic!(); };
+    let names: &[&str] = &["known"];
+    proof { reveal_strlit("known"); reveal_strlit("unknown"); }
+    let refused = metadata_member(names, "unknown", no_regular, no_identity);
+    assert(refused is Err && refused->Err_0@ == "unknown metadata member; preserve directory"@);
+    let ordinary = || -> (chosen: bool) ensures !chosen, { false };
+    let no_retirement = |_: usize| -> (Result<bool, String>, usize) requires false, { panic!(); };
+    let unchanged = |before: usize| -> (out: (Result<bool, String>, usize)) requires before == 3,
+        ensures out.0 is Err && out.0->Err_0@ == "original role error"@ && out.1 == before,
+    { (Err("original role error".to_owned()), before) };
+    let visit = role_visit(true, 3, ordinary, no_retirement, unchanged);
+    assert(visit.0 is Err && visit.0->Err_0@ == "original role error"@ && visit.1 == 4);
+    let no_inspect = |_: &str| -> bool requires false, { panic!(); };
+    let original = round_original("selected", true, true, Some("retiring"), no_inspect);
+    assert(original == Some("selected"));
+    let no_tree = || -> Result<(), String> requires false, { panic!(); };
+    let no_copy = |_: &u8| -> Result<(), String> requires false, { panic!(); };
+    let no_file = || -> Result<(), String> requires false, { panic!(); };
+    let denied = stage_creation(true, false, Some(&5u8), no_tree, no_copy, no_file);
+    assert(denied is Err && denied->Err_0@ == "bound creation inode missing; preserve intent"@);
+    proof { reveal_strlit("disposing"); reveal_strlit("publishing"); reveal_strlit("released"); reveal_strlit("sealing"); }
+    let denied = diagnostic_identity("disposing", "original", no_identity);
+    assert(denied is Err && denied->Err_0@ == "diagnostic original is unfinished, disposing or replaced"@);
+    let born = || -> (out: Result<u64, String>) ensures out == Ok::<u64, String>(9), { Ok(9) };
+    let clock = || -> (out: Result<u64, String>) ensures out == Ok::<u64, String>(8), { Ok(8) };
+    let no_window = |_: u64, _: u64| -> Result<u8, String> requires false, { panic!(); };
+    let future = reservation_birth(Some(60), born, clock, no_window);
+    assert(future is Err && future->Err_0@ == "original birth time is in the future"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn full_unit_registration_reads_paths_before_decoding_any_section() {
     use policy::units::{admit_full_execution_units, Unit};
     use std::collections::BTreeMap;

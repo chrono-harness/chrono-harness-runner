@@ -4,6 +4,8 @@
 //! end on return even while an unrelated fork holds incidental fd copies.
 #![allow(unexpected_cfgs)]
 #[cfg(verus_keep_ghost)]
+use super::super::scoped_report;
+#[cfg(verus_keep_ghost)]
 use super::super::{
     ObservationBinding, contains, current_value, matching_observation, next_observation,
     observation_accepted, observation_current, observation_epoch, observation_members,
@@ -13,6 +15,8 @@ use super::super::{
 use super::OriginalIdentity;
 #[cfg(verus_keep_ghost)]
 use super::identifiers;
+#[cfg(not(verus_keep_ghost))]
+use crate::scoped_report;
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_identifiers as identifiers;
 #[cfg(not(verus_keep_ghost))]
@@ -133,6 +137,394 @@ pub fn metadata_path_ready(metadata_only: bool, references: &[String],
     }
     true
 }
+
+pub(crate) fn registered_address<T, Check>(address: Result<String, String>, check: Check)
+    -> (out: Result<String, String>)
+    where Check: FnOnce(&String) -> Result<T, String>,
+    requires address is Ok ==> check.requires((&address->Ok_0,)),
+    ensures match address {
+        Err(error) => out == Err::<String, String>(error),
+        Ok(id) => match out {
+            Err(error) => check.ensures((&id,), Err::<T, String>(error)),
+            Ok(actual) => actual == id && exists|path: T| check.ensures((&id,), Ok::<T, String>(path)),
+        },
+    },
+{
+    let id = address?;
+    check(&id)?;
+    Ok(id)
+}
+
+pub(crate) open spec fn metadata_named(names: &[&str], name: &str) -> bool {
+    exists|i: int| 0 <= i < names@.len() && (#[trigger] names@[i])@ == name@
+}
+
+fn metadata_name(names: &[&str], name: &str) -> (allowed: bool)
+    ensures allowed == metadata_named(names, name),
+{
+    let mut i = 0;
+    while i < names.len()
+        invariant i <= names.len(), forall|j:int| 0 <= j < i ==> (#[trigger] names@[j])@ != name@,
+        decreases names.len() - i,
+    {
+        if names[i] == name { return true; }
+        i += 1;
+    }
+    false
+}
+
+/// Check a declared name before touching its native type or physical identity.
+pub(crate) fn metadata_member<Regular, Identify>(names: &[&str], name: &str, regular: Regular, identify: Identify)
+    -> (out: Result<String, String>)
+    where Regular: FnOnce() -> Result<bool, String>, Identify: FnOnce() -> Result<String, String>,
+    requires metadata_named(names, name) ==> regular.requires(()),
+        metadata_named(names, name) && regular.ensures((), Ok::<bool, String>(true)) ==> identify.requires(()),
+    ensures if !metadata_named(names, name) { out is Err && out->Err_0@ == "unknown metadata member; preserve directory"@ }
+    else { exists|observed: Result<bool, String>| #[trigger] regular.ensures((), observed) && match observed {
+        Err(error) => out == Err::<String, String>(error),
+        Ok(false) => out is Err && out->Err_0@ == "unknown metadata member; preserve directory"@,
+        Ok(true) => identify.ensures((), out),
+    } },
+{
+    if !metadata_name(names, name) { return Err("unknown metadata member; preserve directory".to_owned()); }
+    let observed = regular();
+    assert(regular.ensures((), observed));
+    if !observed? { return Err("unknown metadata member; preserve directory".to_owned()); }
+    identify()
+}
+
+pub(crate) fn metadata_pending<Classify, Identify>(regular: Result<bool, String>, classify: Classify, identify: Identify)
+    -> (out: Result<Option<String>, String>)
+    where Classify: FnOnce() -> (bool, bool), Identify: FnOnce() -> Result<String, String>,
+    requires regular == Ok::<bool, String>(true) ==> classify.requires(()),
+        forall|name: (bool, bool)| regular == Ok::<bool, String>(true) && #[trigger] classify.ensures((), name) && name.0 ==> identify.requires(()),
+    ensures match regular {
+        Err(error) => out == Err::<Option<String>, String>(error),
+        Ok(false) => out is Err && out->Err_0@ == "unknown metadata member; preserve directory"@,
+        Ok(true) => exists|name: (bool, bool)| #[trigger] classify.ensures((), name) && if name.0 { match out {
+            Err(error) => identify.ensures((), Err::<String, String>(error)),
+            Ok(Some(id)) => identify.ensures((), Ok::<String, String>(id)),
+            Ok(None) => false,
+        } } else if name.1 { out == Ok::<_, String>(None) } else {
+            out is Err && out->Err_0@ == "unknown metadata member; preserve directory"@
+        },
+    },
+{
+    if !regular? { return Err("unknown metadata member; preserve directory".to_owned()); }
+    let name = classify();
+    assert(classify.ensures((), name));
+    let (pending, record) = name;
+    if pending { return Ok(Some(identify()?)); }
+    if record { Ok(None) } else { Err("unknown metadata member; preserve directory".to_owned()) }
+}
+
+pub(crate) fn empty_role_birth(ids: usize, attached: usize, summaries: usize, observation: bool)
+    -> (out: Result<(), String>)
+    ensures if ids == 0 && attached == 0 && summaries == 0 && !observation {
+        out == Ok::<(), String>(())
+    } else { out is Err && out->Err_0@ == "consumer pending record is not an empty birth; preserve metadata"@ },
+{
+    if ids != 0 || attached != 0 || summaries != 0 || observation {
+        Err("consumer pending record is not an empty birth; preserve metadata".to_owned())
+    } else { Ok(()) }
+}
+
+pub(crate) fn role_deadline(previous: u64, required: u64, observed: u64) -> (plan: (u64, bool))
+    ensures plan.0 == if required < previous { required } else { previous },
+        plan.1 == (required < previous && required > observed),
+{
+    if required < previous { (required, required > observed) } else { (previous, false) }
+}
+
+pub(crate) fn role_prunable(ids: usize, attached: usize) -> (ready: bool)
+    ensures ready == (ids == 0 && attached == 0),
+{
+    ids == 0 && attached == 0
+}
+
+pub(crate) fn role_expired<Room>(deadline: u64, observed: u64, room: Room) -> (ready: bool)
+    where Room: FnOnce() -> bool,
+    requires deadline <= observed ==> room.requires(()),
+    ensures if deadline <= observed { room.ensures((), ready) } else { !ready },
+{
+    deadline <= observed && room()
+}
+
+pub(crate) fn partition_root(ids: Vec<String>) -> (out: Option<Vec<String>>)
+    ensures out == if ids@.len() == 0 { None } else { Some(ids) },
+{
+    if ids.is_empty() { None } else { Some(ids) }
+}
+
+pub(crate) fn partition_cursor<Find>(maintenance: bool, find: Find) -> (cursor: usize)
+    where Find: FnOnce() -> Option<usize>,
+    requires maintenance ==> find.requires(()),
+    ensures if maintenance { exists|actual: Option<usize>| #[trigger] find.ensures((), actual)
+        && cursor == match actual { Some(value) => value, None => 0 } } else { cursor == 0 },
+{
+    if !maintenance { return 0; }
+    let actual = find();
+    assert(find.ensures((), actual));
+    match actual { Some(value) => value, None => 0 }
+}
+
+/// Charge a protected or failed visit only when the selected operation has
+/// spent no nodes of the round budget itself.
+pub(crate) open spec fn charged_role_visit(before: usize, visited: (Result<bool, String>, usize), out: (Result<bool, String>, usize)) -> bool {
+    out.0 == visited.0 && out.1 as int == if visited.1 == before { before as int + 1 } else { visited.1 as int }
+}
+
+pub(crate) fn role_visit<Classify, Retiring, Registered>(available: bool, before: usize, classify: Classify,
+    retiring: Retiring, registered: Registered) -> (out: (Result<bool, String>, usize))
+    where Classify: FnOnce() -> bool,
+        Retiring: FnOnce(usize) -> (Result<bool, String>, usize),
+        Registered: FnOnce(usize) -> (Result<bool, String>, usize),
+    requires available ==> before < usize::MAX && classify.requires(()),
+        available && classify.ensures((), true) ==> retiring.requires((before,)),
+        available && classify.ensures((), false) ==> registered.requires((before,)),
+    ensures if !available { out == (Ok::<bool, String>(false), before) } else {
+        (classify.ensures((), true) && exists|result: (Result<bool, String>, usize)|
+            #[trigger] retiring.ensures((before,), result) && charged_role_visit(before, result, out))
+        || (classify.ensures((), false) && exists|result: (Result<bool, String>, usize)|
+            #[trigger] registered.ensures((before,), result) && charged_role_visit(before, result, out))
+    },
+{
+    if !available { return (Ok(false), before); }
+    let staged = classify();
+    let result = if staged { retiring(before) } else { registered(before) };
+    assert(if staged { retiring.ensures((before,), result) } else { registered.ensures((before,), result) });
+    let count = if result.1 == before { before + 1 } else { result.1 };
+    (result.0, count)
+}
+
+pub(crate) fn report_allocation(allocated: Option<u64>, measured: bool) -> (out: Option<u64>)
+    ensures out == if measured { allocated } else { None },
+{
+    if measured { allocated } else { None }
+}
+
+pub(crate) fn migration_expiries(expires: u64, metadata: u64, deadline: Option<u64>, already_changed: bool,
+    lifetime_changed: bool) -> (out: (u64, u64, bool))
+    ensures out.0 == if deadline is Some && deadline->Some_0 < expires { deadline->Some_0 } else { expires },
+        out.1 == if deadline is Some && deadline->Some_0 < metadata { deadline->Some_0 } else { metadata },
+        out.2 == (already_changed || lifetime_changed || out.0 != expires || out.1 != metadata),
+{
+    let (next, next_metadata) = match deadline {
+        Some(at) => (if at < expires { at } else { expires }, if at < metadata { at } else { metadata }),
+        None => (expires, metadata),
+    };
+    (next, next_metadata, already_changed || lifetime_changed || next != expires || next_metadata != metadata)
+}
+
+pub(crate) fn rebind_if_changed<Save>(changed: bool, save: Save) -> (out: Result<(), String>)
+    where Save: FnOnce() -> Result<(), String>,
+    requires changed ==> save.requires(()),
+    ensures if changed { save.ensures((), out) } else { out == Ok::<(), String>(()) },
+{
+    if changed { save() } else { Ok(()) }
+}
+
+pub(crate) fn local_slot_terminal<Exit>(producer: &str, tree: bool, phase: &str, sealed: bool, exit: Exit)
+    -> (terminal: bool)
+    where Exit: FnOnce() -> Option<u64>,
+    requires producer@ == "check-original"@ && !tree && phase@ == "released"@ && sealed ==> exit.requires(()),
+    ensures if producer@ == "check-original"@ && !tree && phase@ == "released"@ && sealed {
+        exists|code: Option<u64>| #[trigger] exit.ensures((), code) && terminal == (code == Some(0u64))
+    } else { !terminal },
+{
+    if producer != "check-original" || tree || phase != "released" || !sealed { return false; }
+    let code = exit();
+    assert(exit.ensures((), code));
+    code == Some(0)
+}
+
+pub(crate) fn local_slot_ready<Other>(deadline: u64, observed: u64, terminal: bool, other: Other)
+    -> (ready: bool)
+    where Other: FnOnce() -> bool,
+    requires other.requires(()),
+    ensures exists|shared: bool| #[trigger] other.ensures((), shared)
+        && ready == (deadline <= observed && terminal && !shared),
+{
+    let shared = other();
+    scoped_report::local_slot_expired(deadline, observed, terminal, !shared)
+}
+
+/// Migration accepts the requested policy or its actual current binding only.
+pub(crate) fn partition_policy<Current>(recorded: &str, requested: &str, current: Current) -> (out: Result<(), String>)
+    where Current: FnOnce() -> String,
+    requires recorded@ != requested@ ==> current.requires(()),
+    ensures if recorded@ == requested@ { out == Ok::<(), String>(()) } else {
+        exists|digest: String| #[trigger] current.ensures((), digest) && if digest@ == recorded@ {
+            out == Ok::<(), String>(())
+        } else { out is Err && out->Err_0@ == "retention policy migration required; original record preserved"@ }
+    },
+{
+    if recorded == requested { return Ok(()); }
+    let digest = current();
+    assert(current.ensures((), digest));
+    if recorded == digest.as_str() { Ok(()) }
+    else { Err("retention policy migration required; original record preserved".to_owned()) }
+}
+
+pub(crate) enum PartitionRole {
+    Attached,
+    NotMember,
+    Interrupted,
+}
+
+pub(crate) open spec fn partition_membership(member: Option<bool>) -> PartitionRole {
+    match member {
+        Some(true) => PartitionRole::Attached,
+        Some(false) => PartitionRole::NotMember,
+        None => PartitionRole::Interrupted,
+    }
+}
+
+/// An excluded role's actual membership is authoritative, including absence
+/// of the member. Only an unobserved role may be read from its native address.
+pub(crate) fn partition_role<Read>(cached: Option<bool>, read: Read) -> (out: Result<PartitionRole, String>)
+    where Read: FnOnce() -> Result<Option<bool>, String>,
+    requires cached is None ==> read.requires(()),
+    ensures if cached is Some { out == Ok::<PartitionRole, String>(partition_membership(cached)) } else {
+        match out {
+            Err(error) => read.ensures((), Err::<Option<bool>, String>(error)),
+            Ok(actual) => exists|observed: Option<bool>| #[trigger] read.ensures((), Ok::<Option<bool>, String>(observed))
+                && actual == partition_membership(observed),
+        }
+    },
+{
+    let member = match cached { Some(member) => Some(member), None => read()? };
+    Ok(match member {
+        Some(true) => PartitionRole::Attached,
+        Some(false) => PartitionRole::NotMember,
+        None => PartitionRole::Interrupted,
+    })
+}
+
+pub(crate) fn partition_member<Known>(partial: bool, known: Known) -> (member: bool)
+    where Known: FnOnce() -> bool,
+    requires partial ==> known.requires(()),
+    ensures if partial { known.ensures((), member) } else { member },
+{
+    !partial || known()
+}
+
+pub(crate) fn partition_path_member<Check>(record: Option<(String, Option<String>)>, check: Check)
+    -> (out: Result<Option<String>, String>)
+    where Check: FnOnce(&String) -> Result<bool, String>,
+    requires record is Some ==> check.requires((&record->Some_0.0,)),
+    ensures match record {
+        None => out == Ok::<Option<String>, String>(None),
+        Some((path, id)) => exists|checked: Result<bool, String>| #[trigger] check.ensures((&path,), checked)
+            && match checked {
+                Err(error) => out == Err::<Option<String>, String>(error),
+                Ok(true) => out == Ok::<Option<String>, String>(id),
+                Ok(false) => out is Err && out->Err_0@ == "retention path declaration address changed"@,
+            },
+    },
+{
+    let Some((path, id)) = record else { return Ok(None); };
+    let checked = check(&path);
+    assert(check.ensures((&path,), checked));
+    if !checked? { return Err("retention path declaration address changed".to_owned()); }
+    Ok(id)
+}
+
+pub(crate) fn report_inventory<Collect, T>(enabled: bool, collect: Collect) -> (out: Vec<T>)
+    where Collect: FnOnce() -> Vec<T>,
+    requires enabled ==> collect.requires(()),
+    ensures if enabled { collect.ensures((), out) } else { out@.len() == 0 },
+{
+    if enabled { collect() } else { Vec::new() }
+}
+
+pub(crate) fn round_original<'a, Inspect>(selected: &'a str, independent: bool, single: bool,
+    retiring: Option<&'a str>, inspect: Inspect) -> (out: Option<&'a str>)
+    where Inspect: FnOnce(&'a str) -> bool,
+    requires !independent && single && retiring is Some ==> inspect.requires((retiring->Some_0,)),
+    ensures if independent { out == Some(selected) }
+        else if single && retiring is Some {
+            (out == retiring && inspect.ensures((retiring->Some_0,), true))
+            || (out is None && inspect.ensures((retiring->Some_0,), false))
+        } else { out is None },
+{
+    if independent { return Some(selected); }
+    if single {
+        if let Some(report) = retiring {
+            if inspect(report) { return Some(report); }
+        }
+    }
+    None
+}
+
+pub(crate) fn independent_round_output(references: usize, sealed: bool, overflow: bool,
+    expires: u64, observed: u64, phase: &str) -> (out: bool)
+    ensures out == (references == 0 && sealed && !overflow && expires <= observed
+        && (phase@ == "released"@ || phase@ == "disposing"@)),
+{
+    references == 0 && sealed && !overflow && expires <= observed && (phase == "released" || phase == "disposing")
+}
+
+pub(crate) fn retiring_round_output(phase: &str, sealed: bool, entries: usize, overflow: bool,
+    references: usize, expires: u64, observed: u64) -> (out: bool)
+    ensures out == (phase@ == "disposing"@ && sealed && entries == 0 && !overflow && references != 0 && expires <= observed),
+{
+    phase == "disposing" && sealed && entries == 0 && !overflow && references != 0 && expires <= observed
+}
+
+pub(crate) fn round_selection<'a, T, Select, Global>(originals: Option<&'a [String]>, select: Select, global: Global)
+    -> (out: Result<T, String>)
+    where Select: FnOnce(&'a [String]) -> Result<T, String>, Global: FnOnce() -> Result<T, String>,
+    requires originals is Some ==> select.requires((originals->Some_0,)), originals is None ==> global.requires(()),
+    ensures match originals { Some(ids) => select.ensures((ids,), out), None => global.ensures((), out) },
+{
+    match originals { Some(ids) => select(ids), None => global() }
+}
+
+pub(crate) enum SweepAddress { Transaction, Object, Role }
+
+pub(crate) fn sweep_address(namespace: &str) -> (out: SweepAddress)
+    ensures out == if namespace@ == "transaction-gates"@ { SweepAddress::Transaction }
+        else if namespace@ == "objects"@ { SweepAddress::Object } else { SweepAddress::Role },
+{
+    if namespace == "transaction-gates" { SweepAddress::Transaction }
+    else if namespace == "objects" { SweepAddress::Object } else { SweepAddress::Role }
+}
+
+pub(crate) fn run_sweep_address<'a, A, T, Transaction, Object, Role>(kind: SweepAddress, address: &'a A,
+    observing: bool, transaction: Transaction, object: Object, role: Role) -> (out: Result<T, String>)
+    where Transaction: FnOnce(&'a A) -> Result<T, String>, Object: FnOnce(&'a A, bool) -> Result<T, String>,
+        Role: FnOnce() -> Result<T, String>,
+    requires kind is Transaction ==> transaction.requires((address,)),
+        kind is Object ==> object.requires((address, observing)), kind is Role ==> role.requires(()),
+    ensures match kind {
+        SweepAddress::Transaction => transaction.ensures((address,), out),
+        SweepAddress::Object => object.ensures((address, observing), out),
+        SweepAddress::Role => role.ensures((), out),
+    },
+{
+    match kind {
+        SweepAddress::Transaction => transaction(address),
+        SweepAddress::Object => object(address, observing),
+        SweepAddress::Role => role(),
+    }
+}
+
+pub(crate) fn role_initial<R, Recover>(record: Option<R>, recover: Recover) -> (out: Result<Option<R>, String>)
+    where Recover: FnOnce() -> Result<Option<R>, String>,
+    requires record is None ==> recover.requires(()),
+    ensures match record { Some(value) => out == Ok::<Option<R>, String>(Some(value)), None => recover.ensures((), out) },
+{
+    match record { Some(value) => Ok(Some(value)), None => recover() }
+}
+
+pub(crate) fn role_observations<Load>(retained: bool, load: Load) -> (out: Result<(), String>)
+    where Load: FnOnce() -> Result<(), String>,
+    requires !retained ==> load.requires(()),
+    ensures if retained { out == Ok::<(), String>(()) } else { load.ensures((), out) },
+{
+    if retained { Ok(()) } else { load() }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -152,6 +544,7 @@ struct SweepReport {
 }
 #[cfg(not(verus_keep_ghost))]
 impl SweepReport {
+    // verus-boundary a27b766eb5026335167e74e501e90f1a007dfd541b3b2881aabf21c492990564 Construct the native JSON sweep projection with the original policy bounds and initial counters.
     fn new(policy: &Policy) -> Self {
         Self {
             value: json!({
@@ -512,6 +905,7 @@ impl Gate {
             self.maintenance_targets.contains(id)
         })
     }
+    // verus-boundary df090b321a7a842cf0e69a20349182c15867e08af38d99a3d9774d75495e7ba2 Project the exact loaded object's optional manifest and retired capabilities into retained_measurements in address order.
     fn measurements(&self, max_output_bytes: u64) -> BTreeMap<String, [Option<u64>; 8]> {
         self.objects
             .borrow()
@@ -866,6 +1260,7 @@ impl Inventory {
         })
     }
 
+    // verus-boundary 349925309c541d530d920b6d24b2bb166a54cf39aaad7b2a374c3dfb1f8d5769 Decode native directory entries into metadata_member before disposing the original name and identity rows through check_rows and charge_before.
     fn remove_metadata_directory(
         &self,
         directory: &Path,
@@ -879,18 +1274,24 @@ impl Inventory {
                 .file_name()
                 .into_string()
                 .map_err(|_| "metadata entry UTF8")?;
-            if !names.contains(&name.as_str())
-                || !entry.file_type().map_err(|e| e.to_string())?.is_file()
-            {
-                return Err("unknown metadata member; preserve directory".into());
-            }
-            files.push((name, identity(&entry.path())?));
+            let id = metadata_member(
+                names,
+                &name,
+                || Ok(entry.file_type().map_err(|e| e.to_string())?.is_file()),
+                || identity(&entry.path()),
+            )?;
+            files.push((name, id));
         }
-        for (name, id) in files {
-            crate::artifact_disposal::dispose_entry(directory, &name, &id, || self.stable(gate))?;
-        }
-        self.stable(gate)?;
-        fs::remove_dir(directory).map_err(|e| e.to_string())
+        declarations::charge_before(
+            declarations::check_rows(&files, (), |(), (name, id)| {
+                crate::artifact_disposal::dispose_entry(directory, name, id, || self.stable(gate))
+            }),
+            || {
+                declarations::charge_before(self.stable(gate), || {
+                    fs::remove_dir(directory).map_err(|e| e.to_string())
+                })
+            },
+        )
     }
 
     // verus-boundary 915785f88303572da1d3dc031c01e0a67f3313a872ecc07c7227e27fcca978a4 Project ReadDir in iteration order to the first foreign OsStr or the first I/O error, without consuming later entries.
@@ -1473,33 +1874,40 @@ impl Inventory {
             || self.write_metadata(&directory.join("record.json"), &record),
         )
     }
+    // verus-boundary c00639d459945735261596e608e5ae71bc8a6a96cf60054d3e1454988cc8aa34 Bind the original node count and metadata allowance to role_visit and route the native directory name to the selected retirement operation.
     fn prune_role(
         &self,
         directory: &Path,
         observed: u64,
         nodes: &mut usize,
     ) -> Result<bool, String> {
-        if !self.metadata_step_available(*nodes) {
-            return Ok(false);
-        }
-        // A protected observation still consumes a visit. When a mutation fits,
-        // charge the actual step instead so a one-node round can make progress.
-        let before = *nodes;
-        let result = if directory
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("retiring-"))
-        {
-            self.finish_metadata_retirement(directory, nodes)
-        } else {
-            self.prune_registered_role(directory, observed, nodes)
-        };
-        if *nodes == before {
-            *nodes += 1;
-        }
+        let (result, after) = role_visit(
+            self.metadata_step_available(*nodes),
+            *nodes,
+            || {
+                directory
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("retiring-"))
+            },
+            |mut count| {
+                (
+                    self.finish_metadata_retirement(directory, &mut count),
+                    count,
+                )
+            },
+            |mut count| {
+                (
+                    self.prune_registered_role(directory, observed, &mut count),
+                    count,
+                )
+            },
+        );
+        *nodes = after;
         result
     }
 
+    // verus-boundary 3d307b32dd0be942cede2d19530bad19ac34218f15ebeaddc582516dcfbceea8 Bind the original directory lease and role records to role_initial, empty_role_birth, role_prunable, role_deadline, role_expired, metadata_pending and retire_metadata before the native staged rename.
     fn prune_registered_role(
         &self,
         directory: &Path,
@@ -1510,56 +1918,57 @@ impl Inventory {
             return Ok(false);
         };
         let record_path = no_symlink_parents(directory, "record.json")?;
-        let initial: Role = match self.read_metadata(&record_path)? {
-            Some(record) => record,
-            None => {
-                let pending_path = no_symlink_parents(directory, "record.pending")?;
-                let pending: Role = self
-                    .read_metadata(&pending_path)?
-                    .ok_or("unattached consumer birth; preserve metadata")?;
-                self.validate_role(&pending.role, directory, &pending)?;
-                // Only the initial declaration can precede record.json. A
-                // replacement of an existing role leaves the old record in
-                // place until rename, so nonempty residue is unresolved.
-                if !pending.ids.is_empty()
-                    || !pending.attached.is_empty()
-                    || !pending.summaries.is_empty()
-                    || pending.observation.is_some()
-                {
-                    return Err(
-                        "consumer pending record is not an empty birth; preserve metadata".into(),
-                    );
-                }
-                if !self.metadata_step_available(*nodes) {
-                    return Ok(false);
-                }
+        let Some(initial): Option<Role> = role_initial(self.read_metadata(&record_path)?, || {
+            let pending_path = no_symlink_parents(directory, "record.pending")?;
+            let pending: Role = self
+                .read_metadata(&pending_path)?
+                .ok_or("unattached consumer birth; preserve metadata")?;
+            self.validate_role(&pending.role, directory, &pending)?;
+            // Only the initial declaration can precede record.json. A
+            // replacement of an existing role leaves the old record in
+            // place until rename, so nonempty residue is unresolved.
+            empty_role_birth(
+                pending.ids.len(),
+                pending.attached.len(),
+                pending.summaries.len(),
+                pending.observation.is_some(),
+            )?;
+            let available = self.metadata_step_available(*nodes);
+            if verified::retire_metadata(nodes, available, || {
                 self.stable(&gate)?;
-                // Preserve the exact original bytes and deadline. The role's
-                // original exclusion remains held through publication/pruning.
-                fs::rename(&pending_path, &record_path).map_err(|error| error.to_string())?;
-                *nodes += 1;
-                if !self.metadata_step_available(*nodes) {
-                    return Ok(false);
-                }
-                pending
+                // The original exclusion remains held through publication/pruning.
+                fs::rename(&pending_path, &record_path).map_err(|error| error.to_string())
+            })?
+            .is_none()
+            {
+                return Ok(None);
             }
+            if !self.metadata_step_available(*nodes) {
+                return Ok(None);
+            }
+            Ok(Some(pending))
+        })?
+        else {
+            return Ok(false);
         };
         self.validate_role(&initial.role, directory, &initial)?;
-        if !initial.ids.is_empty() || !initial.attached.is_empty() {
+        if !role_prunable(initial.ids.len(), initial.attached.len()) {
             return Ok(false);
         }
         let mut role = initial;
         let deadline =
             self.metadata_directory_deadline(directory, role.metadata_expires, observed)?;
-        if deadline < role.metadata_expires {
-            role.metadata_expires = deadline;
-            if deadline > observed {
-                self.stable(&gate)?;
-                self.write_metadata(&record_path, &role)?;
-                *nodes += 1;
-            }
-        }
-        if role.metadata_expires > observed || !self.metadata_step_available(*nodes) {
+        let (deadline, checkpoint) = role_deadline(role.metadata_expires, deadline, observed);
+        role.metadata_expires = deadline;
+        rebind_if_changed(checkpoint, || {
+            self.stable(&gate)?;
+            self.write_metadata(&record_path, &role)?;
+            *nodes += 1;
+            Ok(())
+        })?;
+        if !role_expired(role.metadata_expires, observed, || {
+            self.metadata_step_available(*nodes)
+        }) {
             return Ok(false);
         }
         // A published record is authoritative over an interrupted replacement.
@@ -1567,40 +1976,51 @@ impl Inventory {
         let mut pending_id = None;
         for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
-                return Err("unknown metadata member; preserve directory".into());
-            }
-            if entry.file_name() == "record.pending" {
-                pending_id = Some(identity(&entry.path())?);
-            } else if entry.file_name() != "record.json" {
-                return Err("unknown metadata member; preserve directory".into());
+            let regular = entry
+                .file_type()
+                .map(|kind| kind.is_file())
+                .map_err(|e| e.to_string());
+            if let Some(id) = metadata_pending(
+                regular,
+                || {
+                    let name = entry.file_name();
+                    (name == "record.pending", name == "record.json")
+                },
+                || identity(&entry.path()),
+            )? {
+                pending_id = Some(id);
             }
         }
-        if let Some(id) = pending_id {
+        declarations::protect_known(pending_id, |id| {
             crate::artifact_disposal::dispose_entry(directory, "record.pending", &id, || {
                 self.stable(&gate)
             })?;
             *nodes += 1;
-        }
-        if !self.metadata_step_available(*nodes) {
+            Ok(())
+        })?;
+        let available = self.metadata_step_available(*nodes);
+        let Some(pending) = verified::retire_metadata(nodes, available, || {
+            let marker_id = identity(&record_path)?;
+            let pending = directory.with_file_name(format!(
+                "retiring-{}_{}_{}",
+                sha256(role.role.as_bytes()),
+                role.directory_identity,
+                marker_id
+            ));
+            self.stable(&gate)?;
+            crate::artifact_disposal::publish_entry(directory, &pending)?;
+            Ok(pending)
+        })?
+        else {
             return Ok(false);
-        }
-        let marker_id = identity(&record_path)?;
-        let pending = directory.with_file_name(format!(
-            "retiring-{}_{}_{}",
-            sha256(role.role.as_bytes()),
-            role.directory_identity,
-            marker_id
-        ));
-        self.stable(&gate)?;
-        crate::artifact_disposal::publish_entry(directory, &pending)?;
-        *nodes += 1;
+        };
         drop(gate);
         if !self.metadata_step_available(*nodes) {
             return Ok(false);
         }
         self.finish_metadata_retirement(&pending, nodes)
     }
+    // verus-boundary 1d4fa8f48fc4d22e5fd253fb31074fcbb390134cf6b56c4cd5068dfc37b7f709 Stream the native roles namespace through metadata_step_available and prune_role, recording the path and original refusal of each visited role.
     fn prune_roles(&self, observed: u64, nodes: &mut usize) -> Result<Vec<Value>, String> {
         let mut errors = Vec::new();
         for entry in fs::read_dir(self.directory.join("roles")).map_err(|e| e.to_string())? {
@@ -1720,21 +2140,19 @@ impl Inventory {
         let Some(lifetime) = &output.lifetime else {
             return Ok("no-creation-deadline");
         };
-        let terminal = output.producer == "check-original"
-            && !output.tree
-            && output.phase == "released"
-            && output.manifest.sealed
-            && output.outcome["exit_code"].as_u64() == Some(0);
-        let sole_consumer = !ledger
-            .roots
-            .iter()
-            .any(|(other, members)| other != &role && members.contains(id));
-        if !crate::scoped_report::local_slot_expired(
-            lifetime.deadline,
-            observed,
-            terminal,
-            sole_consumer,
-        ) {
+        let terminal = local_slot_terminal(
+            &output.producer,
+            output.tree,
+            &output.phase,
+            output.manifest.sealed,
+            || output.outcome["exit_code"].as_u64(),
+        );
+        if !local_slot_ready(lifetime.deadline, observed, terminal, || {
+            ledger
+                .roots
+                .iter()
+                .any(|(other, members)| other != &role && members.contains(id))
+        }) {
             return Ok("retained");
         }
         let deadline = lifetime.deadline;
@@ -2086,35 +2504,38 @@ impl Inventory {
                     declaration["state"] = json!("see original bounded round");
                     observer(&declaration)?;
                 }
-                let mut round = match namespace {
-                    "transaction-gates" => self
-                        .metadata_round(false, |nodes| {
+                let mut round = run_sweep_address(
+                    sweep_address(namespace),
+                    &address,
+                    observer.is_some(),
+                    |address| {
+                        self.metadata_round(false, |nodes| {
                             *nodes = 1;
-                            self.retire_transaction(&address)
+                            self.retire_transaction(address)
                         })
-                        .map(|(round, _)| round),
+                        .map(|(round, _)| round)
+                    },
                     // This address came from the declaration namespace, not
                     // an explicit caller selection. Let the same nonblocking
                     // reader refuse non-files, links and oversized metadata.
-                    "objects" => {
-                        if observer.is_some() {
+                    |address, observing| {
+                        // The original address string stays owned by this round.
+                        let ids = std::slice::from_ref(address);
+                        if observing {
                             self.with_round_budget(|| {
-                                self.partition_round_inventory(
-                                    observed,
-                                    Some(std::slice::from_ref(&address)),
-                                    true,
-                                )
+                                self.partition_round_inventory(observed, Some(ids), true)
                             })
                         } else {
-                            self.maintain_round(observed, Some(std::slice::from_ref(&address)))
+                            self.maintain_round(observed, Some(ids))
                         }
-                    }
-                    _ => self
-                        .metadata_round(false, |nodes| {
+                    },
+                    || {
+                        self.metadata_round(false, |nodes| {
                             self.prune_role(&entry.path(), observed, nodes)
                         })
-                        .map(|(round, _)| round),
-                };
+                        .map(|(round, _)| round)
+                    },
+                );
                 if let Some(observer) = observer.as_deref_mut() {
                     if let Ok(round) = &mut round {
                         if let Some(declarations) = round
@@ -2149,6 +2570,7 @@ impl Inventory {
         Ok(sweep.value)
     }
 
+    // verus-boundary f5363da5924bf126f807f35d8bdf7e8766a4bd1914ddf2072ad99cf2b9246fdb Project the same record and manifest to measured_allocation, status_bytes and report_allocation in the native JSON observation.
     fn inventory_declaration(record: &Object, directory: &Path) -> Value {
         let output = record.output.as_ref().map(|o| {
             let (allocated, measured) = declarations::measured_allocation(&o.manifest);
@@ -2157,8 +2579,8 @@ impl Inventory {
                 "outcome":o.outcome,"observed_return":o.observed_return,
                 "references":o.references,"removed_logical_bytes":o.removed_logical_bytes,
                 "sealed_measurement":{"sealed":o.manifest.sealed,
-                    "logical_bytes":if o.manifest.sealed {Some(o.manifest.bytes)} else {None},
-                    "allocated_bytes":if measured {allocated} else {None},
+                    "logical_bytes":verified::status_bytes(o.manifest.sealed, o.manifest.bytes),
+                    "allocated_bytes":report_allocation(allocated, measured),
                     "unit":"bytes","freshness":"historical-manifest; observation time unknown",
                     "scope":"manifest entries; may overlap other declarations"}})
         });
@@ -2261,19 +2683,20 @@ impl Inventory {
             },
         )
     }
+    // verus-boundary ebe72ad4a061759bf4c71dfc17e0994fdfe5c215baa198ddc30364efbba611ce Decode the existing native object directory addresses in iterator order through registered_address and object_directory.
     pub(super) fn partition_ids(&self) -> Result<Vec<String>, String> {
         let mut ids = Vec::new();
         for entry in fs::read_dir(self.directory.join("objects")).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            let id = entry
+            let address = entry
                 .file_name()
                 .into_string()
-                .map_err(|_| "output registration address UTF8")?;
-            self.object_directory(&id)?;
-            ids.push(id);
+                .map_err(|_| "output registration address UTF8".to_owned());
+            ids.push(registered_address(address, |id| self.object_directory(id))?);
         }
         Ok(ids)
     }
+    // verus-boundary 03bc3f912cd7e8c12fc9a5ecd965181292836277eda190447bce62a93df15d29 Forward the actual clock and selected original slice to partition_round_inventory with inventory reporting disabled; its remaining implementation obligations are tracked separately.
     pub(super) fn partition_round(
         &self,
         observed: u64,
@@ -2314,11 +2737,7 @@ impl Inventory {
             result["scope"]["kind"] = json!("declared-components");
             result["scope"]["originals"] = json!(originals);
         }
-        for key in if !global {
-            Vec::new()
-        } else {
-            self.transaction_keys()?
-        } {
+        for key in round_selection(originals, |_| Ok(Vec::new()), || self.transaction_keys())? {
             if nodes >= self.policy.max_nodes_per_round
                 || !self.metadata_room()
                 || began.elapsed().as_millis() >= self.policy.max_millis_per_round as u128
@@ -2384,7 +2803,7 @@ impl Inventory {
                 let owned: Vec<_> = gate.objects.borrow().keys().cloned().collect();
                 // Reuse exactly the records already loaded by this bounded
                 // component. No second metadata read, graph or round budget.
-                let declarations: Vec<_> = if report_inventory {
+                let declarations = self::report_inventory(report_inventory, || {
                     gate.objects
                         .borrow()
                         .values()
@@ -2395,9 +2814,7 @@ impl Inventory {
                             )
                         })
                         .collect()
-                } else {
-                    vec![]
-                };
+                });
                 seen.extend(owned.iter().cloned());
                 // 保留的叶原件只被观察，本轮尚未维护它自己的输出。
                 processed.extend(
@@ -2412,32 +2829,39 @@ impl Inventory {
                         record.roles.is_empty()
                             && record.incoming.is_empty()
                             && record.output.as_ref().is_some_and(|output| {
-                                output.references.is_empty()
-                                    && output.manifest.sealed
-                                    && !output.overflow_disposal
-                                    && output.expires <= observed
-                                    && matches!(output.phase.as_str(), "released" | "disposing")
+                                independent_round_output(
+                                    output.references.len(),
+                                    output.manifest.sealed,
+                                    output.overflow_disposal,
+                                    output.expires,
+                                    observed,
+                                    &output.phase,
+                                )
                             })
                     });
                 // Address lookup also admits the first pending edge of the
                 // selected retiring report once its physical members are gone.
-                let admitted = if independent {
-                    Some(id.as_str())
-                } else {
-                    gate.retiring_report.as_deref().filter(|report| {
-                        single_address
-                            && gate.objects.borrow().get(*report).is_some_and(|record| {
-                                record.output.as_ref().is_some_and(|output| {
-                                    output.phase == "disposing"
-                                        && output.manifest.sealed
-                                        && output.manifest.entries.is_empty()
-                                        && !output.overflow_disposal
-                                        && !output.references.is_empty()
-                                        && output.expires <= observed
-                                })
+                let admitted = round_original(
+                    &id,
+                    independent,
+                    single_address,
+                    gate.retiring_report.as_deref(),
+                    |report| {
+                        gate.objects.borrow().get(report).is_some_and(|record| {
+                            record.output.as_ref().is_some_and(|output| {
+                                retiring_round_output(
+                                    &output.phase,
+                                    output.manifest.sealed,
+                                    output.manifest.entries.len(),
+                                    output.overflow_disposal,
+                                    output.references.len(),
+                                    output.expires,
+                                    observed,
+                                )
                             })
-                    })
-                };
+                        })
+                    },
+                );
                 self.maintain_locked(observed, &gate, admitted)
                     .map(|round| {
                         let observations = gate.measurements(self.policy.max_output_bytes);
@@ -2509,11 +2933,11 @@ impl Inventory {
                 }
             }
         }
-        match if !global {
-            Ok(Vec::new())
-        } else {
-            self.prune_roles(observed, &mut nodes)
-        } {
+        match round_selection(
+            originals,
+            |_| Ok(Vec::new()),
+            || self.prune_roles(observed, &mut nodes),
+        ) {
             Ok(errors) => result["accounting_errors"]
                 .as_array_mut()
                 .unwrap()
@@ -2709,13 +3133,14 @@ impl Inventory {
         )
         .map_err(changed)
     }
+    // verus-boundary 27d6c023829371c339bd3799e30b870b8dff4a241d914c0fb4ca765218b6e549 Bind relative path validation through charge_before to the native paths directory and ordered slash-component digests.
     fn path_directory(&self, path: &str) -> Result<PathBuf, String> {
-        crate::relative_path(path)?;
-        let mut directory = no_symlink_parents(&self.directory, "paths")?;
-        for component in path.split('/') {
-            directory = directory.join(sha256(component.as_bytes()));
-        }
-        Ok(directory)
+        declarations::charge_before(crate::relative_path(path), || {
+            let directory = no_symlink_parents(&self.directory, "paths")?;
+            Ok(path.split('/').fold(directory, |directory, component| {
+                directory.join(sha256(component.as_bytes()))
+            }))
+        })
     }
     // verus-boundary e7127e309dc8234900ad10001a9b8a7c7f13ddd2b38d6f257b27a79b14105e1a Bind native mkdir and EEXIST directory observations to removal_birth and record only confirmed writes.
     pub(super) fn create_observed(
@@ -2925,15 +3350,13 @@ impl Inventory {
             if !seen.insert(directory.clone()) {
                 continue;
             }
-            if let Some(address) =
-                self.read_metadata::<Address>(&no_symlink_parents(&directory, "address.json")?)?
-            {
-                if self.path_directory(&address.path)? != directory {
-                    return Err("retention path declaration address changed".into());
-                }
-                if let Some(id) = address.output {
-                    ids.insert(id);
-                }
+            let record =
+                self.read_metadata::<Address>(&no_symlink_parents(&directory, "address.json")?)?;
+            if let Some(id) = partition_path_member(
+                record.map(|address| (address.path, address.output)),
+                |path| Ok(self.path_directory(path)? == directory),
+            )? {
+                ids.insert(id);
             }
             if descendants {
                 for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
@@ -3424,6 +3847,7 @@ impl Inventory {
             unvisited_relations,
         })
     }
+    // verus-boundary 19f398d5558a34c88bb4e34654d8445184479f1eda0ffd3b3693c62f79606d55 Read only the original excluded records, supply partition_policy, role_observations, partition_role, partition_member, partition_root and partition_cursor with the matching typed fields, and project native map entries into the ledger.
     pub(super) fn partition_load(
         &self,
         gate: &Gate,
@@ -3440,13 +3864,9 @@ impl Inventory {
             // Ordinary reads pass the current digest. Explicit migration may
             // also encounter current records from an independent publication
             // or an interrupted migration; an unknown third binding still fails.
-            if record.policy_sha256 != policy_digest
-                && record.policy_sha256 != sha256(&self.policy_bytes)
-            {
-                return Err(
-                    "retention policy migration required; original record preserved".into(),
-                );
-            }
+            partition_policy(&record.policy_sha256, policy_digest, || {
+                sha256(&self.policy_bytes)
+            })?;
             if let Some(output) = &record.output {
                 ledger.outputs.push(output.clone());
             }
@@ -3455,58 +3875,67 @@ impl Inventory {
             // Frontier originals remain protected during retirement. Observation
             // members also keep their outputs and edges intact; their explicit
             // role below owns the only permitted membership transition.
-            if gate.retained_dependencies.contains(&record.id) {
-                continue;
-            }
-            for role in &record.roles {
-                let loaded;
-                let current = if let Some(current) = roles.get(role) {
-                    Some(current)
-                } else {
-                    loaded = self.read_role(role)?;
-                    loaded.as_ref()
-                };
-                match current {
-                    Some(current) if current.ids.contains(&record.id) => {
-                        ledger
-                            .roots
-                            .entry(role.clone())
-                            .or_default()
-                            .push(record.id.clone());
+            role_observations(gate.retained_dependencies.contains(&record.id), || {
+                for role in &record.roles {
+                    match partition_role(
+                        roles
+                            .get(role)
+                            .map(|current| current.ids.contains(&record.id)),
+                        || {
+                            Ok(self
+                                .read_role(role)?
+                                .as_ref()
+                                .map(|current| current.ids.contains(&record.id)))
+                        },
+                    )? {
+                        PartitionRole::Attached => {
+                            ledger
+                                .roots
+                                .entry(role.clone())
+                                .or_default()
+                                .push(record.id.clone());
+                        }
+                        PartitionRole::Interrupted => {
+                            ledger
+                                .roots
+                                .entry(format!("interrupted-role:{}", sha256(role.as_bytes())))
+                                .or_default()
+                                .push(record.id.clone());
+                        }
+                        PartitionRole::NotMember => (),
                     }
-                    None => {
-                        ledger
-                            .roots
-                            .entry(format!("interrupted-role:{}", sha256(role.as_bytes())))
-                            .or_default()
-                            .push(record.id.clone());
-                    }
-                    _ => (),
                 }
-            }
+                Ok(())
+            })?;
         }
         for role in roles.values() {
             ledger.summaries.extend(role.summaries.clone());
             let ids: Vec<_> = role
                 .ids
                 .iter()
-                .filter(|id| !gate.partial_membership || objects.contains_key(*id))
+                .filter(|id| {
+                    partition_member(gate.partial_membership, || objects.contains_key(*id))
+                })
                 .cloned()
                 .collect();
-            if ids.is_empty() {
-                ledger.roots.remove(&role.role);
-            } else {
-                ledger.roots.insert(role.role.clone(), ids);
+            match partition_root(ids) {
+                None => {
+                    ledger.roots.remove(&role.role);
+                }
+                Some(ids) => {
+                    ledger.roots.insert(role.role.clone(), ids);
+                }
             }
         }
-        if gate.maintenance {
-            ledger.cursor = objects
+        ledger.cursor = partition_cursor(gate.maintenance, || {
+            objects
                 .values()
                 .find(|o| !gate.retained_dependencies.contains(&o.id))
-                .map_or(0, |o| o.cursor);
-        }
+                .map(|o| o.cursor)
+        });
         Ok(ledger)
     }
+    // verus-boundary 5bafc0bf3b2a5b3478f534a46d73aedbfbf7bdafa17fe5f6fe1d004399ec269e Bind the exact excluded record and supplied lifetime to migration_expiries and rebind_if_changed, retaining its current native metadata write and digest.
     pub(super) fn partition_rebind_policy(
         &self,
         gate: &Gate,
@@ -3521,22 +3950,25 @@ impl Inventory {
                     .get(&output.id)
                     .ok_or("migration original lifetime missing")?
                     .clone();
-                changed |= output.lifetime != lifetime;
+                let (expires, metadata_expires, changed_output) = migration_expiries(
+                    output.expires,
+                    record.metadata_expires,
+                    lifetime.as_ref().map(|window| window.deadline),
+                    changed,
+                    output.lifetime != lifetime,
+                );
+                changed = changed_output;
                 output.lifetime = lifetime;
-                let expires = output.bound_expiry(output.expires);
-                changed |= output.expires != expires;
                 output.expires = expires;
-                let metadata_expires = output.bound_expiry(record.metadata_expires);
-                changed |= record.metadata_expires != metadata_expires;
                 record.metadata_expires = metadata_expires;
             }
-            if changed {
+            rebind_if_changed(changed, || {
                 record.policy_sha256 = digest.clone();
                 self.write_metadata(
                     &self.object_directory(&record.id)?.join("record.json"),
                     record,
-                )?;
-            }
+                )
+            })?;
         }
         Ok(())
     }
