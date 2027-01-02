@@ -2371,6 +2371,25 @@ fn scoped_requests_seal_admitted_unit_assignments() {
         .unwrap_err()
         .contains("conflicting execution_units")
     );
+    let valid = record("second", &derived);
+    let mut failed = valid.clone();
+    failed["response"]["status"] = value!("fail");
+    assert_eq!(
+        build(&[failed, valid.clone(), record("registration", &derived)]).unwrap_err(),
+        "failed predecessor second"
+    );
+    let mut ordinary = request.clone();
+    ordinary.scope = None;
+    let mut invalid_units = valid;
+    invalid_units["response"]["outputs"]["execution_units"] = value!(null);
+    let ordinary = chrono_harness::full::judge_request(
+        &ordinary,
+        &binding,
+        &[invalid_units, record("registration", &derived)],
+    )
+    .unwrap();
+    assert_eq!(ordinary.observations["execution_units"], direct);
+    assert!(ordinary.impact.is_null());
 }
 
 #[test]
@@ -2804,6 +2823,120 @@ fn scoped_predecessors_keep_exact_originals_through_live_and_retained_dag() {
         }
     }
 }
+#[test]
+#[cfg(not(verus_keep_ghost))]
+fn retained_judges_cli_replays_original_request_and_rejects_wrong_stdin() {
+    use serde_json::Value;
+    let (_root, mut request, binding) = fixture(value!({"kind":"dag","warn_judge":"a"}));
+    request.candidate.root = fs::canonicalize(&request.candidate.root).unwrap();
+    request.base.root = request.candidate.root.clone();
+    request.scope = Some(chrono_harness::units::Scope::Unit { unit: "one".into() });
+    request.observations = value!({"environment":{"effective":{}},"execution_units":{"units":{}}});
+    let bindings: Vec<_> = [
+        ("a", vec![]),
+        ("b", vec!["a"]),
+        ("c", vec!["b"]),
+        ("independent", vec![]),
+    ]
+    .into_iter()
+    .map(|(id, after)| wire::Binding {
+        id: id.into(),
+        after: after.into_iter().map(str::to_owned).collect(),
+        argv: vec!["{base}".into(), "literal".into(), "{candidate}".into()],
+        ..binding.clone()
+    })
+    .collect();
+    let template = chrono_harness::full::judge_request(&request, &bindings[0], &[]).unwrap();
+    let (status, records) = chrono_harness::full::execute(
+        &template,
+        &bindings,
+        &Default::default(),
+        FIXTURE_TIMEOUT_SECONDS,
+        16384,
+    )
+    .unwrap();
+    assert_eq!(status, wire::Status::Warn, "{records:#?}");
+    assert_eq!(
+        records
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["a", "b", "c", "independent"]
+    );
+    assert_eq!(records[0]["response"]["status"], "warn");
+    assert_eq!(records[1]["response"]["status"], "pass");
+    assert_eq!(
+        &records[1]["process"]["argv"].as_array().unwrap()[1..],
+        value!([template.base.commit, "literal", template.candidate.commit])
+            .as_array()
+            .unwrap()
+    );
+    let query = |records: &[Value], judge: &str| {
+        let frame = format!(
+            "{}\n",
+            value!({"operation":"retained-judges","request":template,
+            "bindings":bindings,"records":records,"judge":judge})
+        );
+        let command = chrono_harness::CommandSpec {
+            program: env!("CARGO_BIN_EXE_chrono-harness-test-cli").to_owned(),
+            args: vec!["judge-evidence-v1".into()],
+            env: Default::default(),
+            timeout_seconds: FIXTURE_TIMEOUT_SECONDS,
+            output_limit_bytes: 65536,
+        };
+        let result =
+            chrono_harness::run_process(&template.candidate.root, &command, frame.as_bytes())
+                .unwrap();
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert!(result.stderr_bytes.is_empty());
+        assert_eq!(result.stdout_bytes.last(), Some(&b'\n'));
+        chrono_harness::decode::<Result<Value, String>>(&result.stdout_bytes).unwrap()
+    };
+    let answer = query(&records, "b").unwrap();
+    assert_eq!(answer["status"], "warn");
+    let original: wire::Request = serde_json::from_value(answer["request"].clone()).unwrap();
+    original.validate().unwrap();
+    assert_eq!(original.judge_id, "b");
+    assert_eq!(original.request_id, records[1]["request_id"]);
+    assert_eq!(
+        sha256(&original.canonical().unwrap()),
+        records[1]["process"]["stdin_sha256"]
+    );
+    assert_eq!(
+        value!(original.prior_results),
+        value!([records[0]["response"]])
+    );
+    assert_eq!(original.observations["judges"].as_array().unwrap().len(), 1);
+    assert_eq!(original.observations["judges"][0]["id"], "a");
+    assert_eq!(
+        original.observations["execution_units"],
+        template.observations["execution_units"]
+    );
+    assert_eq!(original.impact, records[0]["response"]["outputs"]["impact"]);
+
+    let mut bad = records.clone();
+    bad[3]["process"]["stdin_sha256"] = value!("0".repeat(64));
+    assert_eq!(
+        query(&bad, "b").unwrap_err(),
+        "E_RETAINED_JUDGES: original request/process/response differs: independent"
+    );
+    let mut bad = records.clone();
+    bad[3]["transport_failure"] = Value::Null;
+    assert_eq!(
+        query(&bad, "b").unwrap_err(),
+        "E_RETAINED_JUDGES: original request/process/response differs: independent"
+    );
+    assert_eq!(
+        query(&records[..3], "b").unwrap_err(),
+        "E_RETAINED_JUDGES: original scheduling/coverage"
+    );
+    assert_eq!(
+        query(&records, "missing").unwrap_err(),
+        "producer workflow input"
+    );
+    assert_eq!(query(&records, "b").unwrap(), answer);
+}
+
 #[cfg(not(verus_keep_ghost))]
 fn predecessor_originals(scoped: bool, current: bool) {
     let (_dir, mut req, mut first) = fixture(value!({"kind":"retained-process"}));
