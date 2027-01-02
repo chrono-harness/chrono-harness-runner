@@ -139,6 +139,11 @@ fn main() {
             if id == "c" {
                 assert!(field(&request, "impact").is_null());
             }
+            if case["warn_judge"] == id {
+                response["status"] = json!("warn");
+                response["findings"] = json!([{"code":"W_REPLAY","level":"warning",
+                    "message":"recorded warning","delta_refs":["/request"],"causes":[]}]);
+            }
         }
         "blocked-dag" => {
             assert_ne!(request["judge_id"], "blocked");

@@ -40,6 +40,136 @@ use vstd::vpanic as panic;
 verus! {
 
 #[cfg(verus_keep_ghost)]
+fn predecessor_replay_uses_the_first_matching_response() {
+    let rows = [10u8,20u8,21u8];
+    let matches = |row: &u8| -> (out:bool) ensures out == (*row >= 20), { *row >= 20 };
+    let decode = |row: &u8| -> (out:Result<(u8,WireStatus),String>)
+        requires *row >= 20,
+        ensures out == Ok((*row, if *row == 20 { WireStatus::Fail } else { WireStatus::Warn })),
+    { Ok((*row, if *row == 20 { WireStatus::Fail } else { WireStatus::Warn })) };
+    let failed = streams::predecessor_result(&rows,matches,decode);
+    assert(failed is Err && failed->Err_0 is Failed);
+    let admitted = streams::predecessor_result(&rows,
+        |row: &u8| -> (out:bool) ensures out == (*row == 21), { *row == 21 }, decode);
+    assert(admitted == Ok((21u8,WireStatus::Warn)));
+    let absent = streams::predecessor_result(&rows,
+        |_: &u8| -> (out:bool) ensures !out, { false },
+        |_: &u8| -> Result<(u8,WireStatus),String> requires false, { Err(String::new()) });
+    assert(absent is Err && absent->Err_0 is Missing);
+}
+
+#[cfg(verus_keep_ghost)]
+fn request_outputs_preserve_scope_and_first_failure() {
+    let write = |_:u8,v:u8| -> (out:u8) ensures out == v, { v };
+    let history = |_:u8| -> (out:u8) ensures out == 7, { 7 };
+    let impact = |r:&u8| -> (out:Result<Option<u8>,&'static str>)
+        requires *r == 7, ensures out == Ok(Some(9u8)), { Ok(Some(9)) };
+    let assign = |_:u8,v:Option<u8>| -> (out:u8) ensures out == v.unwrap_or(0), { v.unwrap_or(0) };
+    let unscoped = streams::request_outputs(false,1u8,
+        |_:&u8| -> Result<Option<u8>,&'static str> requires false, { Err("units") },
+        write,history,impact,assign);
+    assert(unscoped == Ok(9u8));
+    let bad = streams::request_outputs(true,1u8,
+        |_:&u8| -> (out:Result<Option<u8>,&'static str>) ensures out == Err("units"), { Err("units") },
+        |_:u8,_:u8| -> u8 requires false, { 0 },
+        |_:u8| -> u8 requires false, { 0 },
+        |_:&u8| -> Result<Option<u8>,&'static str> requires false, { Err("impact") },
+        |_:u8,_:Option<u8>| -> u8 requires false, { 0 });
+    assert(bad == Err("units"));
+}
+
+#[cfg(verus_keep_ghost)]
+fn retained_replay_rejects_original_identity_before_later_decoding() {
+    let status = WireStatus::Pass;
+    let row = streams::RetainedIdentity {
+        state: Some("executed"), transport_failure: false, request_id: Some("request"),
+        request_digest: Some("digest"), exit: Some(0), stdin: "other", executable_digest: "unused",
+        process_exit: 0, actual_protocol: "protocol", actual_request: "request", actual_judge: "judge",
+        status: &status, protocol: "protocol", request: "request", digest: "digest", judge: "judge",
+    };
+    proof { reveal_strlit("other"); reveal_strlit("digest"); assert("other"@ != "digest"@); }
+    let matched = streams::retained_identity(&row,
+        || -> (out:Result<bool,String>) ensures out == Ok(true), { Ok(true) },
+        || -> bool requires false, { false },
+        || -> bool requires false, { false },
+        || -> Result<bool,String> requires false, { Err(String::new()) },
+        || -> bool requires false, { false });
+    assert(matched == Ok(false));
+    let result = streams::retained_accept(matched,"judge",
+        || -> Result<(),String> requires false, { Err(String::new()) });
+    proof {
+        reveal_strlit("E_RETAINED_JUDGES: original request/process/response differs: ");
+        reveal_strlit("judge");
+        reveal_strlit("E_RETAINED_JUDGES: original request/process/response differs: judge");
+        assert("E_RETAINED_JUDGES: original request/process/response differs: "@ + "judge"@
+            =~= "E_RETAINED_JUDGES: original request/process/response differs: judge"@);
+    }
+    assert(result is Err && result->Err_0@ == "E_RETAINED_JUDGES: original request/process/response differs: judge"@);
+    let mismatch = streams::retained_initial(Ok(1u8),
+        |_:&u8| -> (out:Result<bool,String>) ensures out == Ok(false), { Ok(false) },
+        || -> Result<u8,String> requires false, { Ok(0) });
+    assert(mismatch is Err && mismatch->Err_0@ == "E_RETAINED_JUDGES: template is not original first stdin"@);
+    let levels = streams::retained_process(&WireStatus::Warn,&[],
+        || -> Result<u8,String> requires false, { Ok(0) });
+    assert(levels is Err && levels->Err_0@ == "E_RETAINED_JUDGES: response status/findings differ"@);
+}
+
+#[cfg(verus_keep_ghost)]
+proof fn replay_step_at<'a,R:'a,B,T,S,F:Fn(S,Option<T>,&'a R,B)->Result<S,String>>(
+    records:&'a [R], bindings:Seq<B>, first:T, states:Seq<S>, visit:F, i:int,
+)
+    requires streams::replay_steps(records,bindings,first,states,visit), 0 <= i < states.len()-1,
+    ensures visit.ensures((states[i],streams::replay_first(first,i),&records@[i],bindings[i]),Ok(states[i+1])),
+{
+}
+
+#[cfg(verus_keep_ghost)]
+fn retained_replay_consumes_only_the_initial_request_and_stops_at_first_error() {
+    let records = [1u8,2,3];
+    let bindings = vec![10u8,20,30];
+    let ghost ordered = bindings@;
+    assert(ordered =~= seq![10u8,20,30]);
+    assert(records@ =~= seq![1u8,2,3]);
+    let visit = |state:u8,first:Option<u8>,row:&u8,binding:u8| -> (out:Result<u8,String>)
+        ensures if *row == 1 && binding == 10 && first == Some(9u8) && state == 0 { out == Ok(5u8) }
+            else if *row == 2 && binding == 20 && first is None && state == 5 { out is Err && out->Err_0@ == "second"@ }
+            else { out is Err && out->Err_0@ == "unexpected"@ },
+    {
+        if *row == 1 && binding == 10 && first == Some(9) && state == 0 { Ok(5) }
+        else if *row == 2 && binding == 20 && first.is_none() && state == 5 { Err("second".to_string()) }
+        else { Err("unexpected".to_string()) }
+    };
+    let replay = streams::replay_retained(&records,bindings,9u8,0u8,visit);
+    proof {
+        let states = choose|states:Seq<u8>| (#[trigger] states[0]) == 0
+            && streams::replay_steps(&records,ordered,9u8,states,visit)
+            && match replay {
+                Ok(s) => states.len() == records.len()+1 && states.last() == s,
+                Err(e) => states.len() <= records.len() && visit.ensures((states.last(),
+                    streams::replay_first(9u8,states.len()-1),&records@[states.len()-1],ordered[states.len()-1]),Err(e)),
+            };
+        assert(streams::replay_steps(&records,ordered,9u8,states,visit));
+        assert(states.len() >= 2) by {
+            if states.len() == 1 {
+                assert(states.last() == 0);
+                assert(visit.ensures((0,Some(9),&records@[0],10),Err(replay->Err_0)));
+            }
+        }
+        replay_step_at(&records,ordered,9u8,states,visit,0);
+        assert(visit.ensures((0,Some(9),&records@[0],10),Ok(states[1])));
+        assert(states[1] == 5);
+        assert(states.len() == 2) by {
+            if states.len() > 2 {
+                replay_step_at(&records,ordered,9u8,states,visit,1);
+                assert(visit.ensures((5,None,&records@[1],20),Ok(states[2])));
+            }
+        }
+        assert(visit.ensures((5,None,&records@[1],20),Err(replay->Err_0)));
+    }
+    assert(replay is Err && replay->Err_0@ == "second"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn output_receipt_binds_both_streams() {
     let stdout = [11u8];
     let stderr = [23u8];
