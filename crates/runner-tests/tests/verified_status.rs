@@ -259,9 +259,18 @@ fn request_reference_preserves_first_source_and_first_error()
 {
     let mut entries = std::collections::BTreeMap::new();
     let key = "digest".to_string();
-    streams::retain_first(&mut entries,key.clone(),|| -> (out:usize) ensures out==7, {7});
-    streams::retain_first(&mut entries,key.clone(),|| -> usize requires false, {panic!();});
-    assert(entries@.contains_key(key) && entries@[key]==7);
+    let first = key.clone();
+    let ghost stored = first;
+    assert(entries@.dom() == Set::<String>::empty());
+    streams::retain_first(&mut entries,first,|| -> (out:usize) ensures out==7, {7});
+    assert(entries@.contains_key(stored) && entries@[stored]==7);
+    let second = key.clone();
+    assert(stored@ == second@);
+    assert(exists|k:String| #[trigger] entries@.contains_key(k) && k@ == second@);
+    let ghost before = entries@;
+    streams::retain_first(&mut entries,second,|| -> usize requires false, {panic!();});
+    assert(entries@ == before);
+    assert(entries@.contains_key(stored) && entries@[stored]==7);
 
     let invalid = streams::reference_index(true,false,Some(None));
     assert(invalid is Err && invalid->Err_0@ == "invalid request Git environment source"@);
@@ -291,13 +300,15 @@ fn opening_and_snapshot_preserve_actual_observation_before_the_first_error() {
     assert(refused is Err && refused->Err_0@=="original command error"@);
     let parse = |_:&str| -> (out:Result<u8,String>) ensures out is Err && out->Err_0@=="bad original row"@,
         {Err("bad original row".to_string())};
+    let metadata = "bad\ntail";
+    let split = scope_text::ascii_split_head(metadata,10);
     let mut objects = vec![7u8];
-    let parsed = snapshot_parse("bad\ntail",1,&mut objects,parse);
+    let parsed = snapshot_parse(metadata,1,&mut objects,parse);
     proof {
         reveal(snapshot_parsed);
         reveal(snapshot_parse_witness);
         reveal(snapshot_prefix);
-        let original = scope_text::ascii_split_records("bad\ntail".spec_bytes(),10,true);
+        let original = scope_text::ascii_split_records(metadata.spec_bytes(),10,true);
         let values = objects@.skip(1);
         let (rows, failed) = choose|witness:(Seq<&str>,Option<&str>)|
             #[trigger] snapshot_parse_witness(original,1,values,parse,parsed,witness);
@@ -306,10 +317,11 @@ fn opening_and_snapshot_preserve_actual_observation_before_the_first_error() {
                 assert(parse.ensures((rows[0],),Ok::<u8,String>(values[0])));
             }
         }
-        reveal_strlit("bad\ntail");
-        assert(scope_text::first_ascii_separator("bad\ntail".spec_bytes(),10,3));
-        scope_text::ascii_separator_end_is("bad\ntail".spec_bytes(),10,3);
         reveal_with_fuel(scope_text::ascii_split_records,1);
+        assert(original == seq![split.0.spec_bytes()] + match split.1 {
+            Some(tail) => scope_text::ascii_split_records(tail.spec_bytes(),10,true),
+            None => seq![],
+        });
         assert(original.len()>0);
         assert(failed is Some);
         assert(parse.ensures((failed->Some_0,),Err::<u8,String>(parsed->Err_0)));
@@ -1693,6 +1705,7 @@ proof fn export_fixture_rows(
     } else { seq!["a/é"@, "z\0\n"@] }) by { reveal_with_fuel(export::blob_paths, 4); }
 }
 
+#[verifier::spinoff_prover]
 fn snapshot_multiple_files_case(middle_blob: bool, empty_first: bool, limit: u64,
     failure: u8, error: &str)
     requires if middle_blob { !empty_first && limit == 12 && (failure == 4 || failure == 8) }
